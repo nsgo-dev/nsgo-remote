@@ -1,6 +1,6 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. Only the empty packages are built yet: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol and the two sessions are built, on interfaces the platform backends, NSGo Media's codecs and `client.View` are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
 
 ## Code map
 
@@ -34,7 +34,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Connect.** The client opens a stream, by running a command on desktops or dialing a TCP address, and hands it to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
 
-**Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the current mode, sets the closest one the display offers, and tells the client the picture's size; the client fits the picture to its view.
+**Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the current mode and sets the closest one the display offers; the picture's units carry its new size, and the client fits the picture to its view.
 
 **Stream.** Capture delivers the newest frame when the screen changes; the encoder turns it into an access unit tuned for latency, with no B-frames. A frame the send queue cannot take yet is replaced by the next one. When the client's decoder fails or frames were dropped, it asks for a keyframe.
 
