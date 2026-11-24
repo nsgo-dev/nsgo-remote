@@ -1,0 +1,224 @@
+package client
+
+import (
+	"image"
+	"io"
+	"sync/atomic"
+	"time"
+
+	"github.com/oneo-me/nsgo-remote/internal/wire"
+)
+
+// Decoders makes decoders for the session's codec and picture size.
+type Decoders interface {
+	// Codecs are the codecs it decodes, by FFmpeg's names such as h264.
+	Codecs() []string
+	New(codec string, width, height int) (Decoder, error)
+}
+
+// Decoder turns access units of one picture size into pictures.
+type Decoder interface {
+	// Decode returns the picture of unit, or nil when it has none to show
+	// yet.
+	Decode(unit []byte) (image.Image, error)
+	Close() error
+}
+
+// Presenter shows what the server sends. The session calls it from its
+// worker, so it must not block, as a view posting to its scope does.
+type Presenter interface {
+	Picture(picture image.Image)
+	CursorShape(shape CursorShape)
+	// CursorPosition is the cursor's hot spot in the picture's pixels.
+	CursorPosition(x, y int, visible bool)
+}
+
+// CursorShape is the cursor's picture in straight RGBA rows, and its hot
+// spot.
+type CursorShape struct {
+	Width, Height, HotX, HotY int
+	Pixels                    []byte
+}
+
+// Buttons are the pointer's pressed buttons.
+type Buttons uint8
+
+const (
+	ButtonLeft Buttons = 1 << iota
+	ButtonRight
+	ButtonMiddle
+	ButtonBack
+	ButtonForward
+)
+
+// Config is what a session decodes and presents through, and its view's
+// size in physical pixels and scale as it connects.
+type Config struct {
+	Decoders      Decoders
+	Presenter     Presenter
+	Width, Height int
+	Scale         float64
+}
+
+type (
+	// VersionError reports a server without a protocol version in common.
+	VersionError = wire.VersionError
+	// ClosedError reports why the server ended or refused the session.
+	ClosedError = wire.ClosedError
+)
+
+// ErrTimeout reports a server that missed its heartbeats.
+var ErrTimeout = wire.ErrTimeout
+
+// Session is a session with a server.
+type Session struct {
+	cfg     Config
+	conn    *wire.Conn
+	codec   string
+	closing atomic.Bool
+	done    chan struct{}
+	err     error
+}
+
+// Connect runs the handshake on stream and starts a session on it, which
+// owns stream from then on.
+func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
+	hello := wire.Hello{
+		Codecs: cfg.Decoders.Codecs(),
+		View:   wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
+	}
+	conn, remote, err := wire.Open(stream, hello, wire.DefaultHeartbeats)
+	if err != nil {
+		return nil, err
+	}
+	// The server chooses the same codec, or ends the session for want of one.
+	codec, _ := wire.ChooseCodec(remote.Codecs, hello.Codecs)
+	s := &Session{cfg: cfg, conn: conn, codec: codec, done: make(chan struct{})}
+	go s.receive()
+	return s, nil
+}
+
+// Codec is the codec the picture comes in.
+func (s *Session) Codec() string { return s.codec }
+
+// RTT is the last measured round trip to the server, or zero before the
+// first.
+func (s *Session) RTT() time.Duration { return s.conn.RTT() }
+
+// Done is closed when the session ends.
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// Err returns why the session ended, or nil while it lasts or once Close
+// ended it.
+func (s *Session) Err() error {
+	select {
+	case <-s.done:
+		return s.err
+	default:
+		return nil
+	}
+}
+
+// Close ends the session and waits for its worker. Never call it from the
+// Presenter.
+func (s *Session) Close() error {
+	s.closing.Store(true)
+	s.conn.Close("the client closed")
+	<-s.done
+	return nil
+}
+
+// Resize tells the server the view's size in physical pixels and its scale,
+// once a resize settles.
+func (s *Session) Resize(width, height int, scale float64) error {
+	return s.conn.Send(&wire.View{Width: uint32(width), Height: uint32(height), Scale: float32(scale)})
+}
+
+// Key presses or releases a key by its USB HID usage on the keyboard page.
+func (s *Session) Key(usage uint16, down bool) error {
+	return s.conn.Send(&wire.Key{Usage: usage, Down: down})
+}
+
+// Text sends typed text.
+func (s *Session) Text(text string) error { return s.conn.Send(&wire.Text{Text: text}) }
+
+// Pointer moves the pointer to a position in the picture's pixels with
+// buttons pressed.
+func (s *Session) Pointer(x, y int, buttons Buttons) error {
+	return s.conn.Send(&wire.Pointer{X: int32(x), Y: int32(y), Buttons: wire.Buttons(buttons)})
+}
+
+// Wheel scrolls by 120ths of a notch.
+func (s *Session) Wheel(dx, dy int) error {
+	return s.conn.Send(&wire.Wheel{DX: int32(dx), DY: int32(dy)})
+}
+
+// receive decodes and presents what the server sends until the session ends.
+func (s *Session) receive() {
+	var dec Decoder
+	var width, height uint32
+	// needKey says the decoder lacks the references of the units coming, and
+	// asked says a keyframe has been asked for since.
+	needKey, asked := true, false
+	var failure error // an error of this end, which ends the session
+	defer func() {
+		if dec != nil {
+			dec.Close()
+		}
+		s.err = s.conn.Err()
+		if failure != nil {
+			s.err = failure
+		} else if s.closing.Load() && s.err == wire.ErrClosed {
+			s.err = nil
+		}
+		close(s.done)
+	}()
+	askKey := func() {
+		needKey = true
+		if !asked {
+			asked = s.conn.Send(&wire.KeyframeRequest{}) == nil
+		}
+	}
+	p := s.cfg.Presenter
+	for {
+		m, err := s.conn.Receive()
+		if err != nil {
+			return
+		}
+		switch m := m.(type) {
+		case *wire.AccessUnit:
+			if dec == nil || m.Width != width || m.Height != height {
+				if dec != nil {
+					dec.Close()
+					dec = nil
+				}
+				if dec, err = s.cfg.Decoders.New(s.codec, int(m.Width), int(m.Height)); err != nil {
+					failure = err
+					s.conn.Close(err.Error())
+					return
+				}
+				width, height, needKey = m.Width, m.Height, true
+			}
+			if needKey && !m.Key {
+				askKey()
+				continue
+			}
+			picture, err := dec.Decode(m.Data)
+			if err != nil {
+				askKey()
+				continue
+			}
+			needKey, asked = false, false
+			if picture != nil {
+				p.Picture(picture)
+			}
+		case *wire.CursorShape:
+			p.CursorShape(CursorShape{
+				Width: int(m.Width), Height: int(m.Height),
+				HotX: int(m.HotX), HotY: int(m.HotY), Pixels: m.Pixels,
+			})
+		case *wire.CursorPosition:
+			p.CursorPosition(int(m.X), int(m.Y), m.Visible)
+		}
+	}
+}

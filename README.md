@@ -22,7 +22,7 @@
 
 ## Status
 
-In development: only the project skeleton is built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+In development: the protocol and the library's sessions are built, without capture, input, display modes or video codecs yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
 
 ## Features
 

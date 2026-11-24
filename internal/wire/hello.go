@@ -1,0 +1,105 @@
+package wire
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"slices"
+)
+
+// The protocol versions this build speaks.
+const (
+	MinVersion = 1
+	MaxVersion = 1
+)
+
+// magic starts every Hello, so a stream that is not NSGo Remote fails at
+// once instead of being read as frames.
+const magic = "NSGR"
+
+// Hello opens a session from each end: the versions it speaks, the codecs it
+// supports in its order of preference, and, from the client, its view. Its
+// magic and versions come first in every version, so any version can read
+// them; what follows is the lowest version's.
+type Hello struct {
+	MinVersion, MaxVersion uint16
+	Codecs                 []string
+	View                   View
+}
+
+func (m *Hello) appendTo(b []byte) []byte {
+	b = append(b, magic...)
+	b = binary.BigEndian.AppendUint16(b, m.MinVersion)
+	b = binary.BigEndian.AppendUint16(b, m.MaxVersion)
+	b = binary.AppendUvarint(b, uint64(len(m.Codecs)))
+	for _, c := range m.Codecs {
+		b = appendString(b, c)
+	}
+	return m.View.appendTo(b)
+}
+
+func (m *Hello) decode(d *decoder) {
+	if string(d.take(len(magic))) != magic {
+		d.short = true
+		return
+	}
+	m.MinVersion, m.MaxVersion = d.uint16(), d.uint16()
+	if m.MinVersion > MaxVersion || m.MaxVersion < MinVersion {
+		return // a version this build cannot read the rest of
+	}
+	n, k := binary.Uvarint(d.b)
+	if k <= 0 || n > uint64(len(d.b)) {
+		d.short = true
+		return
+	}
+	d.b = d.b[k:]
+	m.Codecs = make([]string, 0, n)
+	for range n {
+		m.Codecs = append(m.Codecs, d.string())
+	}
+	m.View.decode(d)
+}
+
+// version returns the highest version both hellos speak.
+func version(local, remote *Hello) (uint16, bool) {
+	v := min(local.MaxVersion, remote.MaxVersion)
+	return v, v >= max(local.MinVersion, remote.MinVersion)
+}
+
+// ChooseCodec returns the first of the server's codecs the client supports,
+// so both ends choose the same without another message.
+func ChooseCodec(server, client []string) (string, bool) {
+	for _, c := range server {
+		if slices.Contains(client, c) {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// VersionError reports that the two ends speak no common version.
+type VersionError struct {
+	Local, Remote [2]uint16
+}
+
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("wire: no common protocol version: this end speaks %d to %d, the other %d to %d",
+		e.Local[0], e.Local[1], e.Remote[0], e.Remote[1])
+}
+
+// ClosedError reports that the other end ended the session, and why.
+type ClosedError struct{ Reason string }
+
+func (e *ClosedError) Error() string { return "wire: the other end ended the session: " + e.Reason }
+
+var (
+	// ErrClosed reports that this end closed the connection.
+	ErrClosed = errors.New("wire: connection closed")
+	// ErrTimeout reports that the other end missed a run of heartbeats.
+	ErrTimeout = errors.New("wire: the other end missed its heartbeats")
+	// ErrQueueFull reports that the stream stopped taking control and input
+	// messages.
+	ErrQueueFull = errors.New("wire: send queue full")
+	// errNotHello reports a stream that does not start with a Hello.
+	errNotHello = errors.New("wire: the stream did not start with a hello")
+)

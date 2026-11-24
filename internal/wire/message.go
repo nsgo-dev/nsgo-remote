@@ -1,0 +1,332 @@
+package wire
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+)
+
+// Type is a message's type. Its value is part of the protocol: never
+// renumber one, only add.
+type Type uint8
+
+const (
+	TypeHello Type = iota + 1
+	TypeBye
+	TypeHeartbeat
+	TypeView
+	TypeAccessUnit
+	TypeKeyframeRequest
+	TypeCursorShape
+	TypeCursorPosition
+	TypeKey
+	TypeText
+	TypePointer
+	TypeWheel
+)
+
+// A Message is one of the protocol's messages. Decoding ignores bytes after
+// the fields a version knows, so a later version may append fields.
+type Message interface {
+	Type() Type
+	appendTo(b []byte) []byte
+	decode(d *decoder)
+}
+
+// Bye ends a session and says why.
+type Bye struct{ Reason string }
+
+// Heartbeat carries the sender's clock, in nanoseconds since its end of the
+// session started, and echoes the last Time it heard with how long it held
+// it, so the other end measures the round trip without synchronized clocks.
+// Echo is zero until the sender has heard one.
+type Heartbeat struct{ Time, Echo, Held int64 }
+
+// View is the client view's size in physical pixels and its scale.
+type View struct {
+	Width, Height uint32
+	Scale         float32
+}
+
+// AccessUnit is an encoded picture of Width × Height pixels, captured at
+// Time on the server's session clock, the clock of its heartbeats. A Key unit
+// decodes without the ones before it.
+type AccessUnit struct {
+	Width, Height uint32
+	Time          int64
+	Key           bool
+	Data          []byte
+}
+
+// KeyframeRequest asks the server for a keyframe.
+type KeyframeRequest struct{}
+
+// CursorShape is the cursor's picture in straight RGBA rows, and its hot
+// spot.
+type CursorShape struct {
+	Width, Height, HotX, HotY uint32
+	Pixels                    []byte
+}
+
+// CursorPosition is the cursor's hot spot in the picture's pixels.
+type CursorPosition struct {
+	X, Y    int32
+	Visible bool
+}
+
+// Key presses or releases a key by its USB HID usage on the keyboard page.
+type Key struct {
+	Usage uint16
+	Down  bool
+}
+
+// Text is typed text, apart from the keys that typed it.
+type Text struct{ Text string }
+
+// Buttons are the pointer's pressed buttons.
+type Buttons uint8
+
+const (
+	ButtonLeft Buttons = 1 << iota
+	ButtonRight
+	ButtonMiddle
+	ButtonBack
+	ButtonForward
+)
+
+// Pointer is the pointer's position in the picture's pixels and its pressed
+// buttons.
+type Pointer struct {
+	X, Y    int32
+	Buttons Buttons
+}
+
+// Wheel scrolls by DX and DY, in 120ths of a wheel notch, so precise
+// scrolling keeps its fractions.
+type Wheel struct{ DX, DY int32 }
+
+func (*Hello) Type() Type           { return TypeHello }
+func (*Bye) Type() Type             { return TypeBye }
+func (*Heartbeat) Type() Type       { return TypeHeartbeat }
+func (*View) Type() Type            { return TypeView }
+func (*AccessUnit) Type() Type      { return TypeAccessUnit }
+func (*KeyframeRequest) Type() Type { return TypeKeyframeRequest }
+func (*CursorShape) Type() Type     { return TypeCursorShape }
+func (*CursorPosition) Type() Type  { return TypeCursorPosition }
+func (*Key) Type() Type             { return TypeKey }
+func (*Text) Type() Type            { return TypeText }
+func (*Pointer) Type() Type         { return TypePointer }
+func (*Wheel) Type() Type           { return TypeWheel }
+
+// newMessage returns an empty message of type t, or nil for a type this
+// version does not know.
+func newMessage(t Type) Message {
+	switch t {
+	case TypeHello:
+		return new(Hello)
+	case TypeBye:
+		return new(Bye)
+	case TypeHeartbeat:
+		return new(Heartbeat)
+	case TypeView:
+		return new(View)
+	case TypeAccessUnit:
+		return new(AccessUnit)
+	case TypeKeyframeRequest:
+		return new(KeyframeRequest)
+	case TypeCursorShape:
+		return new(CursorShape)
+	case TypeCursorPosition:
+		return new(CursorPosition)
+	case TypeKey:
+		return new(Key)
+	case TypeText:
+		return new(Text)
+	case TypePointer:
+		return new(Pointer)
+	case TypeWheel:
+		return new(Wheel)
+	}
+	return nil
+}
+
+// errUnknownType reports a message type this version does not know, which a
+// reader skips.
+var errUnknownType = errors.New("wire: unknown message type")
+
+// marshal returns m's payload.
+func marshal(m Message) []byte { return m.appendTo(nil) }
+
+// unmarshal decodes a payload of type t.
+func unmarshal(t Type, payload []byte) (Message, error) {
+	m := newMessage(t)
+	if m == nil {
+		return nil, errUnknownType
+	}
+	d := decoder{b: payload}
+	m.decode(&d)
+	if d.short {
+		return nil, fmt.Errorf("wire: a short message of type %d", t)
+	}
+	return m, nil
+}
+
+func (m *Bye) appendTo(b []byte) []byte { return appendString(b, m.Reason) }
+func (m *Bye) decode(d *decoder)        { m.Reason = d.string() }
+
+func (m *Heartbeat) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint64(b, uint64(m.Time))
+	b = binary.BigEndian.AppendUint64(b, uint64(m.Echo))
+	return binary.BigEndian.AppendUint64(b, uint64(m.Held))
+}
+
+func (m *Heartbeat) decode(d *decoder) {
+	m.Time, m.Echo, m.Held = d.int64(), d.int64(), d.int64()
+}
+
+func (m *View) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint32(b, m.Width)
+	b = binary.BigEndian.AppendUint32(b, m.Height)
+	return binary.BigEndian.AppendUint32(b, math.Float32bits(m.Scale))
+}
+
+func (m *View) decode(d *decoder) {
+	m.Width, m.Height, m.Scale = d.uint32(), d.uint32(), math.Float32frombits(d.uint32())
+}
+
+func (m *AccessUnit) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint32(b, m.Width)
+	b = binary.BigEndian.AppendUint32(b, m.Height)
+	b = binary.BigEndian.AppendUint64(b, uint64(m.Time))
+	b = appendBool(b, m.Key)
+	return appendBytes(b, m.Data)
+}
+
+func (m *AccessUnit) decode(d *decoder) {
+	m.Width, m.Height, m.Time, m.Key, m.Data = d.uint32(), d.uint32(), d.int64(), d.bool(), d.bytes()
+}
+
+func (*KeyframeRequest) appendTo(b []byte) []byte { return b }
+func (*KeyframeRequest) decode(*decoder)          {}
+
+func (m *CursorShape) appendTo(b []byte) []byte {
+	for _, v := range [...]uint32{m.Width, m.Height, m.HotX, m.HotY} {
+		b = binary.BigEndian.AppendUint32(b, v)
+	}
+	return appendBytes(b, m.Pixels)
+}
+
+func (m *CursorShape) decode(d *decoder) {
+	m.Width, m.Height, m.HotX, m.HotY, m.Pixels = d.uint32(), d.uint32(), d.uint32(), d.uint32(), d.bytes()
+}
+
+func (m *CursorPosition) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint32(b, uint32(m.X))
+	b = binary.BigEndian.AppendUint32(b, uint32(m.Y))
+	return appendBool(b, m.Visible)
+}
+
+func (m *CursorPosition) decode(d *decoder) {
+	m.X, m.Y, m.Visible = int32(d.uint32()), int32(d.uint32()), d.bool()
+}
+
+func (m *Key) appendTo(b []byte) []byte {
+	return appendBool(binary.BigEndian.AppendUint16(b, m.Usage), m.Down)
+}
+
+func (m *Key) decode(d *decoder) { m.Usage, m.Down = d.uint16(), d.bool() }
+
+func (m *Text) appendTo(b []byte) []byte { return appendString(b, m.Text) }
+func (m *Text) decode(d *decoder)        { m.Text = d.string() }
+
+func (m *Pointer) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint32(b, uint32(m.X))
+	b = binary.BigEndian.AppendUint32(b, uint32(m.Y))
+	return append(b, byte(m.Buttons))
+}
+
+func (m *Pointer) decode(d *decoder) {
+	m.X, m.Y, m.Buttons = int32(d.uint32()), int32(d.uint32()), Buttons(d.byte())
+}
+
+func (m *Wheel) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint32(b, uint32(m.DX))
+	return binary.BigEndian.AppendUint32(b, uint32(m.DY))
+}
+
+func (m *Wheel) decode(d *decoder) { m.DX, m.DY = int32(d.uint32()), int32(d.uint32()) }
+
+func appendBool(b []byte, v bool) []byte {
+	if v {
+		return append(b, 1)
+	}
+	return append(b, 0)
+}
+
+func appendBytes(b, v []byte) []byte {
+	return append(binary.AppendUvarint(b, uint64(len(v))), v...)
+}
+
+func appendString(b []byte, s string) []byte {
+	return append(binary.AppendUvarint(b, uint64(len(s))), s...)
+}
+
+// decoder reads fields from a payload; reading past its end sets short and
+// yields zeros.
+type decoder struct {
+	b     []byte
+	short bool
+}
+
+func (d *decoder) take(n int) []byte {
+	if d.short || n > len(d.b) {
+		d.short = true
+		return nil
+	}
+	v := d.b[:n:n]
+	d.b = d.b[n:]
+	return v
+}
+
+func (d *decoder) byte() byte {
+	if v := d.take(1); v != nil {
+		return v[0]
+	}
+	return 0
+}
+
+func (d *decoder) bool() bool { return d.byte() != 0 }
+
+func (d *decoder) uint16() uint16 {
+	if v := d.take(2); v != nil {
+		return binary.BigEndian.Uint16(v)
+	}
+	return 0
+}
+
+func (d *decoder) uint32() uint32 {
+	if v := d.take(4); v != nil {
+		return binary.BigEndian.Uint32(v)
+	}
+	return 0
+}
+
+func (d *decoder) int64() int64 {
+	if v := d.take(8); v != nil {
+		return int64(binary.BigEndian.Uint64(v))
+	}
+	return 0
+}
+
+func (d *decoder) bytes() []byte {
+	n, k := binary.Uvarint(d.b)
+	if k <= 0 || n > uint64(len(d.b)-k) {
+		d.short = true
+		return nil
+	}
+	d.b = d.b[k:]
+	return d.take(int(n))
+}
+
+func (d *decoder) string() string { return string(d.bytes()) }

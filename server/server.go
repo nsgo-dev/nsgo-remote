@@ -1,0 +1,309 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/oneo-me/nsgo-remote/internal/wire"
+)
+
+// Frame is a captured picture. The session passes it from the Capturer to
+// the Encoder unread, so the two agree on what it holds, such as a texture
+// the encoder reads in place.
+type Frame interface {
+	Size() (width, height int)
+	// Time is when the frame was captured.
+	Time() time.Time
+}
+
+// Capturer delivers frames of the display.
+type Capturer interface {
+	// Next returns the newest frame since the last one it returned, waiting
+	// until the screen changes or ctx is done.
+	Next(ctx context.Context) (Frame, error)
+}
+
+// Encoders makes encoders for the session's codec and picture size.
+type Encoders interface {
+	// Codecs are the codecs it encodes, by FFmpeg's names such as h264, best
+	// first.
+	Codecs() []string
+	New(codec string, width, height int) (Encoder, error)
+}
+
+// Encoder turns frames of one size into access units, tuned for latency
+// with no B-frames: each frame encodes to one unit.
+type Encoder interface {
+	// Encode returns frame's access unit and whether it is a keyframe; key
+	// asks for one. A nil unit sends nothing.
+	Encode(frame Frame, key bool) (unit []byte, keyframe bool, err error)
+	Close() error
+}
+
+// Buttons are the pointer's pressed buttons.
+type Buttons uint8
+
+const (
+	ButtonLeft Buttons = 1 << iota
+	ButtonRight
+	ButtonMiddle
+	ButtonBack
+	ButtonForward
+)
+
+// Injector injects the client's input into the server's session, in order.
+// Positions are in the picture's pixels.
+type Injector interface {
+	// Key presses or releases a key by its USB HID usage on the keyboard
+	// page.
+	Key(usage uint16, down bool)
+	Text(text string)
+	Pointer(x, y int, buttons Buttons)
+	// Wheel scrolls by 120ths of a notch.
+	Wheel(dx, dy int)
+}
+
+// Display follows the client's view with the display's modes.
+type Display interface {
+	// Follow sets the mode closest to a view of width × height physical
+	// pixels at scale, journaling the old mode before the first change.
+	Follow(width, height int, scale float64) error
+	// Restore sets back every mode in the journal and clears it.
+	Restore() error
+}
+
+// Cursor reports the cursor's shape and position.
+type Cursor interface {
+	// Next returns the cursor's state once it changes, or when ctx is done.
+	Next(ctx context.Context) (CursorState, error)
+}
+
+// CursorState is the cursor's position in the picture's pixels, and its
+// shape when that changed.
+type CursorState struct {
+	Shape   *CursorShape
+	X, Y    int
+	Visible bool
+}
+
+// CursorShape is the cursor's picture in straight RGBA rows, and its hot
+// spot.
+type CursorShape struct {
+	Width, Height, HotX, HotY int
+	Pixels                    []byte
+}
+
+// Config is what a server's sessions capture, encode, inject and set
+// through. Cursor may be nil.
+type Config struct {
+	Capturer Capturer
+	Encoders Encoders
+	Injector Injector
+	Display  Display
+	Cursor   Cursor
+}
+
+type (
+	// VersionError reports a client without a protocol version in common.
+	VersionError = wire.VersionError
+	// ClosedError reports why the client ended the session.
+	ClosedError = wire.ClosedError
+)
+
+var (
+	// ErrBusy reports a stream refused because a session was running.
+	ErrBusy = errors.New("server: a session is already running")
+	// ErrNoCodec reports a client that decodes none of the server's codecs.
+	ErrNoCodec = errors.New("server: no codec in common with the client")
+	// ErrTimeout reports a client that missed its heartbeats.
+	ErrTimeout = wire.ErrTimeout
+)
+
+// Server serves one client at a time.
+type Server struct {
+	cfg  Config
+	busy atomic.Bool
+}
+
+// New returns a server on cfg.
+func New(cfg Config) *Server { return &Server{cfg: cfg} }
+
+// Serve runs a session on stream until either end closes it, the stream
+// breaks, the client misses its heartbeats or ctx is done, then restores the
+// display. It refuses a stream with ErrBusy while another session runs. It
+// returns nil when the client closed the session, and closes stream.
+func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err error) {
+	if !s.busy.CompareAndSwap(false, true) {
+		wire.Refuse(stream, ErrBusy.Error())
+		return ErrBusy
+	}
+	defer s.busy.Store(false)
+	codecs := s.cfg.Encoders.Codecs()
+	conn, hello, err := wire.Open(stream, wire.Hello{Codecs: codecs}, wire.DefaultHeartbeats)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rerr := s.cfg.Display.Restore(); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}()
+	codec, ok := wire.ChooseCodec(codecs, hello.Codecs)
+	if !ok {
+		conn.Close(ErrNoCodec.Error())
+		return ErrNoCodec
+	}
+	ss := &session{cfg: &s.cfg, conn: conn, codec: codec}
+	return ss.run(ctx, hello.View)
+}
+
+// session is one client's session.
+type session struct {
+	cfg   *Config
+	conn  *wire.Conn
+	codec string
+	// keyframe asks the encoder for a keyframe: the client asked, or the
+	// send queue dropped a unit the next ones would reference.
+	keyframe atomic.Bool
+
+	endOnce sync.Once
+	err     error
+	cancel  context.CancelFunc
+}
+
+// end ends the session with err, unless it has already ended.
+func (s *session) end(err error) {
+	s.endOnce.Do(func() {
+		s.err = err
+		s.cancel()
+	})
+}
+
+func (s *session) run(parent context.Context, view wire.View) error {
+	ctx, cancel := context.WithCancel(parent)
+	s.cancel = cancel
+	var workers sync.WaitGroup
+	workers.Go(func() { s.receive(view) })
+	workers.Go(func() { s.stream(ctx) })
+	if s.cfg.Cursor != nil {
+		workers.Go(func() { s.cursor(ctx) })
+	}
+	select {
+	case <-ctx.Done():
+		s.end(parent.Err())
+	case <-s.conn.Done():
+		s.end(s.conn.Err())
+	}
+	reason := "the server stopped"
+	if s.err != nil && parent.Err() == nil {
+		reason = s.err.Error()
+	}
+	s.conn.Close(reason)
+	workers.Wait()
+	var closed *wire.ClosedError
+	if errors.As(s.err, &closed) {
+		return nil
+	}
+	return s.err
+}
+
+// receive follows the view and injects input until the connection ends.
+func (s *session) receive(view wire.View) {
+	if view.Width > 0 && view.Height > 0 {
+		s.follow(&view)
+	}
+	inj := s.cfg.Injector
+	for {
+		m, err := s.conn.Receive()
+		if err != nil {
+			return
+		}
+		switch m := m.(type) {
+		case *wire.View:
+			s.follow(m)
+		case *wire.KeyframeRequest:
+			s.keyframe.Store(true)
+		case *wire.Key:
+			inj.Key(m.Usage, m.Down)
+		case *wire.Text:
+			inj.Text(m.Text)
+		case *wire.Pointer:
+			inj.Pointer(int(m.X), int(m.Y), Buttons(m.Buttons))
+		case *wire.Wheel:
+			inj.Wheel(int(m.DX), int(m.DY))
+		}
+	}
+}
+
+// follow sets the display for the view. A mode it cannot set leaves the
+// picture at the display's mode, which the client fits to its view.
+func (s *session) follow(v *wire.View) {
+	s.cfg.Display.Follow(int(v.Width), int(v.Height), float64(v.Scale))
+}
+
+// stream captures, encodes and sends the picture.
+func (s *session) stream(ctx context.Context) {
+	var enc Encoder
+	var width, height int
+	defer func() {
+		if enc != nil {
+			enc.Close()
+		}
+	}()
+	for {
+		frame, err := s.cfg.Capturer.Next(ctx)
+		if err != nil {
+			s.end(err)
+			return
+		}
+		if w, h := frame.Size(); enc == nil || w != width || h != height {
+			if enc != nil {
+				enc.Close()
+				enc = nil
+			}
+			if enc, err = s.cfg.Encoders.New(s.codec, w, h); err != nil {
+				s.end(err)
+				return
+			}
+			width, height = w, h
+			s.keyframe.Store(true)
+		}
+		unit, key, err := enc.Encode(frame, s.keyframe.Swap(false))
+		if err != nil {
+			s.end(err)
+			return
+		}
+		if unit == nil {
+			continue
+		}
+		au := &wire.AccessUnit{
+			Width: uint32(width), Height: uint32(height),
+			Time: s.conn.Clock(frame.Time()), Key: key, Data: unit,
+		}
+		if s.conn.SendPicture(au) > 0 {
+			s.keyframe.Store(true)
+		}
+	}
+}
+
+// cursor sends the cursor's shape and position.
+func (s *session) cursor(ctx context.Context) {
+	for {
+		st, err := s.cfg.Cursor.Next(ctx)
+		if err != nil {
+			s.end(err)
+			return
+		}
+		if sh := st.Shape; sh != nil {
+			s.conn.Send(&wire.CursorShape{
+				Width: uint32(sh.Width), Height: uint32(sh.Height),
+				HotX: uint32(sh.HotX), HotY: uint32(sh.HotY), Pixels: sh.Pixels,
+			})
+		}
+		s.conn.Send(&wire.CursorPosition{X: int32(st.X), Y: int32(st.Y), Visible: st.Visible})
+	}
+}

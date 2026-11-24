@@ -1,0 +1,344 @@
+package wire
+
+import (
+	"bufio"
+	"encoding/binary"
+	"io"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Heartbeats sets how often each end sends a heartbeat, and how long it
+// waits for the other's before ending the session. Timeout also bounds the
+// handshake.
+type Heartbeats struct{ Interval, Timeout time.Duration }
+
+// DefaultHeartbeats ends a session after about four missed heartbeats. The
+// sessions read it as they open; tests shorten it.
+var DefaultHeartbeats = Heartbeats{Interval: time.Second, Timeout: 5 * time.Second}
+
+// byeWait bounds how long Close waits to write its Bye on a stalled stream.
+const byeWait = time.Second
+
+// Conn is one end of a session after its handshake. Send, SendPicture and
+// Close may be called from any goroutine; Receive from one at a time.
+type Conn struct {
+	rwc     io.ReadWriteCloser
+	r       *frameReader
+	w       *bufio.Writer
+	q       *sendQueue
+	hb      Heartbeats
+	start   time.Time
+	version uint16
+
+	heard        atomic.Int64 // when the last heartbeat came, on this end's clock
+	rtt          atomic.Int64
+	echoMu       sync.Mutex
+	echo, echoAt int64
+
+	closing  atomic.Bool
+	done     chan struct{}
+	failOnce sync.Once
+	err      error
+	byeSent  chan struct{}
+	workers  sync.WaitGroup
+}
+
+// Open runs the handshake on rwc: it sends local, with this build's
+// versions, and reads the other end's Hello. On success the Conn owns rwc.
+// Two ends without a common version each send a Bye saying why, close rwc
+// and return a *VersionError; a Bye in place of a Hello returns a
+// *ClosedError.
+func Open(rwc io.ReadWriteCloser, local Hello, hb Heartbeats) (*Conn, *Hello, error) {
+	local.MinVersion, local.MaxVersion = MinVersion, MaxVersion
+	timer := time.AfterFunc(hb.Timeout, func() { rwc.Close() })
+	r := newFrameReader(rwc)
+	remote, err := exchange(rwc, r, &local)
+	if !timer.Stop() {
+		return nil, nil, ErrTimeout
+	}
+	if err != nil {
+		rwc.Close()
+		return nil, nil, err
+	}
+	v, ok := version(&local, remote)
+	if !ok {
+		err := &VersionError{
+			Local:  [2]uint16{local.MinVersion, local.MaxVersion},
+			Remote: [2]uint16{remote.MinVersion, remote.MaxVersion},
+		}
+		// The other end sends its own Bye; read it while writing this one,
+		// so two ends on an unbuffered pipe never wait on each other.
+		timer := time.AfterFunc(byeWait, func() { rwc.Close() })
+		exchange(rwc, r, &Bye{Reason: err.Error()})
+		timer.Stop()
+		rwc.Close()
+		return nil, nil, err
+	}
+	return newConn(rwc, r, hb, v), remote, nil
+}
+
+// exchange writes m while it reads the other end's Hello.
+func exchange(w io.Writer, r *frameReader, m Message) (*Hello, error) {
+	written := make(chan error, 1)
+	go func() {
+		_, err := w.Write(appendFrames(nil, m.Type(), marshal(m)))
+		written <- err
+	}()
+	remote, err := readHello(r)
+	if err != nil {
+		return nil, err // the caller closes the stream, ending the write
+	}
+	return remote, <-written
+}
+
+func readHello(r *frameReader) (*Hello, error) {
+	t, payload, err := r.next()
+	if err != nil {
+		return nil, err
+	}
+	switch t {
+	case TypeHello:
+		m, err := unmarshal(t, payload)
+		if err != nil {
+			return nil, errNotHello
+		}
+		return m.(*Hello), nil
+	case TypeBye:
+		m, err := unmarshal(t, payload)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &ClosedError{Reason: m.(*Bye).Reason}
+	}
+	return nil, errNotHello
+}
+
+// Refuse ends a session before its handshake, sending a Bye with reason in
+// place of a Hello, and closes rwc.
+func Refuse(rwc io.ReadWriteCloser, reason string) error {
+	timer := time.AfterFunc(byeWait, func() { rwc.Close() })
+	defer timer.Stop()
+	_, err := rwc.Write(appendFrames(nil, TypeBye, marshal(&Bye{Reason: reason})))
+	if cerr := rwc.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func newConn(rwc io.ReadWriteCloser, r *frameReader, hb Heartbeats, version uint16) *Conn {
+	c := &Conn{
+		rwc:     rwc,
+		r:       r,
+		w:       bufio.NewWriterSize(rwc, 64<<10),
+		q:       newSendQueue(),
+		hb:      hb,
+		start:   time.Now(),
+		version: version,
+		done:    make(chan struct{}),
+		byeSent: make(chan struct{}),
+	}
+	c.workers.Add(2)
+	go c.write()
+	go c.beat()
+	return c
+}
+
+// Version is the protocol version the two ends speak.
+func (c *Conn) Version() uint16 { return c.version }
+
+// Clock returns t on this end's session clock, the clock of its heartbeats.
+func (c *Conn) Clock(t time.Time) int64 { return int64(t.Sub(c.start)) }
+
+func (c *Conn) now() int64 { return c.Clock(time.Now()) }
+
+// RTT is the last measured round trip, or zero before the first.
+func (c *Conn) RTT() time.Duration { return time.Duration(c.rtt.Load()) }
+
+// Done is closed when the connection ends.
+func (c *Conn) Done() <-chan struct{} { return c.done }
+
+// Err returns why the connection ended, or nil while it lasts.
+func (c *Conn) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
+// fail ends the connection with err, unless it has already ended. Once
+// Close began, the other end hanging up on its Bye is ErrClosed too.
+func (c *Conn) fail(err error) {
+	if c.closing.Load() {
+		err = ErrClosed
+	}
+	c.failOnce.Do(func() {
+		c.err = err
+		close(c.done)
+		c.rwc.Close()
+	})
+}
+
+// Send queues a control or input message ahead of picture data. It never
+// blocks: when the stream has stopped taking them, the connection ends with
+// ErrQueueFull.
+func (c *Conn) Send(m Message) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	if err := c.q.push(m); err != nil {
+		c.fail(err)
+		return err
+	}
+	return nil
+}
+
+// SendPicture makes au the picture waiting to be written and returns how many
+// units it dropped, after which the encoder should send a keyframe.
+func (c *Conn) SendPicture(au *AccessUnit) (dropped int) {
+	if c.Err() != nil {
+		return 1
+	}
+	return c.q.pushPicture(au)
+}
+
+// Receive returns the next message from the other end, handling heartbeats
+// itself and skipping types this version does not know. A Bye ends the
+// connection with a *ClosedError.
+func (c *Conn) Receive() (Message, error) {
+	for {
+		t, payload, err := c.r.next()
+		if err != nil {
+			c.fail(err)
+			return nil, c.err
+		}
+		m, err := unmarshal(t, payload)
+		if err == errUnknownType {
+			continue
+		}
+		if err != nil {
+			c.fail(err)
+			return nil, c.err
+		}
+		switch m := m.(type) {
+		case *Heartbeat:
+			c.heartbeat(m)
+			continue
+		case *Bye:
+			c.fail(&ClosedError{Reason: m.Reason})
+			return nil, c.err
+		}
+		return m, nil
+	}
+}
+
+func (c *Conn) heartbeat(m *Heartbeat) {
+	now := c.now()
+	c.heard.Store(now)
+	c.echoMu.Lock()
+	c.echo, c.echoAt = m.Time, now
+	c.echoMu.Unlock()
+	if m.Echo != 0 {
+		if rtt := now - m.Echo - m.Held; rtt >= 0 {
+			c.rtt.Store(rtt)
+		}
+	}
+}
+
+// Close sends a Bye with reason, waiting a moment for a stalled stream to
+// take it, then closes the stream and waits for the connection's workers.
+func (c *Conn) Close(reason string) {
+	if c.Err() == nil {
+		c.closing.Store(true)
+		c.q.pushBye(&Bye{Reason: reason})
+		timer := time.NewTimer(byeWait)
+		select {
+		case <-c.byeSent:
+		case <-c.done:
+		case <-timer.C:
+		}
+		timer.Stop()
+		c.fail(ErrClosed)
+	}
+	c.workers.Wait()
+}
+
+// write sends the queue's messages in its order, a picture a chunk at a time
+// so control and input go between its chunks.
+func (c *Conn) write() {
+	defer c.workers.Done()
+	var buf, picture []byte
+	put := func(b []byte, flush bool) bool {
+		_, err := c.w.Write(b)
+		if err == nil && flush {
+			err = c.w.Flush()
+		}
+		if err != nil {
+			c.fail(err)
+		}
+		return err == nil
+	}
+	for {
+		m := c.q.pop(picture == nil)
+		switch {
+		case m != nil && m.Type() == TypeAccessUnit:
+			picture = appendFrames(nil, TypeAccessUnit, marshal(m))
+		case m != nil:
+			buf = appendFrames(buf[:0], m.Type(), marshal(m))
+			_, bye := m.(*Bye)
+			if !put(buf, bye) {
+				return
+			}
+			if bye {
+				close(c.byeSent)
+				return
+			}
+		case picture != nil:
+			n := headerSize + int(binary.BigEndian.Uint32(picture[1:headerSize]))
+			if !put(picture[:n], true) {
+				return
+			}
+			if picture = picture[n:]; len(picture) == 0 {
+				picture = nil
+			}
+		default:
+			if !put(nil, true) {
+				return
+			}
+			select {
+			case <-c.q.wake:
+			case <-c.done:
+				return
+			}
+		}
+	}
+}
+
+// beat sends heartbeats and ends the connection when the other end's stop.
+func (c *Conn) beat() {
+	defer c.workers.Done()
+	ticker := time.NewTicker(c.hb.Interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+		}
+		now := c.now()
+		if time.Duration(now-c.heard.Load()) > c.hb.Timeout {
+			c.fail(ErrTimeout)
+			return
+		}
+		m := &Heartbeat{Time: now}
+		c.echoMu.Lock()
+		if c.echo != 0 {
+			m.Echo, m.Held = c.echo, now-c.echoAt
+		}
+		c.echoMu.Unlock()
+		c.Send(m)
+	}
+}

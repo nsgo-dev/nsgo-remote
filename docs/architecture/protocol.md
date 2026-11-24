@@ -9,7 +9,9 @@ Each message is a frame with its type and length, so a reader can skip types it 
 | Direction | Messages |
 | --- | --- |
 | Client to server | View size and scale, input events, keyframe requests, heartbeats |
-| Server to client | Picture size, encoded access units with their capture time, cursor shape and position, heartbeat replies, the reason a session ends |
+| Server to client | Encoded access units with their picture size and capture time, cursor shape and position, heartbeats, the reason a session ends |
+
+Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.
 
 ## Why one stream
 
@@ -18,13 +20,14 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 ## Send queue
 
 - Input, cursor and control messages go first, ahead of any picture data not yet written.
+- A newer view, cursor shape or position, or heartbeat replaces the one still waiting, so state never piles up; input that piles up past a bound means the stream has stopped, and the session ends.
 - At most one picture frame waits; a newer one replaces it, and the encoder learns that it was dropped.
-- A dropped frame breaks the decoder's references, so the next frame sent after a drop is a keyframe or the encoder's refresh of the lost references.
+- A dropped frame breaks the decoder's references, so the units after a drop are dropped too until a keyframe, which the encoder is asked for. Refreshing only the lost references instead is a goal.
 - Large frames are written in chunks, so a click waits at most for one chunk.
 
 ## Liveness and latency
 
-Heartbeats carry the sender's clock and echo the other end's, which gives the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error. The round trip and each frame's capture time feed the statistics overlay and, from [M2](../roadmap.md#m2-comfort), adapting the bit rate.
+Both ends send heartbeats that carry the sender's clock and echo the other end's with how long it was held, which gives each end the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error. The round trip and each frame's capture time feed the statistics overlay and, from [M2](../roadmap.md#m2-comfort), adapting the bit rate.
 
 ## Input
 
