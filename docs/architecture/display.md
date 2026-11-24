@@ -18,6 +18,6 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 
 ## Restoring
 
-Before the first change in a session, the server writes each display's mode to a journal file. When the session ends, normally or not, it sets them back and deletes the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving.
+Before the first change in a session, the server writes each display's mode to a journal file. When the session ends, normally or not, it sets them back and deletes the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try.
 
 A user may change the mode themselves during a session; restoring still sets the journal's mode, as the session began.
