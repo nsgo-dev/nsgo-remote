@@ -1,6 +1,6 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. Nothing is built yet: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. Only the empty packages are built yet: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
 
 ## Code map
 

@@ -18,7 +18,7 @@
 
 ## 状态
 
-规划中，尚无代码。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+开发中，目前只有项目骨架。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
 
 ## 功能
 
@@ -30,7 +30,17 @@
 
 ## 开发
 
-第一个里程碑的项目骨架会配好构建和测试命令。设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。
+需要 [Go](https://go.dev/dl/) 1.27.3 或更新版本，在存储库根目录运行：
+
+```sh
+go run ./cmd/nsgo-remote        # 构建并运行服务端程序
+go tool nsgo check              # 检查所有包
+go tool nsgo test               # 运行所有包的测试
+cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，也在那里检查和测试
+cd app && go tool nsgo build    # 把应用打包到 app/dist
+```
+
+设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 
