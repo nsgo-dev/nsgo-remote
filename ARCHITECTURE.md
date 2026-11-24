@@ -1,6 +1,6 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal and the injection and display modes of Windows and macOS are built, on interfaces the other platform backends, NSGo Media's codecs and `client.View` are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal, and the injection and display modes of Windows, macOS and Linux wlroots compositors are built, on interfaces the other platform backends, NSGo Media's codecs and `client.View` are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
 
 ## Code map
 
@@ -15,6 +15,7 @@ NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server
 | `internal/cursor` | The cursor's shape and position on each system |
 | `internal/macos` | The CoreFoundation and CoreGraphics calls the macOS backends share, through purego |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
+| `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
 | `cmd/nsgo-remote` | The server program: `serve` on standard input and output or on a listening address |
 | `app` | NSGo Remote, the client app: saved connections, the session window, a Go module of its own |
 
@@ -50,7 +51,7 @@ The server keeps only the display journal, in the user's state directory. The cl
 
 ## Verification
 
-`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Capture, injection and display modes are tested on real machines: Windows 11 through `ssh pc`, Linux on Omarchy's Hyprland through `ssh linux`, and macOS locally, where the server program's tests type into TextEdit and change the display's mode when `NSGO_REMOTE_MACOS` is set, and on Windows into a window of their own with `NSGO_REMOTE_WINDOWS`, from the desktop's session since SSH's has no desktop. Choosing modes and the HID usages are shared by the backends and tested headless. End-to-end latency is measured on each server with a desktop client.
+`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Capture, injection and display modes are tested on real machines: Windows 11 through `ssh pc`, Linux on Omarchy's Hyprland through `ssh linux`, and macOS locally, where the server program's tests type into TextEdit and change the display's mode when `NSGO_REMOTE_MACOS` is set, on Hyprland into foot terminals with `NSGO_REMOTE_LINUX`, and on Windows into a window of their own with `NSGO_REMOTE_WINDOWS`, from the desktop's session since SSH's has no desktop. Choosing modes and the HID usages are shared by the backends and tested headless. End-to-end latency is measured on each server with a desktop client.
 
 ## Subjects
 

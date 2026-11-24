@@ -1,0 +1,65 @@
+package display
+
+import (
+	"testing"
+
+	"github.com/oneo-me/nsgo-remote/internal/wayland"
+)
+
+func TestCandidates(t *testing.T) {
+	list := []*outputMode{
+		{width: 1920, height: 1080, refresh: 60000},
+		{width: 1920, height: 1080, refresh: 60000},
+		{width: 1920, height: 1080, refresh: 59940},
+		{width: 1280, height: 720, refresh: 60000},
+		{width: 1366, height: 768, refresh: 60000}, // 1.5 divides neither 1280 nor 1366
+	}
+	modes, refs := candidates(list, 1, 1.5)
+	want := []Mode{
+		{1920, 1080, 1, 60}, {1920, 1080, 1.5, 60}, {1920, 1080, 1, 59.94}, {1920, 1080, 1.5, 59.94},
+		{1280, 720, 1, 60}, {1366, 768, 1, 60},
+	}
+	if len(modes) != len(want) {
+		t.Fatalf("candidates %v, want %v", modes, want)
+	}
+	for i := range want {
+		if modes[i] != want[i] || refs[i].width != want[i].Width {
+			t.Errorf("candidate %d is %+v, want %+v", i, modes[i], want[i])
+		}
+	}
+	if i := Closest(modes, modes[0], 1920, 1080, 1.5); modes[i] != (Mode{1920, 1080, 1.5, 60}) {
+		t.Errorf("a 1920x1080@1.5 view follows %+v", modes[i])
+	}
+	if i := Closest(modes, modes[0], 1366, 768, 1.5); modes[i] != (Mode{1366, 768, 1, 60}) {
+		t.Errorf("a 1366x768@1.5 view, which 1.5 does not divide, follows %+v", modes[i])
+	}
+}
+
+// TestWlrModes reads the outputs' modes without changing them; following is
+// checked by the server program's Linux test.
+func TestWlrModes(t *testing.T) {
+	if c, err := wayland.Connect(); err != nil {
+		t.Skip(err)
+	} else {
+		c.Close()
+	}
+	s, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.conn.Close()
+	h := s.primary()
+	if h == nil {
+		t.Fatal("no output is enabled")
+	}
+	cur := h.current.mode(h.scale)
+	modes, _ := candidates(h.modes, h.scale, 0)
+	t.Logf("%s is %+v, of %d modes", h.name, cur, len(modes))
+	if i := Closest(modes, cur, cur.Width, cur.Height, cur.Scale); i < 0 || modes[i] != cur {
+		t.Errorf("the current mode %+v is not the closest to itself among %v", cur, modes)
+	}
+	all, err := wlrDisplays{}.Modes()
+	if err != nil || all[h.name] != cur {
+		t.Errorf("Modes() = %v, %v, want %s at %+v", all, err, h.name, cur)
+	}
+}
