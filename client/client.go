@@ -148,7 +148,8 @@ func (s *Session) Pointer(x, y int, buttons Buttons) error {
 	return s.conn.Send(&wire.Pointer{X: int32(x), Y: int32(y), Buttons: wire.Buttons(buttons)})
 }
 
-// Wheel scrolls by 120ths of a notch.
+// Wheel scrolls by 120ths of a notch: a positive dy up, as a wheel turned
+// away from the user, and a positive dx right.
 func (s *Session) Wheel(dx, dy int) error {
 	return s.conn.Send(&wire.Wheel{DX: int32(dx), DY: int32(dy)})
 }

@@ -22,7 +22,7 @@
 
 ## Status
 
-In development: the protocol and the library's sessions are built, without capture, input, display modes or video codecs yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+In development: the protocol, the library's sessions, and input and display modes on macOS are built, without capture or video codecs yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
 
 ## Features
 
@@ -40,6 +40,7 @@ With [Go](https://go.dev/dl/) 1.27.3 or later, from the repository root:
 go run ./cmd/nsgo-remote        # build and run the server program
 go tool nsgo check              # vet every package
 go tool nsgo test               # every package's tests
+NSGO_REMOTE_MACOS=1 go test ./cmd/nsgo-remote -run MacOS  # on a Mac: type into TextEdit and change the display's mode
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build    # package the app into app/dist
 ```

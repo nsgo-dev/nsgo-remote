@@ -4,7 +4,7 @@ The server's display follows the client's view while a session lasts, and return
 
 ## Choosing a mode
 
-The client sends its view's size in physical pixels and its scale after a resize settles, not on every step of a drag. The server picks the display mode closest to that size and its aspect ratio, and a scale near the client's where the system has one, as macOS's HiDPI modes. The client fits the picture to its view, so a size the display cannot match shows with bars, not stretched.
+The client sends its view's size in physical pixels and its scale after a resize settles, not on every step of a drag. The server picks the display mode closest to that size and its aspect ratio, and a scale near the client's where the system has one, as macOS's HiDPI modes. Of modes as close, the current one stays, so a view that already fits changes nothing. The client fits the picture to its view, so a size the display cannot match shows with bars, not stretched.
 
 Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; until then the system's own modes bound what the server can match.
 
@@ -13,7 +13,7 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 | System | Sets modes through |
 | --- | --- |
 | Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it |
-| macOS | `CGDisplaySetDisplayMode` on the display's modes |
+| macOS | `CGDisplaySetDisplayMode` on the display's modes, HiDPI ones included; a mode it sets outlives the process, so only the journal restores it |
 | Linux on wlroots | wlr-output-management |
 
 ## Restoring

@@ -103,7 +103,7 @@ type Pointer struct {
 }
 
 // Wheel scrolls by DX and DY, in 120ths of a wheel notch, so precise
-// scrolling keeps its fractions.
+// scrolling keeps its fractions: a positive DY up and a positive DX right.
 type Wheel struct{ DX, DY int32 }
 
 func (*Hello) Type() Type           { return TypeHello }

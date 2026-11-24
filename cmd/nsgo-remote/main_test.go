@@ -22,7 +22,8 @@ import (
 )
 
 // A test binary run with childArgs set is nsgo-remote on the fake display
-// whose modes are in the file childDisplay names.
+// whose modes are in the file childDisplay names, or without one on the
+// system's injection and displays.
 const (
 	childArgs    = "NSGO_REMOTE_TEST_ARGS"
 	childDisplay = "NSGO_REMOTE_TEST_DISPLAY"
@@ -30,7 +31,11 @@ const (
 
 func TestMain(m *testing.M) {
 	if args, ok := os.LookupEnv(childArgs); ok {
-		usePlatform(os.Getenv(childDisplay))
+		if d := os.Getenv(childDisplay); d != "" {
+			usePlatform(d)
+		} else {
+			useSystem()
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		code := run(ctx, strings.Fields(args), os.Stdin, os.Stdout, os.Stderr)
 		stop()
@@ -100,6 +105,16 @@ func (injector) Key(uint16, bool)                               {}
 func (injector) Text(string)                                    {}
 func (injector) Pointer(int, int, server.Buttons)               {}
 func (injector) Wheel(int, int)                                 {}
+
+// useSystem puts nsgo-remote on the system's backends, with the capture and
+// encoding the system may lack yet replaced by ones that send no picture.
+func useSystem() {
+	platform = func() (server.Config, display.Backend, error) {
+		cfg, modes, err := backends()
+		cfg.Capturer, cfg.Encoders = capturer{}, encoders{}
+		return cfg, modes, err
+	}
+}
 
 func usePlatform(displayPath string) {
 	platform = func() (server.Config, display.Backend, error) {
@@ -265,12 +280,18 @@ func TestRestoreAfterBrokenStream(t *testing.T) {
 // child starts nsgo-remote with args on the fake display at d.
 func child(t *testing.T, d *fakeDisplay, args string) (*exec.Cmd, *pipes) {
 	t.Helper()
+	return childEnv(t, args, childDisplay+"="+d.path)
+}
+
+// childEnv starts nsgo-remote with args and env added to the test's.
+func childEnv(t *testing.T, args string, env ...string) (*exec.Cmd, *pipes) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), childArgs+"="+args, childDisplay+"="+d.path)
+	cmd.Env = append(append(os.Environ(), childArgs+"="+args), env...)
 	cmd.Stderr = t.Output()
 	in, err := cmd.StdinPipe()
 	if err != nil {
