@@ -1,0 +1,11 @@
+name: NSGo Remote
+id: me.oneo.nsgoremote
+version: 0.1.0
+
+dev:
+  target: native
+  hot_reload: true
+
+build:
+  output: dist
+  targets: [macos_arm64, macos_x64, windows_x64, linux_x64]

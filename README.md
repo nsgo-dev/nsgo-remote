@@ -18,7 +18,7 @@
 
 ## Status
 
-In planning: nothing is built yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+In development: only the project skeleton is built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
 
 ## Features
 
@@ -30,7 +30,17 @@ In planning: nothing is built yet. The [requirements](docs/requirements.md) say 
 
 ## Development
 
-The first milestone's skeleton sets up the build and test commands. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [AGENTS.md](AGENTS.md) for how to work on the project.
+With [Go](https://go.dev/dl/) 1.27.3 or later, from the repository root:
+
+```sh
+go run ./cmd/nsgo-remote        # build and run the server program
+go tool nsgo check              # vet every package
+go tool nsgo test               # every package's tests
+cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
+cd app && go tool nsgo build    # package the app into app/dist
+```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [AGENTS.md](AGENTS.md) for how to work on the project.
 
 ## License
 
