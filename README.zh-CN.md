@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="NSGo Remote" width="128">
+</p>
+
 <h1 align="center">NSGo Remote</h1>
 
 <p align="center">
