@@ -1,0 +1,39 @@
+<h1 align="center">NSGo Remote</h1>
+
+<p align="center">
+  <strong>简体中文</strong> |
+  <a href="README.md">English</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
+  <a href="https://oneo.me"><img alt="博客" src="https://img.shields.io/badge/%E5%8D%9A%E5%AE%A2-oneo.me-0969da"></a>
+  <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
+  <a href="https://github.com/sponsors/oneo-me"><img alt="GitHub 赞助" src="https://img.shields.io/badge/GitHub%20%E8%B5%9E%E5%8A%A9-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+</p>
+
+<p align="center">
+  基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 的低延迟远程桌面，跑在你已有的 SSH、VPN 或隧道上。服务端的显示跟随你查看它的窗口尺寸，离开后恢复原来的模式。
+</p>
+
+## 状态
+
+规划中，尚无代码。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+
+## 功能
+
+- 服务端支持 Windows、macOS 和 Linux；客户端支持 Windows、macOS、Linux 和 iOS。
+- 硬件视频编解码，光标由客户端绘制。
+- 服务端分辨率跟随客户端窗口，会话结束后还原。
+- 没有账号和中继：跑在任意字节流上，例如 `ssh pc nsgo-remote serve --stdio`。
+- 提供 Go 库，可把服务端或客户端会话放进你自己的 NSGo 应用。
+
+## 开发
+
+第一个里程碑的项目骨架会配好构建和测试命令。设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。
+
+## 许可证
+
+本项目以 [MIT 许可证](LICENSE) 授权。所用的 FFmpeg 库来自 NSGo Media，以 LGPL 2.1 或更新版本授权。
+
+除非你明确声明，否则你提交的任何贡献均以 MIT 许可证授权，不附加任何额外条款或条件。

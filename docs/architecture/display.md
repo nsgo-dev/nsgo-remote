@@ -1,0 +1,23 @@
+# Display
+
+The server's display follows the client's view while a session lasts, and returns to its old mode when it ends. Read this before changing how modes are chosen, set or restored.
+
+## Choosing a mode
+
+The client sends its view's size in physical pixels and its scale after a resize settles, not on every step of a drag. The server picks the display mode closest to that size and its aspect ratio, and a scale near the client's where the system has one, as macOS's HiDPI modes. The client fits the picture to its view, so a size the display cannot match shows with bars, not stretched.
+
+Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; until then the system's own modes bound what the server can match.
+
+## Backends
+
+| System | Sets modes through |
+| --- | --- |
+| Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it |
+| macOS | `CGDisplaySetDisplayMode` on the display's modes |
+| Linux on wlroots | wlr-output-management |
+
+## Restoring
+
+Before the first change in a session, the server writes each display's mode to a journal file. When the session ends, normally or not, it sets them back and deletes the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving.
+
+A user may change the mode themselves during a session; restoring still sets the journal's mode, as the session began.

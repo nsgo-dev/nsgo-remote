@@ -1,1 +1,39 @@
-# nsgo-remote
+<h1 align="center">NSGo Remote</h1>
+
+<p align="center">
+  <strong>English</strong> |
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
+  <a href="https://oneo.me"><img alt="Blog" src="https://img.shields.io/badge/Blog-oneo.me-0969da"></a>
+  <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
+  <a href="https://github.com/sponsors/oneo-me"><img alt="GitHub Sponsors" src="https://img.shields.io/badge/GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+</p>
+
+<p align="center">
+  A low-latency remote desktop for <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, over the SSH session, VPN or tunnel you already have. The server's display follows the size of the window you watch it in, and returns to its old mode when you leave.
+</p>
+
+## Status
+
+In planning: nothing is built yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+
+## Features
+
+- Servers on Windows, macOS and Linux; clients on Windows, macOS, Linux and iOS.
+- Hardware video encoding and decoding, with the cursor drawn by the client.
+- The server's resolution follows the client's window, restored when the session ends.
+- No accounts or relays: run it over any byte stream, such as `ssh pc nsgo-remote serve --stdio`.
+- A Go library to put a server or client session into your own NSGo app.
+
+## Development
+
+The first milestone's skeleton sets up the build and test commands. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [AGENTS.md](AGENTS.md) for how to work on the project.
+
+## License
+
+Licensed under the [MIT License](LICENSE). The FFmpeg libraries it uses come from NSGo Media under the LGPL 2.1 or later.
+
+Unless you explicitly state otherwise, any contribution you submit is licensed under the MIT License, without any additional terms or conditions.
