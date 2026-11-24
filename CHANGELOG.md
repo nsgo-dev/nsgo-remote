@@ -4,3 +4,6 @@
 
 - An app icon (#29 by @oneo-me).
 - The protocol, and the library's server and client sessions over any byte stream (#30 by @oneo-me).
+- The `nsgo-remote` server program, which sets the display's mode back after a session however it ends (#31 by @oneo-me).
+- Input and a display that follows the client's view on macOS (#32 by @oneo-me).
+- Input and a display that follows the client's view on Windows (#33 by @oneo-me).

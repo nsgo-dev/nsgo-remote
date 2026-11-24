@@ -12,7 +12,7 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 
 | System | Sets modes through |
 | --- | --- |
-| Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it |
+| Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it; the scale stays Windows' own for each size, since setting one writes the registry |
 | macOS | `CGDisplaySetDisplayMode` on the display's modes, HiDPI ones included; a mode it sets outlives the process, so only the journal restores it |
 | Linux on wlroots | wlr-output-management |
 
