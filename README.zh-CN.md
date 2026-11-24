@@ -22,7 +22,7 @@
 
 ## 状态
 
-开发中，目前已有协议和库的会话，还没有屏幕采集、输入注入、显示模式和视频编解码。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+开发中，目前已有协议、库的会话，以及 macOS 上的输入注入和显示模式，还没有屏幕采集和视频编解码。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
 
 ## 功能
 
@@ -40,6 +40,7 @@
 go run ./cmd/nsgo-remote        # 构建并运行服务端程序
 go tool nsgo check              # 检查所有包
 go tool nsgo test               # 运行所有包的测试
+NSGO_REMOTE_MACOS=1 go test ./cmd/nsgo-remote -run MacOS  # 在 Mac 上往文本编辑里打字并切换显示模式
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，也在那里检查和测试
 cd app && go tool nsgo build    # 把应用打包到 app/dist
 ```

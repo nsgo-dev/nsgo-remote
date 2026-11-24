@@ -63,7 +63,8 @@ type Injector interface {
 	Key(usage uint16, down bool)
 	Text(text string)
 	Pointer(x, y int, buttons Buttons)
-	// Wheel scrolls by 120ths of a notch.
+	// Wheel scrolls by 120ths of a notch: a positive dy up, as a wheel turned
+	// away from the user, and a positive dx right.
 	Wheel(dx, dy int)
 }
 

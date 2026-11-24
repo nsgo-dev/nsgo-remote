@@ -2,6 +2,8 @@ module github.com/oneo-me/nsgo-remote
 
 go 1.27.3
 
+require github.com/ebitengine/purego v0.11.3
+
 require (
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect

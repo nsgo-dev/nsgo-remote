@@ -1,6 +1,6 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program and the display journal are built, on interfaces the platform backends, NSGo Media's codecs and `client.View` are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal and macOS's injection and display modes are built, on interfaces the other platform backends, NSGo Media's codecs and `client.View` are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
 
 ## Code map
 
@@ -13,6 +13,7 @@ NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server
 | `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system |
+| `internal/macos` | The CoreFoundation and CoreGraphics calls the macOS backends share, through purego |
 | `cmd/nsgo-remote` | The server program: `serve` on standard input and output or on a listening address |
 | `app` | NSGo Remote, the client app: saved connections, the session window, a Go module of its own |
 
@@ -48,7 +49,7 @@ The server keeps only the display journal, in the user's state directory. The cl
 
 ## Verification
 
-`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Capture, injection and display modes are tested on real machines: Windows 11 through `ssh pc`, Linux on Omarchy's Hyprland through `ssh linux`, and macOS locally. End-to-end latency is measured on each server with a desktop client.
+`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Capture, injection and display modes are tested on real machines: Windows 11 through `ssh pc`, Linux on Omarchy's Hyprland through `ssh linux`, and macOS locally, where the server program's tests type into TextEdit and change the display's mode when `NSGO_REMOTE_MACOS` is set. Choosing modes and the HID usages are shared by the backends and tested headless. End-to-end latency is measured on each server with a desktop client.
 
 ## Subjects
 

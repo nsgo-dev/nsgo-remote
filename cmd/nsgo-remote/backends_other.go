@@ -1,0 +1,16 @@
+//go:build !darwin
+
+package main
+
+import (
+	"fmt"
+	"runtime"
+
+	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/oneo-me/nsgo-remote/server"
+)
+
+// backends returns this system's backends built so far: none yet.
+func backends() (server.Config, display.Backend, error) {
+	return server.Config{}, nil, fmt.Errorf("no server backend for %s yet", runtime.GOOS)
+}
