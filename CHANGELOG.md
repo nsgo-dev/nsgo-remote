@@ -7,3 +7,4 @@
 - The `nsgo-remote` server program, which sets the display's mode back after a session however it ends (#31 by @oneo-me).
 - Input and a display that follows the client's view on macOS (#32 by @oneo-me).
 - Input and a display that follows the client's view on Windows (#33 by @oneo-me).
+- Input and a display that follows the client's view on Linux wlroots compositors such as Hyprland (#34 by @oneo-me).

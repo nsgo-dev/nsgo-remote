@@ -42,6 +42,7 @@ go tool nsgo check              # 检查所有包
 go tool nsgo test               # 运行所有包的测试
 NSGO_REMOTE_MACOS=1 go test ./cmd/nsgo-remote -run MacOS  # 在 Mac 上往文本编辑里打字并切换显示模式
 set NSGO_REMOTE_WINDOWS=1 && go test ./cmd/nsgo-remote -run Windows  # 在 Windows 桌面会话里：往一个窗口里打字并切换显示模式
+NSGO_REMOTE_LINUX=1 go test ./cmd/nsgo-remote -run Linux  # 在 Hyprland 上往 foot 里打字、点击并切换输出模式
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，也在那里检查和测试
 cd app && go tool nsgo build    # 把应用打包到 app/dist
 ```

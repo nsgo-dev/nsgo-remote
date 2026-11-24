@@ -42,6 +42,7 @@ go tool nsgo check              # vet every package
 go tool nsgo test               # every package's tests
 NSGO_REMOTE_MACOS=1 go test ./cmd/nsgo-remote -run MacOS  # on a Mac: type into TextEdit and change the display's mode
 set NSGO_REMOTE_WINDOWS=1 && go test ./cmd/nsgo-remote -run Windows  # on Windows, in the desktop's session: type into a window and change the display's mode
+NSGO_REMOTE_LINUX=1 go test ./cmd/nsgo-remote -run Linux  # on Hyprland: type and click into foot and change the output's mode
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build    # package the app into app/dist
 ```
