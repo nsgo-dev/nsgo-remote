@@ -1,0 +1,6 @@
+{ "fill": { "automatic-gradient": "display-p3:0.98,0.45,0.16,1" },
+  "groups": [
+    { "layers": [ { "image-name": "01-handle.svg", "name": "01-handle" } ] },
+    { "layers": [ { "image-name": "02-window.svg", "name": "02-window" } ] },
+    { "layers": [ { "image-name": "03-display.svg", "name": "03-display" } ] } ],
+  "supported-platforms": { "squares": "shared" } }
