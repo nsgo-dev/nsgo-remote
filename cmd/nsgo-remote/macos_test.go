@@ -3,19 +3,29 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"image"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/oneo-me/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/client"
+	"github.com/oneo-me/nsgo-remote/internal/capture"
+	"github.com/oneo-me/nsgo-remote/internal/cursor"
 	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // macOSTest runs the tests that drive this Mac: they type into TextEdit,
@@ -413,4 +423,323 @@ func TestMacOSInput(t *testing.T) {
 	in.chord(inject.KeyLeftGUI, inject.KeyA)
 	in.keys(inject.KeyBackspace)
 	typed("")
+}
+
+type realDecoders struct{}
+
+func (realDecoders) Codecs() []string { return []string{codec.H264} }
+
+func (realDecoders) New(name string, _, _ int) (client.Decoder, error) {
+	dec, err := codec.NewDecoder(codec.DecoderConfig{Codec: name})
+	if err != nil {
+		return nil, err
+	}
+	return &realDecoder{dec: dec}, nil
+}
+
+type realDecoder struct{ dec *codec.Decoder }
+
+func (d *realDecoder) Decode(unit []byte) (image.Image, error) {
+	img, err := d.dec.Decode(unit)
+	if err != nil {
+		d.dec.Flush()
+		return nil, err
+	}
+	if img == nil {
+		return nil, nil
+	}
+	return img, nil
+}
+
+func (d *realDecoder) Close() error { return d.dec.Close() }
+
+type streamPresenter struct {
+	mu      sync.Mutex
+	frames  int
+	lastW   int
+	lastH   int
+	shape   *client.CursorShape
+	posSeen bool
+	posX    int
+	posY    int
+	posVis  bool
+}
+
+func (p *streamPresenter) Picture(img image.Image) {
+	b := img.Bounds()
+	p.mu.Lock()
+	p.frames++
+	p.lastW, p.lastH = b.Dx(), b.Dy()
+	p.mu.Unlock()
+}
+
+func (p *streamPresenter) CursorShape(sh client.CursorShape) {
+	p.mu.Lock()
+	cp := sh
+	p.shape = &cp
+	p.mu.Unlock()
+}
+
+func (p *streamPresenter) CursorPosition(x, y int, visible bool) {
+	p.mu.Lock()
+	p.posSeen = true
+	p.posX, p.posY, p.posVis = x, y, visible
+	p.mu.Unlock()
+}
+
+func TestMacOSStreamAndCursor(t *testing.T) {
+	s := macOS(t)
+	cmd, stream := childEnv(t, "serve --stdio", "HOME="+s.home, childReal+"=1")
+	p := &streamPresenter{}
+	c, err := client.Connect(stream, client.Config{
+		Decoders:  realDecoders{},
+		Presenter: p,
+		Width:     s.before.Width,
+		Height:    s.before.Height,
+		Scale:     s.before.Scale,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, "initial decoded frame and cursor", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.frames > 0 && p.shape != nil && p.posSeen
+	})
+
+	p.mu.Lock()
+	gotW, gotH := p.lastW, p.lastH
+	sh := *p.shape
+	posX, posY, posVis := p.posX, p.posY, p.posVis
+	p.mu.Unlock()
+
+	if gotW != s.before.Width&^1 || gotH != s.before.Height&^1 {
+		t.Fatalf("initial decoded picture %dx%d, want %dx%d", gotW, gotH, s.before.Width&^1, s.before.Height&^1)
+	}
+	if sh.Width <= 0 || sh.Height <= 0 || len(sh.Pixels) != sh.Width*sh.Height*4 {
+		t.Fatalf("invalid cursor shape %dx%d (%d bytes)", sh.Width, sh.Height, len(sh.Pixels))
+	}
+	t.Logf("initial picture %dx%d, cursor shape %dx%d hot=(%d,%d) at (%d,%d) visible=%v",
+		gotW, gotH, sh.Width, sh.Height, sh.HotX, sh.HotY, posX, posY, posVis)
+
+	// Change display mode mid-session and verify the stream picks up the new
+	// dimensions without restarting the session.
+	c.Resize(viewLarge.Width, viewLarge.Height, viewLarge.Scale)
+	s.follows(t, viewLarge)
+	waitFor(t, "decoded picture after display mode change", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.lastW == viewLarge.Width&^1 && p.lastH == viewLarge.Height&^1
+	})
+	t.Logf("picked up mode change mid-session: %dx%d", viewLarge.Width&^1, viewLarge.Height&^1)
+
+	c.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("serve: %v", err)
+	}
+	s.restored(t)
+}
+
+// timedEncoders wraps a server.Encoders to measure capture-to-send duration
+// (from Frame.Time() to the encoded access unit being handed to the wire).
+type timedEncoders struct {
+	base       server.Encoders
+	mu         sync.Mutex
+	samples    []time.Duration
+	waitSum    time.Duration
+	encodeSum  time.Duration
+}
+
+func (e *timedEncoders) Codecs() []string { return e.base.Codecs() }
+
+func (e *timedEncoders) New(codecName string, w, h int) (server.Encoder, error) {
+	enc, err := e.base.New(codecName, w, h)
+	if err != nil {
+		return nil, err
+	}
+	return &timedEncoder{parent: e, base: enc}, nil
+}
+
+type timedEncoder struct {
+	parent *timedEncoders
+	base   server.Encoder
+}
+
+func (e *timedEncoder) Encode(f server.Frame, key bool) ([]byte, bool, error) {
+	capturedAt := f.Time()
+	before := time.Now()
+	unit, isKey, err := e.base.Encode(f, key)
+	if err == nil && len(unit) > 0 {
+		now := time.Now()
+		d := now.Sub(capturedAt)
+		e.parent.mu.Lock()
+		e.parent.samples = append(e.parent.samples, d)
+		e.parent.waitSum += before.Sub(capturedAt)
+		e.parent.encodeSum += now.Sub(before)
+		e.parent.mu.Unlock()
+	}
+	return unit, isKey, err
+}
+
+func (e *timedEncoder) Close() error { return e.base.Close() }
+
+// startTickerWindow opens a tiny borderless non-activating window that
+// repaints at 120 Hz so ScreenCaptureKit receives continuous screen changes.
+func startTickerWindow(t *testing.T) {
+	t.Helper()
+	const script = `
+import AppKit
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let win = NSWindow(
+    contentRect: NSRect(x: 40, y: 40, width: 64, height: 64),
+    styleMask: [.borderless],
+    backing: .buffered,
+    defer: false
+)
+win.level = .floating
+win.ignoresMouseEvents = true
+win.orderFrontRegardless()
+var i = 0
+Timer.scheduledTimer(withTimeInterval: 1.0 / 120.0, repeats: true) { _ in
+    i &+= 1
+    let v = CGFloat(i % 256) / 255.0
+    win.backgroundColor = NSColor(calibratedRed: v, green: 1.0 - v, blue: 0.5, alpha: 1.0)
+}
+app.run()
+`
+	cmd := exec.Command("swift", "-e", script)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start ticker window: %v", err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	time.Sleep(800 * time.Millisecond)
+}
+
+func TestMacOSStream60FPS(t *testing.T) {
+	s := macOS(t)
+	startTickerWindow(t)
+
+	capBackend, err := capture.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encBase, err := encode.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encTimed := &timedEncoders{base: encBase}
+	injBackend, err := inject.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	curBackend, err := cursor.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	journal := display.NewJournal(s.journal, s.modes)
+	srv := server.New(server.Config{
+		Capturer: capBackend,
+		Encoders: encTimed,
+		Injector: injBackend,
+		Display:  journal,
+		Cursor:   curBackend,
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	srvErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			srvErr <- err
+			return
+		}
+		srvErr <- srv.Serve(srvCtx, conn)
+	}()
+
+	cliConn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &streamPresenter{}
+	c, err := client.Connect(cliConn, client.Config{
+		Decoders:  realDecoders{},
+		Presenter: p,
+		Width:     viewLarge.Width,
+		Height:    viewLarge.Height,
+		Scale:     viewLarge.Scale,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.follows(t, viewLarge)
+
+	// Warm up until the display mode's decoded frame arrives, then measure for 2 seconds.
+	waitFor(t, "warmup frame", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.frames > 0 && p.lastW == viewLarge.Width&^1 && p.lastH == viewLarge.Height&^1
+	})
+	p.mu.Lock()
+	startFrames := p.frames
+	p.mu.Unlock()
+	encTimed.mu.Lock()
+	encTimed.samples = nil
+	encTimed.waitSum = 0
+	encTimed.encodeSum = 0
+	encTimed.mu.Unlock()
+
+	start := time.Now()
+	time.Sleep(2 * time.Second)
+	elapsed := time.Since(start)
+
+	p.mu.Lock()
+	gotFrames := p.frames - startFrames
+	w, h := p.lastW, p.lastH
+	p.mu.Unlock()
+
+	encTimed.mu.Lock()
+	samples := slices.Clone(encTimed.samples)
+	waitAvg := encTimed.waitSum / max(1, time.Duration(len(samples)))
+	encAvg := encTimed.encodeSum / max(1, time.Duration(len(samples)))
+	encTimed.mu.Unlock()
+
+	c.Close()
+	if err := <-srvErr; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	s.restored(t)
+
+	fps := float64(gotFrames) / elapsed.Seconds()
+	if len(samples) == 0 {
+		t.Fatal("no capture-to-send samples recorded")
+	}
+	slices.Sort(samples)
+	var sum time.Duration
+	for _, d := range samples {
+		sum += d
+	}
+	avg := sum / time.Duration(len(samples))
+	p50 := samples[len(samples)/2]
+	p95 := samples[(len(samples)*95)/100]
+	t.Logf("%dx%d over loopback TCP: %d decoded frames in %v (%.1f fps); capture-to-send: avg=%v (wait=%v encode=%v) p50=%v p95=%v max=%v (n=%d)",
+		w, h, gotFrames, elapsed.Round(time.Millisecond), fps,
+		avg.Round(100*time.Microsecond), waitAvg.Round(100*time.Microsecond), encAvg.Round(100*time.Microsecond),
+		p50.Round(100*time.Microsecond), p95.Round(100*time.Microsecond), samples[len(samples)-1].Round(100*time.Microsecond), len(samples))
+
+	if fps < 55 {
+		t.Errorf("decoded frame rate = %.1f fps, want ~60 fps (>= 55)", fps)
+	}
 }

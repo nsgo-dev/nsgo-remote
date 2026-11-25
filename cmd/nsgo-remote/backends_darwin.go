@@ -1,14 +1,29 @@
 package main
 
 import (
+	"github.com/oneo-me/nsgo-remote/internal/capture"
+	"github.com/oneo-me/nsgo-remote/internal/cursor"
 	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
-// backends returns the macOS backends built so far.
+// backends returns the macOS backends.
 func backends() (server.Config, display.Backend, error) {
+	cap, err := capture.New()
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	enc, err := encode.New()
+	if err != nil {
+		return server.Config{}, nil, err
+	}
 	inj, err := inject.New()
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	cur, err := cursor.New()
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -16,5 +31,10 @@ func backends() (server.Config, display.Backend, error) {
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	return server.Config{Injector: inj}, modes, nil
+	return server.Config{
+		Capturer: cap,
+		Encoders: enc,
+		Injector: inj,
+		Cursor:   cur,
+	}, modes, nil
 }

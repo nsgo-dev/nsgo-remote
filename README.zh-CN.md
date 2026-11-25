@@ -22,7 +22,7 @@
 
 ## 状态
 
-开发中，目前已有协议、库的会话、带 H.264 解码的 `client.View`，以及 Windows、macOS 和 Linux wlroots 上的输入注入和显示模式，还没有屏幕采集。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+开发中，目前已有协议、库的会话、带 H.264 解码的 `client.View`、macOS 完整服务端（屏幕采集、VideoToolbox H.264 编码、光标、输入注入和显示模式），以及 Windows 和 Linux wlroots 上的输入注入和显示模式。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
 
 ## 功能
 

@@ -27,13 +27,15 @@ import (
 const (
 	childArgs    = "NSGO_REMOTE_TEST_ARGS"
 	childDisplay = "NSGO_REMOTE_TEST_DISPLAY"
+	childReal    = "NSGO_REMOTE_TEST_REAL"
 )
 
 func TestMain(m *testing.M) {
 	if args, ok := os.LookupEnv(childArgs); ok {
-		if d := os.Getenv(childDisplay); d != "" {
-			usePlatform(d)
-		} else {
+		switch {
+		case os.Getenv(childDisplay) != "":
+			usePlatform(os.Getenv(childDisplay))
+		case os.Getenv(childReal) == "":
 			useSystem()
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
