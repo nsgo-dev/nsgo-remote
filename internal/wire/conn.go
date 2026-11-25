@@ -29,7 +29,7 @@ type Conn struct {
 	w       *bufio.Writer
 	q       *sendQueue
 	hb      Heartbeats
-	start   time.Time
+	clock   sessionClock
 	version uint16
 
 	heard        atomic.Int64 // when the last heartbeat came, on this end's clock
@@ -134,7 +134,7 @@ func newConn(rwc io.ReadWriteCloser, r *frameReader, hb Heartbeats, version uint
 		w:       bufio.NewWriterSize(rwc, 64<<10),
 		q:       newSendQueue(),
 		hb:      hb,
-		start:   time.Now(),
+		clock:   newSessionClock(),
 		version: version,
 		done:    make(chan struct{}),
 		byeSent: make(chan struct{}),
@@ -149,9 +149,9 @@ func newConn(rwc io.ReadWriteCloser, r *frameReader, hb Heartbeats, version uint
 func (c *Conn) Version() uint16 { return c.version }
 
 // Clock returns t on this end's session clock, the clock of its heartbeats.
-func (c *Conn) Clock(t time.Time) int64 { return int64(t.Sub(c.start)) }
+func (c *Conn) Clock(t time.Time) int64 { return c.clock.at(t) }
 
-func (c *Conn) now() int64 { return c.Clock(time.Now()) }
+func (c *Conn) now() int64 { return c.clock.now() }
 
 // RTT is the last measured round trip, or zero before the first.
 func (c *Conn) RTT() time.Duration { return time.Duration(c.rtt.Load()) }

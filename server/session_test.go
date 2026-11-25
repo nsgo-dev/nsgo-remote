@@ -36,28 +36,25 @@ type frame struct {
 func (f *frame) Size() (int, int) { return f.w, f.h }
 func (f *frame) Time() time.Time  { return f.at }
 
-// capturer delivers the frames a test sends it, or, with endless, a new one
-// whenever asked.
+// capturer delivers the frames a test sends it. When idle is set, Next
+// signals it while waiting so a test can pause until the stream goroutine is
+// no longer encoding or queueing frames.
 type capturer struct {
-	frames  chan *frame
-	endless struct{ w, h int }
-	n       atomic.Int64
+	frames chan *frame
+	idle   chan struct{}
 }
 
 func newCapturer() *capturer { return &capturer{frames: make(chan *frame, 16)} }
 
 func (c *capturer) Next(ctx context.Context) (server.Frame, error) {
-	if c.endless.w > 0 {
-		if ctx.Err() != nil {
+	for {
+		select {
+		case f := <-c.frames:
+			return f, nil
+		case c.idle <- struct{}{}:
+		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return &frame{n: int(c.n.Add(1)), w: c.endless.w, h: c.endless.h, at: time.Now()}, nil
-	}
-	select {
-	case f := <-c.frames:
-		return f, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
 }
 
@@ -534,7 +531,8 @@ func TestSlowReader(t *testing.T) {
 	// keeps the session through the test.
 	useHeartbeats(t, wire.Heartbeats{Interval: time.Second, Timeout: time.Minute})
 	f := newFixture()
-	f.capture.endless.w, f.capture.endless.h = 64, 40
+	f.capture.frames = make(chan *frame)
+	f.capture.idle = make(chan struct{})
 	f.encoders.size = 1 << 20
 	stream := f.serve()
 	// A client that completes the handshake and beats, but never reads.
@@ -547,21 +545,30 @@ func TestSlowReader(t *testing.T) {
 	heap := func() uint64 {
 		var m runtime.MemStats
 		runtime.GC()
+		runtime.GC()
 		runtime.ReadMemStats(&m)
 		return m.HeapAlloc
 	}
-	waitFrames := func(n int64) {
-		deadline := time.Now().Add(10 * time.Second)
-		for f.capture.n.Load() < n && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
+	seq := 0
+	sendFrames := func(n int) {
+		deadline := time.After(10 * time.Second)
+		for range n {
+			seq++
+			select {
+			case f.capture.frames <- &frame{n: seq, w: 64, h: 40, at: time.Now()}:
+			case <-deadline:
+				t.Fatalf("captured %d frames before timing out", seq-1)
+			}
 		}
-		if f.capture.n.Load() < n {
-			t.Fatalf("captured %d frames, want %d", f.capture.n.Load(), n)
+		select {
+		case <-f.capture.idle:
+		case <-deadline:
+			t.Fatal("timed out waiting for the stream goroutine to settle")
 		}
 	}
-	waitFrames(50)
+	sendFrames(50)
 	before := heap()
-	waitFrames(500)
+	sendFrames(450)
 	after := heap()
 	t.Logf("heap %d KiB, then %d KiB", before>>10, after>>10)
 	if after > before+8<<20 {
