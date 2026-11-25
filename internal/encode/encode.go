@@ -4,6 +4,7 @@ package encode
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/oneo-me/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/internal/capture"
@@ -14,6 +15,9 @@ import (
 // package.
 type Encoders struct {
 	codecs []string
+	// names are each codec's backends that opened in the probe, best first,
+	// such as h264_nvenc, h264_qsv, h264_amf and h264_mf on Windows.
+	names map[string][]string
 }
 
 // New probes the video encoders available on this machine and returns an
@@ -23,18 +27,20 @@ func New() (*Encoders, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode: %w", err)
 	}
-	var codecs []string
-	seen := map[string]bool{}
+	e := &Encoders{names: map[string][]string{}}
 	for _, c := range caps {
-		if !seen[c.Codec] {
-			seen[c.Codec] = true
-			codecs = append(codecs, c.Codec)
+		names := e.names[c.Codec]
+		if names == nil {
+			e.codecs = append(e.codecs, c.Codec)
+		}
+		if !slices.Contains(names, c.Name) {
+			e.names[c.Codec] = append(names, c.Name)
 		}
 	}
-	if len(codecs) == 0 {
+	if len(e.codecs) == 0 {
 		return nil, errors.New("encode: no supported video encoders found on this system")
 	}
-	return &Encoders{codecs: codecs}, nil
+	return e, nil
 }
 
 // Codecs returns the available codec names, best first.
@@ -44,19 +50,28 @@ func (e *Encoders) Codecs() []string {
 	return out
 }
 
-// New opens a low-latency encoder for codecName at width × height pixels.
+// New opens a low-latency encoder for codecName at width × height pixels,
+// on the first backend of the probe's that opens at that size.
 func (e *Encoders) New(codecName string, width, height int) (server.Encoder, error) {
-	enc, err := codec.NewEncoder(codec.EncoderConfig{
-		Codec:   codecName,
-		Width:   width,
-		Height:  height,
-		FPS:     60,
-		BitRate: defaultBitRate(width, height),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("encode: %w", err)
+	var errs []error
+	for _, name := range e.names[codecName] {
+		enc, err := codec.NewEncoder(codec.EncoderConfig{
+			Codec:   codecName,
+			Name:    name,
+			Width:   width,
+			Height:  height,
+			FPS:     60,
+			BitRate: defaultBitRate(width, height),
+		})
+		if err == nil {
+			return &encoder{enc: enc}, nil
+		}
+		errs = append(errs, err)
 	}
-	return &encoder{enc: enc}, nil
+	if len(errs) == 0 {
+		return nil, fmt.Errorf("encode: no %s encoder", codecName)
+	}
+	return nil, fmt.Errorf("encode: %w", errors.Join(errs...))
 }
 
 func defaultBitRate(width, height int) int {

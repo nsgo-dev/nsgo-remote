@@ -10,3 +10,4 @@
 - Input and a display that follows the client's view on Linux wlroots compositors such as Hyprland (#34 by @oneo-me).
 - Client H.264 decoding through NSGo Media and `client.View` with fitted picture rendering, local cursor, input mapping and settled resize updates (#40 by @oneo-me).
 - Display capture, VideoToolbox H.264 encoding and the cursor on macOS (#41 by @oneo-me).
+- Display capture, HDR desktops included, hardware H.264 encoding and the cursor on Windows (#42 by @oneo-me).
