@@ -8,3 +8,4 @@
 - Input and a display that follows the client's view on macOS (#32 by @oneo-me).
 - Input and a display that follows the client's view on Windows (#33 by @oneo-me).
 - Input and a display that follows the client's view on Linux wlroots compositors such as Hyprland (#34 by @oneo-me).
+- Client H.264 decoding through NSGo Media and `client.View` with fitted picture rendering, local cursor, input mapping and settled resize updates (#40 by @oneo-me).
