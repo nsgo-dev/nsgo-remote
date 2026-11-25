@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  A low-latency remote desktop for <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, over the SSH session, VPN or tunnel you already have. The server's display follows the size of the window you watch it in, and returns to its old mode when you leave.
+  A low-latency remote desktop for <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, over the VPN or tunnel you already have. The server's display follows the size of the window you watch it in, and returns to its old mode when you leave.
 </p>
 
 ## Status
@@ -26,10 +26,11 @@ In development: the protocol, the library's sessions, `client.View` with H.264 d
 
 ## Features
 
-- Servers on Windows, macOS and Linux; clients on Windows, macOS, Linux and iOS.
+- One app: connect from Windows, macOS, Linux and iOS, and share a Windows, macOS or Linux desktop by turning on its server in settings.
 - Hardware video encoding and decoding, with the cursor drawn by the client.
 - The server's resolution follows the client's window, restored when the session ends.
-- No accounts or relays: run it over any byte stream, such as `ssh pc nsgo-remote serve --stdio`.
+- No accounts or relays: connect by IP address and port through the VPN or tunnel you already have.
+- Closing the window keeps the app, and its server, running in the tray.
 - A Go library to put a server or client session into your own NSGo app.
 
 ## Development

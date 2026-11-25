@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 的低延迟远程桌面，跑在你已有的 SSH、VPN 或隧道上。服务端的显示跟随你查看它的窗口尺寸，离开后恢复原来的模式。
+  基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 的低延迟远程桌面，跑在你已有的 VPN 或隧道上。服务端的显示跟随你查看它的窗口尺寸，离开后恢复原来的模式。
 </p>
 
 ## 状态
@@ -26,10 +26,11 @@
 
 ## 功能
 
-- 服务端支持 Windows、macOS 和 Linux；客户端支持 Windows、macOS、Linux 和 iOS。
+- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或 Linux 桌面。
 - 硬件视频编解码，光标由客户端绘制。
 - 服务端分辨率跟随客户端窗口，会话结束后还原。
-- 没有账号和中继：跑在任意字节流上，例如 `ssh pc nsgo-remote serve --stdio`。
+- 没有账号和中继：通过你已有的 VPN 或隧道，按 IP 地址和端口连接。
+- 关闭窗口后，应用和它的服务端在托盘中继续运行。
 - 提供 Go 库，可把服务端或客户端会话放进你自己的 NSGo 应用。
 
 ## 开发

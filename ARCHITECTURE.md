@@ -1,6 +1,8 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal, `client.View` with NSGo Media's H.264 decoder, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, injection and display modes), the injection and display modes of Linux wlroots compositors, and the client app are built, on interfaces the remaining platform capture and cursor backends are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back.
+
+The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. Still to come in M1 are Linux capture and the server inside the app; what this document describes beyond them is design.
 
 ## Code map
 
@@ -17,8 +19,7 @@ NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server
 | `internal/macos` | The CoreFoundation and CoreGraphics calls the macOS backends share, through purego |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
 | `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
-| `cmd/nsgo-remote` | The server program: `serve` on standard input and output or on a listening address |
-| `app` | NSGo Remote, the client app: saved connections, the session window on desktops or the whole screen on iOS with the software keyboard's bar, a Go module of its own |
+| `app` | NSGo Remote, a Go module of its own: saved connections and the session window, the server behind a setting on desktops, and the tray that keeps it running with the window closed |
 
 Video encoding and decoding come from NSGo Media's public codec package, which owns the FFmpeg binding, the libraries' builds and their packaging.
 
@@ -26,7 +27,8 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 - Import only NSGo's and NSGo Media's public packages, so the module works with their releases and never forks them.
 - Never use cgo or write C; reach systems through purego or `syscall`.
-- Never open a network connection on the user's behalf. The server listens only where it is told, on `127.0.0.1` unless given another address, and authenticates and encrypts nothing.
+- Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts.
+- Keep one desktop app: the server is code in the app, never a program or system service of its own, so it always runs in the signed-in user's desktop session.
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
 - Send input, cursor and control before picture data, so a large frame never delays a click.
 - Write a display's old mode to the journal before changing it, so a crash, a lost stream or a killed process still restores it.
@@ -36,7 +38,9 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 ## Core flows
 
-**Connect.** The client opens a stream, by running a command on desktops or dialing a TCP address, and hands it to a client session. The app runs the command through `/bin/sh`, or on Windows hands the line to its program to parse, and keeps the end of its standard error to say why it failed. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
+**Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Closing the window keeps the app and its server running in the tray; quitting ends the session and restores the display.
+
+**Connect.** The client dials a saved connection's IP address and port over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
 
 **Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the current mode and sets the closest one the display offers; the picture's units carry its new size, and the client fits the picture to its view.
 
@@ -48,11 +52,19 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 ## Data and state
 
-The server keeps only the display journal, in the user's state directory. The client app stores its saved connections in NSGo's storage. The protocol carries no state between sessions.
+The server keeps only the display journal, in the user's state directory. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
 
 ## Verification
 
-`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Capture, injection and display modes are tested on real machines: Windows 11 through `ssh pc`, Linux on Omarchy's Hyprland through `ssh linux`, and macOS locally, where the server program's tests type into TextEdit and change the display's mode when `NSGO_REMOTE_MACOS` is set, on Hyprland into foot terminals with `NSGO_REMOTE_LINUX`, and on Windows into a window of their own with `NSGO_REMOTE_WINDOWS`, from the desktop's session since SSH's has no desktop. Choosing modes and the HID usages are shared by the backends and tested headless. End-to-end latency is measured on each server with a desktop client.
+`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Choosing modes and the HID usages are shared by the backends and tested headless. End-to-end latency is measured on each server with a desktop client.
+
+Capture, injection and display modes are tested on real machines, typing into a window and changing the display's mode:
+
+| Machine | Reached through | Enabled by |
+| --- | --- | --- |
+| macOS | this Mac, into TextEdit | `NSGO_REMOTE_MACOS` |
+| Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop | `NSGO_REMOTE_WINDOWS` |
+| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals | `NSGO_REMOTE_LINUX` |
 
 ## Subjects
 

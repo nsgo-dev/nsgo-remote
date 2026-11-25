@@ -7,12 +7,12 @@ Milestones in order; each is usable when it ends. The [requirements](requirement
 A working remote desktop over the user's channel.
 
 - The protocol and the library's server and client sessions.
-- Servers on Windows, macOS and Linux on wlroots compositors.
+- The server built into the desktop app on Windows, macOS and Linux on wlroots compositors, behind a setting, with the app staying in the tray.
 - Clients on Windows, macOS, Linux and iOS.
 - Hardware H.264 through NSGo Media's codec package.
 - Keyboard, mouse and touch input, and the cursor drawn by the client.
 - The display following the client to the closest mode the system offers, restored when the session ends.
-- Connections by a command's standard input and output, or by a TCP address.
+- Connections saved by name, IP address and port.
 - Packages and installers built by `nsgo build`.
 
 ## M2 Comfort
@@ -22,14 +22,12 @@ A working remote desktop over the user's channel.
 - HEVC and AV1, chosen by what both ends support.
 - Bit rate and frame rate following the link.
 - The statistics overlay.
-- The server as a tray app.
 
 ## M3 Reach
 
 - Multiple displays.
 - Linux on GNOME and KDE through the desktop portal, and on X11.
 - Virtual displays for exact sizes.
-- The Windows service: sign-in screen, UAC prompts and unattended machines.
 - Drawing the picture on the GPU in the client.
 
 ## M4 Complete

@@ -1,6 +1,6 @@
 # NSGo Remote
 
-A remote desktop on NSGo: a Go library, the `nsgo-remote` server and the NSGo Remote client app, over a byte stream the user provides. Read [ARCHITECTURE.md](ARCHITECTURE.md) before coding, the relevant subjects, and [docs/requirements.md](docs/requirements.md) before changing scope.
+A remote desktop on NSGo: a Go library and the NSGo Remote app, a client whose desktop builds carry the server behind a setting, over a connection the user's own channel carries. Read [ARCHITECTURE.md](ARCHITECTURE.md) before coding, the relevant subjects, and [docs/requirements.md](docs/requirements.md) before changing scope.
 
 ## Principles
 
