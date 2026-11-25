@@ -1,6 +1,6 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal, `client.View` with NSGo Media's H.264 decoder, and the injection and display modes of Windows, macOS and Linux wlroots compositors are built, on interfaces the platform capture and cursor backends are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal, `client.View` with NSGo Media's H.264 decoder, the macOS server (capture, VideoToolbox H.264 encoding, cursor, injection and display modes), and the injection and display modes of Windows and Linux wlroots compositors are built, on interfaces the remaining platform capture and cursor backends are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
 
 ## Code map
 
@@ -10,6 +10,7 @@ NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server
 | `client` | The public client session on a stream, and `View`, the component that draws the picture and the cursor and takes input |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlr-screencopy |
+| `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system |
