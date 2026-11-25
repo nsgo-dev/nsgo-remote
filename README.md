@@ -22,7 +22,7 @@
 
 ## Status
 
-In development: the protocol, the library's sessions, `client.View` with H.264 decoding, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, input and display modes), and input and display modes on Linux wlroots are built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+In development: the protocol, the library's sessions, `client.View` with H.264 decoding, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, input and display modes), input and display modes on Linux wlroots, and the NSGo Remote client app on Windows, macOS and Linux are built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
 
 ## Features
 
@@ -45,6 +45,7 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./cmd/nsgo-remote -run Windows  # on Window
 NSGO_REMOTE_LINUX=1 go test ./cmd/nsgo-remote -run Linux  # on Hyprland: type and click into foot and change the output's mode
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build    # package the app into app/dist
+cd app && NSGO_REMOTE_COMMAND='ssh pc nsgo-remote serve --stdio' go tool nsgo test -run TestRemote  # wait for a server's picture; NSGO_REMOTE_ADDRESS dials a TCP address instead
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [AGENTS.md](AGENTS.md) for how to work on the project.

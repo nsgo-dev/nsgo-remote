@@ -11,3 +11,4 @@
 - Client H.264 decoding through NSGo Media and `client.View` with fitted picture rendering, local cursor, input mapping and settled resize updates (#40 by @oneo-me).
 - Display capture, VideoToolbox H.264 encoding and the cursor on macOS (#41 by @oneo-me).
 - Display capture, HDR desktops included, hardware H.264 encoding and the cursor on Windows (#42 by @oneo-me).
+- NSGo Remote, the desktop client app: saved connections by command or TCP address, a session window with full screen, and messages saying why a connection failed or ended (#43 by @oneo-me).

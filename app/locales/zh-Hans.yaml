@@ -1,0 +1,39 @@
+appName: NSGo Remote
+connections: 连接
+addConnection: 添加连接
+noConnections: 没有保存的连接
+connect: 连接
+edit: 编辑
+delete: 删除
+newConnection: 新建连接
+editConnection: 编辑连接
+name: 名称
+namePlaceholder: 我的 Mac
+connectBy: 连接方式
+kindCommand: 命令
+kindTCP: TCP 地址
+command: 命令
+address: 地址
+commandPlaceholder: ssh mac nsgo-remote serve --stdio
+addressPlaceholder: 主机:端口
+cancel: 取消
+save: 保存
+connecting: 正在连接 {name}…
+fullScreen: 全屏
+exitFullScreen: 退出全屏
+disconnect: 断开
+reconnect: 重新连接
+close: 关闭
+commandNotRun: 命令无法运行：{error}
+commandExited: 命令已退出，状态码 {code}。
+commandStopped: 命令被终止了。
+refused: "{address} 拒绝了连接。"
+noAnswer: "{address} 没有响应。"
+unreachable: 无法连到 {address}：{error}
+serverRefused: 服务端拒绝了会话：{reason}
+serverEnded: 服务端结束了会话：{reason}
+versionMismatch: 服务端运行的 NSGo Remote 版本和本应用不兼容。
+serverSilent: 服务端没有响应了。
+noSession: 无法开始会话：{error}
+connectionLost: 连接断开了。
+sessionFailed: 会话已结束：{error}

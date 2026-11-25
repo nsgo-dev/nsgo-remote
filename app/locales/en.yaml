@@ -1,0 +1,47 @@
+appName:
+  message: NSGo Remote
+  description: The app's name, which its packages list it under in each language.
+connections: Connections
+addConnection: Add connection
+noConnections: No saved connections
+connect: Connect
+edit: Edit
+delete: Delete
+newConnection: New connection
+editConnection: Edit connection
+name: Name
+namePlaceholder:
+  message: My Mac
+  description: An example of a connection's name.
+connectBy: Connect by
+kindCommand: Command
+kindTCP: TCP address
+command: Command
+address: Address
+commandPlaceholder:
+  message: ssh mac nsgo-remote serve --stdio
+  description: An example command, kept as it is in every language.
+addressPlaceholder:
+  message: host:port
+  description: The form of a TCP address.
+cancel: Cancel
+save: Save
+connecting: Connecting to {name}…
+fullScreen: Full screen
+exitFullScreen: Exit full screen
+disconnect: Disconnect
+reconnect: Reconnect
+close: Close
+commandNotRun: "The command couldn't run: {error}"
+commandExited: The command exited with status {code}.
+commandStopped: The command was stopped.
+refused: "{address} refused the connection."
+noAnswer: "{address} didn't answer."
+unreachable: "Couldn't reach {address}: {error}"
+serverRefused: "The server refused the session: {reason}"
+serverEnded: "The server ended the session: {reason}"
+versionMismatch: The server runs a version of NSGo Remote this app can't talk to.
+serverSilent: The server stopped answering.
+noSession: "Couldn't start a session: {error}"
+connectionLost: The connection was lost.
+sessionFailed: "The session ended: {error}"
