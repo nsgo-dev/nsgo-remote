@@ -35,7 +35,7 @@ func startConnections(t *testing.T, saved string) (*nsgotest.App, *[]Connection)
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetLocale("en") // the tests read English words on any machine
-		return ConnectionsView(cx, newConnections(cx), func(c Connection) { opened = append(opened, c) })
+		return ConnectionsView(cx, newConnections(cx), true, func(c Connection) { opened = append(opened, c) })
 	}, nsgotest.Storage(storage), nsgotest.Size(720, 520))
 	return app, &opened
 }

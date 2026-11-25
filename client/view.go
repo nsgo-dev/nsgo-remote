@@ -16,8 +16,14 @@ const resizeSettleDelay = 250 * time.Millisecond
 // reports, scaled to the protocol's 120ths of a notch.
 const wheelNotchPoints = 100.0
 
+// maxZoom is how far a pinch zooms the picture in.
+const maxZoom = 5.0
+
 // View draws a session's picture and cursor and sends input and settled
 // view sizes back to the server. Children draw above the picture and cursor.
+// Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
+// drag holds the left button, two fingers scroll and a pinch zooms the
+// picture, which a pinch back out and a new view size restore.
 type View struct {
 	Session  *Session
 	Style    core.Style
@@ -37,6 +43,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 	box := core.NewSignal(cx, core.Size{})
 	frame := core.NewSignal(cx, frameRef{})
 	cursor := core.NewSignal(cx, cursorSnapshot{})
+	// zoom is how far a pinch zoomed the picture in, placed at origin.
+	zoom := core.NewSignal(cx, zoomed{scale: 1})
 	var ref core.Ref
 
 	var (
@@ -44,8 +52,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		lastPX       int
 		lastPY       int
 		hasLastPos   bool
-		touchID      int
-		touchActive  bool
+		pinchFrom    zoomed
 		heldKeys     = map[uint16]struct{}{}
 		lastCursorSq uint64
 		stopFrame    func()
@@ -95,6 +102,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if w <= 0 || h <= 0 {
 				return
 			}
+			zoom.Set(zoomed{scale: 1})
 			if stopResize != nil {
 				stopResize()
 				stopResize = nil
@@ -147,12 +155,22 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return b.Dx(), b.Dy()
 	}
 
+	// placed is where the picture is in the view.
+	placed := func(tracked bool) core.Bounds {
+		if tracked {
+			pw, ph := picSize(true)
+			return placeRect(box.Get(), pw, ph, zoom.Get())
+		}
+		pw, ph := picSize(false)
+		return placeRect(box.GetUntracked(), pw, ph, zoom.GetUntracked())
+	}
+
 	sendPointer := func(pos core.Point) {
 		if s == nil {
 			return
 		}
 		pw, ph := picSize(false)
-		px, py, ok := mapPointer(pos, box.GetUntracked(), pw, ph)
+		px, py, ok := mapPointer(pos, placed(false), pw, ph)
 		if !ok {
 			return
 		}
@@ -174,8 +192,32 @@ func (v View) Render(cx *core.Scope) core.Node {
 		} else {
 			buttons = 0
 		}
-		touchActive = false
 	}
+
+	touches := newTouchGestures(touchActions{
+		pointer: func(at core.Point, b Buttons) {
+			buttons = b
+			sendPointer(at)
+		},
+		wheel: func(dx, dy int) {
+			if s != nil {
+				_ = s.Wheel(dx, dy)
+			}
+		},
+		zoom: func(scale float64, from, to core.Point) {
+			if pinchFrom.scale == 0 {
+				pinchFrom = zoomed{scale: zoom.GetUntracked().scale, origin: placed(false).Origin}
+			}
+			zoom.Set(pinchZoom(pinchFrom, scale, from, to))
+		},
+		zoomEnd: func() {
+			pinchFrom = zoomed{}
+			if z := zoom.GetUntracked(); z.scale > 1 {
+				// Keep the picture where the view shows it.
+				zoom.Set(zoomed{scale: z.scale, origin: placed(false).Origin})
+			}
+		},
+	})
 
 	baseStyle := v.Style
 	if baseStyle.Overflow == 0 {
@@ -195,8 +237,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		ResizeMode: core.Stretch,
 		StyleFunc: func() core.Style {
-			pw, ph := picSize(true)
-			b := fitRect(box.Get(), pw, ph)
+			b := placed(true)
 			return core.Style{
 				Position: core.Absolute,
 				Left:     core.Pt(b.Origin.X),
@@ -223,8 +264,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if !c.visible || pw <= 0 || ph <= 0 {
 				return core.Style{Position: core.Absolute, Width: core.Pt(0), Height: core.Pt(0)}
 			}
-			pic := fitRect(box.Get(), pw, ph)
-			cb := cursorBounds(pic, pw, ph, c)
+			cb := cursorBounds(placed(true), pw, ph, c)
 			return core.Style{
 				Position: core.Absolute,
 				Left:     core.Pt(cb.Origin.X),
@@ -290,35 +330,15 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 		},
 		OnTouch: func(e core.TouchEvent) {
-			if s == nil || len(e.Touches) == 0 {
+			if s == nil {
 				return
 			}
-			switch e.Phase {
-			case core.TouchStart:
-				if !touchActive {
-					ref.Focus()
-					touchActive = true
-					touchID = e.Touches[0].ID
-					buttons |= ButtonLeft
-					sendPointer(e.Touches[0].Position)
-				}
-			case core.TouchMove:
-				for _, t := range e.Touches {
-					if touchActive && t.ID == touchID {
-						sendPointer(t.Position)
-						break
-					}
-				}
-			case core.TouchEnd, core.TouchCancel:
-				for _, t := range e.Touches {
-					if touchActive && t.ID == touchID && t.Changed {
-						touchActive = false
-						buttons &^= ButtonLeft
-						sendPointer(t.Position)
-						break
-					}
-				}
+			// iPhones and iPads give views no keys, so a touch leaves the
+			// focus, and the software keyboard, where they are.
+			if e.Phase == core.TouchStart && cx.Env().OS() != core.OSIOS {
+				ref.Focus()
 			}
+			touches.handle(e)
 		},
 		OnKeyDown: func(e core.KeyEvent) bool {
 			if s == nil {
@@ -364,11 +384,49 @@ func fitRect(box core.Size, picW, picH int) core.Bounds {
 	}
 }
 
+// zoomed is how far the picture is zoomed in, from the size that fits the
+// view, and where its top-left corner is in the view.
+type zoomed struct {
+	scale  float64
+	origin core.Point
+}
+
+// placeRect places a picture of picW×picH pixels in box: fitted, or z.scale
+// times as large at z.origin, kept over the view where it is larger and
+// centered where it is not.
+func placeRect(box core.Size, picW, picH int, z zoomed) core.Bounds {
+	fit := fitRect(box, picW, picH)
+	if z.scale <= 1 || fit.Size.Width <= 0 {
+		return fit
+	}
+	w, h := fit.Size.Width*core.Points(z.scale), fit.Size.Height*core.Points(z.scale)
+	place := func(o, size, length core.Points) core.Points {
+		if size <= length {
+			return (length - size) / 2
+		}
+		return min(max(o, length-size), 0)
+	}
+	return core.Bounds{
+		Origin: core.Point{X: place(z.origin.X, w, box.Width), Y: place(z.origin.Y, h, box.Height)},
+		Size:   core.Size{Width: w, Height: h},
+	}
+}
+
+// pinchZoom is the zoom a pinch of scale makes from start, keeping the
+// picture's point under from under to.
+func pinchZoom(start zoomed, scale float64, from, to core.Point) zoomed {
+	z := min(max(start.scale*scale, 1), maxZoom)
+	k := core.Points(z / start.scale)
+	return zoomed{scale: z, origin: core.Point{
+		X: to.X - (from.X-start.origin.X)*k,
+		Y: to.Y - (from.Y-start.origin.Y)*k,
+	}}
+}
+
 // mapPointer converts a point in the view into picture pixel coordinates
-// [0, picW-1] × [0, picH-1], clamping points in the letterbox bars to the
-// picture's edges.
-func mapPointer(pos core.Point, box core.Size, picW, picH int) (x, y int, ok bool) {
-	pic := fitRect(box, picW, picH)
+// [0, picW-1] × [0, picH-1] of the picture placed at pic, clamping points
+// outside it to its edges.
+func mapPointer(pos core.Point, pic core.Bounds, picW, picH int) (x, y int, ok bool) {
 	if pic.Size.Width <= 0 || pic.Size.Height <= 0 {
 		return 0, 0, false
 	}

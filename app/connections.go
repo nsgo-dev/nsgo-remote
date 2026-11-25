@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -9,34 +11,43 @@ import (
 )
 
 // ConnectionsView lists the saved connections, adds, edits and deletes
-// them, and connects to them with open.
-func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection)) core.Node {
+// them, and connects to them with open. Without commands, where the app
+// cannot run them, it shows and adds only TCP addresses.
+func ConnectionsView(cx *core.Scope, cs Connections, commands bool, open func(Connection)) core.Node {
 	colors := ui.ColorsOf(cx)
 	// editing is the connection the dialog edits, nil while it is closed.
 	editing := core.NewSignal[*Connection](cx, nil)
 	edit := func(c Connection) { editing.Set(&c) }
+	shown := cs.All
+	newKind := KindCommand
+	if !commands {
+		shown = func() []Connection {
+			return slices.DeleteFunc(slices.Clone(cs.All()), func(c Connection) bool { return c.Kind != KindTCP })
+		}
+		newKind = KindTCP
+	}
 
 	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(12, 16), Gap: 8}, Children: []core.Node{
 		ui.Text(locales.Connections(cx), 17, ui.Semibold, colors.Text),
 		ui.Spacer{},
 		ui.Button{Variant: ui.ButtonPrimary, Icon: lucide.Plus, Text: locales.AddConnection(cx), TestID: "add",
-			OnPress: func() { edit(Connection{Kind: KindCommand}) }},
+			OnPress: func() { edit(Connection{Kind: newKind}) }},
 	}}
 	list := ui.ScrollView{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, ContentStyle: core.Style{Padding: core.Symmetric(0, 16), Gap: 8}, Children: []core.Node{
 		core.Show{
-			When: func() bool { return len(cs.All()) == 0 },
+			When: func() bool { return len(shown()) == 0 },
 			Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: core.Style{AlignItems: core.AlignCenter, Padding: core.All(48)}, Children: []core.Node{
 					ui.Text(locales.NoConnections(cx), 13, ui.Regular, colors.Muted),
 				}}
 			},
 		},
-		core.Each(cs.All, func(c Connection) string { return c.ID }, func(cx *core.Scope, item func() Connection, _ func() int) core.Node {
+		core.Each(shown, func(c Connection) string { return c.ID }, func(cx *core.Scope, item func() Connection, _ func() int) core.Node {
 			return connectionRow(cx, item, func() { open(item()) }, func() { edit(item()) }, func() { cs.Delete(item().ID) })
 		}),
 	}}
 	return core.View{
-		Style:     core.Style{FlexGrow: 1, FlexShrink: 1},
+		Style:     core.Style{FlexGrow: 1, FlexShrink: 1, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
 		StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
 		Children: []core.Node{
 			header,
@@ -44,7 +55,7 @@ func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection)) core
 			core.Show{
 				When: func() bool { return editing.Get() != nil },
 				Then: func(cx *core.Scope) core.Node {
-					return editDialog(cx, *editing.GetUntracked(), func(c Connection) {
+					return editDialog(cx, *editing.GetUntracked(), commands, func(c Connection) {
 						cs.Save(c)
 						editing.Set(nil)
 					}, func() { editing.Set(nil) })
@@ -84,8 +95,9 @@ func connectionRow(cx *core.Scope, item func() Connection, connect, edit, remove
 	}
 }
 
-// editDialog edits c, a new connection when it has no ID.
-func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func()) core.Node {
+// editDialog edits c, a new connection when it has no ID, offering a
+// command only with commands.
+func editDialog(cx *core.Scope, c Connection, commands bool, save func(Connection), cancel func()) core.Node {
 	draft := core.NewSignal(cx, c)
 	set := func(fn func(*Connection)) {
 		draft.Update(func(d Connection) Connection { fn(&d); return d })
@@ -108,6 +120,16 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 		input.Label = label
 		return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), input}}
 	}
+	kinds := core.Node(core.Group(nil))
+	if commands {
+		kinds = core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+			ui.Text(locales.ConnectBy(cx), 12, ui.Medium, ui.ColorsOf(cx).Muted),
+			ui.RadioGroup{Horizontal: true, Label: locales.ConnectBy(cx), Children: []core.Node{
+				kind(KindCommand, locales.KindCommand(cx)),
+				kind(KindTCP, locales.KindTCP(cx)),
+			}},
+		}}
+	}
 	submit := func() {
 		if d := draft.GetUntracked(); d.Valid() {
 			save(d)
@@ -124,13 +146,7 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 		Children: []core.Node{core.View{Style: core.Style{Gap: 14}, Children: []core.Node{
 			field(locales.Name(cx), ui.Input{TestID: "name", AutoFocus: true, DefaultValue: c.Name, Placeholder: locales.NamePlaceholder(cx),
 				OnChange: func(s string) { set(func(d *Connection) { d.Name = s }) }, OnSubmit: func(string) { submit() }}),
-			core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-				ui.Text(locales.ConnectBy(cx), 12, ui.Medium, ui.ColorsOf(cx).Muted),
-				ui.RadioGroup{Horizontal: true, Label: locales.ConnectBy(cx), Children: []core.Node{
-					kind(KindCommand, locales.KindCommand(cx)),
-					kind(KindTCP, locales.KindTCP(cx)),
-				}},
-			}},
+			kinds,
 			core.Show{
 				When: func() bool { return draft.Get().Kind != KindTCP },
 				Then: func(cx *core.Scope) core.Node {

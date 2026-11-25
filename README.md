@@ -45,7 +45,8 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./cmd/nsgo-remote -run Windows  # on Window
 NSGO_REMOTE_LINUX=1 go test ./cmd/nsgo-remote -run Linux  # on Hyprland: type and click into foot and change the output's mode
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build    # package the app into app/dist
-cd app && NSGO_REMOTE_COMMAND='ssh pc nsgo-remote serve --stdio' go tool nsgo test -run TestRemote  # wait for a server's picture; NSGO_REMOTE_ADDRESS dials a TCP address instead
+cd app && go tool nsgo build -target ios && go tool nsgo-media bundle -libs DIR dist/*-ios  # an iPhone package with FFmpeg's frameworks, which NSGo Media's go run ./tools/ffmpeg -target ios,ios_simulator builds into DIR
+cd app && NSGO_REMOTE_COMMAND='ssh pc nsgo-remote serve --stdio' go tool nsgo test -run TestRemote  # wait for a server's picture; NSGO_REMOTE_ADDRESS dials a TCP address instead, and with -target ios_simulator, -env passing it and NSGO_MEDIA_FFMPEG naming the unpacked simulator frameworks, TestRemoteInput types into the server and taps it
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [AGENTS.md](AGENTS.md) for how to work on the project.

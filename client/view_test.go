@@ -160,12 +160,12 @@ func TestMapPointer(t *testing.T) {
 		{"right-bar-clamped", core.Point{X: 395, Y: 150}, 159, 75},
 	}
 	for _, tc := range cases {
-		x, y, ok := mapPointer(tc.pos, box, 160, 100)
+		x, y, ok := mapPointer(tc.pos, fitRect(box, 160, 100), 160, 100)
 		if !ok || x != tc.wx || y != tc.wy {
 			t.Errorf("%s: got (%d,%d,%v), want (%d,%d,true)", tc.name, x, y, ok, tc.wx, tc.wy)
 		}
 	}
-	if _, _, ok := mapPointer(core.Point{X: 10, Y: 10}, box, 0, 0); ok {
+	if _, _, ok := mapPointer(core.Point{X: 10, Y: 10}, fitRect(box, 0, 0), 0, 0); ok {
 		t.Error("expected ok=false with empty picture")
 	}
 }

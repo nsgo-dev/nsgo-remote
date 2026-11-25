@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/nsgo-dev/nsgo v0.3.1-0.20261124182849-a34e7e7f5738
+	github.com/oneo-me/nsgo-media v0.0.0-20261125110852-be468e9fa01d
 	github.com/oneo-me/nsgo-remote v0.0.0
 )
 
@@ -23,7 +24,6 @@ require (
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.8.0 // indirect
 	github.com/nsgo-dev/goja v0.1.0-nsgo.2.0.20261122032045-fee2b34506fc // indirect
-	github.com/oneo-me/nsgo-media v0.0.0-20261125063731-c3e00869b06b // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sergi/go-diff v1.1.0 // indirect
@@ -43,6 +43,9 @@ require (
 	rsc.io/qr v0.2.0 // indirect
 )
 
-tool github.com/nsgo-dev/nsgo/cmd/nsgo
+tool (
+	github.com/nsgo-dev/nsgo/cmd/nsgo
+	github.com/oneo-me/nsgo-media/cmd/nsgo-media
+)
 
 replace github.com/oneo-me/nsgo-remote => ../

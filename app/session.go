@@ -57,7 +57,8 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		bar,
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			attempt.Get()
-			return sessionArea(cx, c, func() { attempt.Update(func(n int) int { return n + 1 }) })
+			return sessionArea(cx, c, func() { attempt.Update(func(n int) int { return n + 1 }) },
+				func() { desktop.CurrentWindow(cx).Close() }, nil)
 		}),
 	}}
 }
@@ -111,9 +112,10 @@ func (a *attempt) end() {
 	}
 }
 
-// sessionArea connects once it knows its size, then shows the session, or
-// why it could not start or why it ended.
-func sessionArea(cx *core.Scope, c Connection, retry func()) core.Node {
+// sessionArea connects once it knows its size, then shows the session with
+// what over adds above it, or why it could not start or why it ended,
+// offering to retry or close.
+func sessionArea(cx *core.Scope, c Connection, retry, leave func(), over func(cx *core.Scope, s *client.Session) core.Node) core.Node {
 	colors := ui.ColorsOf(cx)
 	state := core.NewSignal(cx, phaseWaiting)
 	session := core.NewSignal[*client.Session](cx, nil)
@@ -172,7 +174,12 @@ func sessionArea(cx *core.Scope, c Connection, retry func()) core.Node {
 			core.Show{
 				When: func() bool { return state.Get() == phaseConnected },
 				Then: func(cx *core.Scope) core.Node {
-					return client.View{Session: session.GetUntracked(), TestID: "session", Style: core.Style{FlexGrow: 1, FlexShrink: 1}}
+					s := session.GetUntracked()
+					view := client.View{Session: s, TestID: "session", Style: core.Style{FlexGrow: 1, FlexShrink: 1}}
+					if over == nil {
+						return view
+					}
+					return core.Group{view, over(cx, s)}
 				},
 			},
 			core.Show{
@@ -186,7 +193,7 @@ func sessionArea(cx *core.Scope, c Connection, retry func()) core.Node {
 			},
 			core.Show{
 				When: func() bool { return state.Get() == phaseEnded },
-				Then: func(cx *core.Scope) core.Node { return ended(cx, why.GetUntracked(), retry) },
+				Then: func(cx *core.Scope) core.Node { return ended(cx, why.GetUntracked(), retry, leave) },
 			},
 		},
 	}
@@ -211,7 +218,7 @@ func dial(ctx context.Context, c Connection, cfg client.Config) (*client.Session
 
 // ended says why the session could not start or ended, with what the
 // command wrote to standard error.
-func ended(cx *core.Scope, m message, retry func()) core.Node {
+func ended(cx *core.Scope, m message, retry, leave func()) core.Node {
 	colors := ui.ColorsOf(cx)
 	children := []core.Node{
 		core.Text{Content: m.Title, TestID: "why", Selectable: core.SelectableOn,
@@ -224,7 +231,7 @@ func ended(cx *core.Scope, m message, retry func()) core.Node {
 			StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} }})
 	}
 	children = append(children, core.View{Style: core.Style{Direction: core.Row, Gap: 8, Margin: core.Edges{Top: 8}}, Children: []core.Node{
-		ui.Button{Variant: ui.ButtonSecondary, Text: locales.Close(cx), OnPress: func() { desktop.CurrentWindow(cx).Close() }},
+		ui.Button{Variant: ui.ButtonSecondary, Text: locales.Close(cx), OnPress: leave},
 		ui.Button{Variant: ui.ButtonPrimary, Text: locales.Reconnect(cx), OnPress: retry},
 	}})
 	return core.View{StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
