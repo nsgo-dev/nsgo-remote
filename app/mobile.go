@@ -25,7 +25,7 @@ func mobileMain(cx *core.Scope, cs Connections) core.Node {
 			if c := open.Get(); c != nil {
 				return MobileSession(cx, *c, func() { open.Set(nil) })
 			}
-			return ConnectionsView(cx, cs, false, func(c Connection) { open.Set(&c) })
+			return ConnectionsView(cx, cs, func(c Connection) { open.Set(&c) }, nil)
 		}),
 	}}
 }

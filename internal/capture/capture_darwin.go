@@ -17,8 +17,8 @@ import (
 
 // ErrPermission reports a server without the Screen Recording permission,
 // without which ScreenCaptureKit cannot capture the display.
-var ErrPermission = errors.New("capture: macOS blocks screen capture until the app running nsgo-remote, such as the terminal, " +
-	"is allowed in System Settings > Privacy & Security > Screen & System Audio Recording; allow it and start nsgo-remote again")
+var ErrPermission = errors.New("capture: macOS blocks screen capture until NSGo Remote, or the terminal running it, " +
+	"is allowed in System Settings > Privacy & Security > Screen & System Audio Recording; allow it and start it again")
 
 const (
 	// kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v'), NV12 video range.
@@ -59,16 +59,16 @@ var (
 	cmSampleBufferGetImageBuffer           func(sbuf uintptr) uintptr
 	cmSampleBufferGetSampleAttachmentsList func(sbuf uintptr, createIfNecessary bool) uintptr
 
-	cvPixelBufferRetain                  func(pb uintptr) uintptr
-	cvPixelBufferLockBaseAddress         func(pb uintptr, flags uint64) int32
-	cvPixelBufferUnlockBaseAddress       func(pb uintptr, flags uint64) int32
-	cvPixelBufferGetWidth                func(pb uintptr) uintptr
-	cvPixelBufferGetHeight               func(pb uintptr) uintptr
-	cvPixelBufferGetPixelFormatType      func(pb uintptr) uint32
-	cvPixelBufferGetBaseAddress          func(pb uintptr) unsafe.Pointer
-	cvPixelBufferGetBytesPerRow          func(pb uintptr) uintptr
-	cvPixelBufferGetBaseAddressOfPlane   func(pb uintptr, plane uintptr) unsafe.Pointer
-	cvPixelBufferGetBytesPerRowOfPlane   func(pb uintptr, plane uintptr) uintptr
+	cvPixelBufferRetain                func(pb uintptr) uintptr
+	cvPixelBufferLockBaseAddress       func(pb uintptr, flags uint64) int32
+	cvPixelBufferUnlockBaseAddress     func(pb uintptr, flags uint64) int32
+	cvPixelBufferGetWidth              func(pb uintptr) uintptr
+	cvPixelBufferGetHeight             func(pb uintptr) uintptr
+	cvPixelBufferGetPixelFormatType    func(pb uintptr) uint32
+	cvPixelBufferGetBaseAddress        func(pb uintptr) unsafe.Pointer
+	cvPixelBufferGetBytesPerRow        func(pb uintptr) uintptr
+	cvPixelBufferGetBaseAddressOfPlane func(pb uintptr, plane uintptr) unsafe.Pointer
+	cvPixelBufferGetBytesPerRowOfPlane func(pb uintptr, plane uintptr) uintptr
 
 	dispatchQueueCreate func(label *byte, attr uintptr) uintptr
 	dispatchRelease     func(obj uintptr)
@@ -149,7 +149,7 @@ func load() error {
 			return
 		}
 		if loadErr = macos.Bind(cm, map[string]any{
-			"CMSampleBufferGetImageBuffer":           &cmSampleBufferGetImageBuffer,
+			"CMSampleBufferGetImageBuffer":            &cmSampleBufferGetImageBuffer,
 			"CMSampleBufferGetSampleAttachmentsArray": &cmSampleBufferGetSampleAttachmentsList,
 		}, nil); loadErr != nil {
 			return

@@ -16,23 +16,18 @@ import (
 
 var phone = nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone})
 
-func TestMobileShowsAddressesOnly(t *testing.T) {
-	saved := `{"version":0,"value":[{"id":"c","name":"Shell","kind":"command","command":"ssh mac nsgo-remote serve --stdio"},` +
-		`{"id":"t","name":"Tunnel","kind":"tcp","address":"10.0.0.2:5900"}]}`
+func TestMobileAddsConnection(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetLocale("en")
-		return ConnectionsView(cx, newConnections(cx), false, func(Connection) {})
-	}, nsgotest.Storage(map[string]string{"connections": saved}), nsgotest.Size(390, 844), phone)
-	app.Find("text:Tunnel")
-	if app.Exists("text:Shell") {
-		t.Fatal("a command connection shows where commands cannot run")
+		return ConnectionsView(cx, newConnections(cx), func(Connection) {}, nil)
+	}, nsgotest.Size(390, 844), phone)
+	if app.Exists("id:settings") {
+		t.Fatal("a phone offers the server's settings")
 	}
 	app.Press("id:add")
-	if app.Exists("id:kind:command") || app.Exists("id:command") {
-		t.Fatal("a new connection offers a command")
-	}
 	app.Type("id:name", "Phone")
-	app.Type("id:address", "127.0.0.1:47100")
+	app.Type("id:address", "127.0.0.1")
+	app.Type("id:port", "47100")
 	app.Press("id:save")
 	app.WaitForGone("id:save", wait)
 	app.Find("text:127.0.0.1:47100")
@@ -105,7 +100,7 @@ func TestMobileSessionKeys(t *testing.T) {
 	left := false
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetLocale("en")
-		return MobileSession(cx, Connection{ID: "t", Name: "Mac", Kind: KindTCP, Address: "mac:5900"}, func() { left = true })
+		return MobileSession(cx, Connection{ID: "t", Name: "Mac", Address: "mac:5900"}, func() { left = true })
 	}, nsgotest.Size(390, 844), phone)
 	app.WaitFor("id:session", wait)
 

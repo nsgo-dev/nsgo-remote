@@ -452,6 +452,7 @@ func screenFrame(w, h int) (*Frame, error) {
 	}, at, func() { deleteObject.Call(dib) }), nil
 }
 
+//go:uintptrescapes
 func callProc(p *syscall.LazyProc, args ...uintptr) uintptr {
 	r, _, _ := p.Call(args...)
 	return r

@@ -1,4 +1,6 @@
-package main
+//go:build linux && !android
+
+package host
 
 import (
 	"github.com/oneo-me/nsgo-remote/internal/display"

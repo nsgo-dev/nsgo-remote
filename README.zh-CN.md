@@ -22,7 +22,7 @@
 
 ## 状态
 
-开发中，目前已有协议、库的会话、带 H.264 解码的 `client.View`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入和显示模式），Linux wlroots 上的输入注入和显示模式，以及 Windows、macOS 和 Linux 上的 NSGo Remote 客户端应用。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+开发中，目前已有协议、库的会话、带 H.264 解码的 `client.View`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入和显示模式），Linux wlroots 上的输入注入和显示模式，以及 Windows、macOS、Linux 和 iOS 上的 NSGo Remote；它的桌面版自带服务端，在设置里开启，并在托盘里继续运行。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
 
 ## 功能
 
@@ -38,16 +38,15 @@
 需要 [Go](https://go.dev/dl/) 1.27.3 或更新版本，在存储库根目录运行：
 
 ```sh
-go run ./cmd/nsgo-remote        # 构建并运行服务端程序
 go tool nsgo check              # 检查所有包
 go tool nsgo test               # 运行所有包的测试
-NSGO_REMOTE_MACOS=1 go test ./cmd/nsgo-remote -run MacOS  # 在 Mac 上往文本编辑里打字并切换显示模式
-set NSGO_REMOTE_WINDOWS=1 && go test ./cmd/nsgo-remote -run Windows  # 在 Windows 桌面会话里，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往一个窗口里打字、传输桌面并切换显示模式
-NSGO_REMOTE_LINUX=1 go test ./cmd/nsgo-remote -run Linux  # 在 Hyprland 上往 foot 里打字、点击并切换输出模式
-cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，也在那里检查和测试
+NSGO_REMOTE_MACOS=1 go test ./internal/host -run MacOS  # 在 Mac 上往文本编辑里打字并切换显示模式
+set NSGO_REMOTE_WINDOWS=1 && go test ./internal/host -run Windows  # 在 Windows 桌面会话里，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往一个窗口里打字、传输桌面并切换显示模式
+NSGO_REMOTE_LINUX=1 go test ./internal/host -run Linux  # 在 Hyprland 上往 foot 里打字、点击并切换输出模式
+cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，在设置里开启服务端；也在那里检查和测试
 cd app && go tool nsgo build    # 把应用打包到 app/dist
 cd app && go tool nsgo build -target ios && go tool nsgo-media bundle -libs DIR dist/*-ios  # 带 FFmpeg frameworks 的 iPhone 包，frameworks 由 NSGo Media 的 go run ./tools/ffmpeg -target ios,ios_simulator 构建到 DIR
-cd app && NSGO_REMOTE_COMMAND='ssh pc nsgo-remote serve --stdio' go tool nsgo test -run TestRemote  # 等到服务端的画面；改设 NSGO_REMOTE_ADDRESS 则连 TCP 地址，配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按
+cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # 等到在应用设置里开启的服务端的画面，比如用 ssh -L 47100:127.0.0.1:47100 pc 转发过来的；配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按
 ```
 
 设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。

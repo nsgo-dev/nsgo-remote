@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"image"
+	"io"
 	"net"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,60 +35,60 @@ func startConnections(t *testing.T, saved string) (*nsgotest.App, *[]Connection)
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.SetLocale("en") // the tests read English words on any machine
-		return ConnectionsView(cx, newConnections(cx), true, func(c Connection) { opened = append(opened, c) })
+		return ConnectionsView(cx, newConnections(cx), func(c Connection) { opened = append(opened, c) }, nil)
 	}, nsgotest.Storage(storage), nsgotest.Size(720, 520))
 	return app, &opened
 }
 
-func TestAddCommandConnection(t *testing.T) {
+func TestAddConnection(t *testing.T) {
 	app, opened := startConnections(t, "")
 	app.Find("text:No saved connections")
 	app.Press("id:add")
 	if app.Enabled("id:save") {
 		t.Fatal("an empty connection can be saved")
 	}
-	app.Type("id:name", "Mac")
-	app.Type("id:command", "ssh mac nsgo-remote serve --stdio")
+	app.Type("id:name", "PC")
+	app.Type("id:address", "100.64.0.2")
+	app.Type("id:port", "x")
+	if app.Enabled("id:save") {
+		t.Fatal("a port that is no number can be saved")
+	}
+	app.Clear("id:port")
 	app.Press("id:save")
 	app.WaitForGone("id:save", wait)
-	app.Find("text:ssh mac nsgo-remote serve --stdio")
+	app.Find("text:100.64.0.2:47100")
 	app.Press("role:button Connect")
-	if len(*opened) != 1 || (*opened)[0].Command != "ssh mac nsgo-remote serve --stdio" || (*opened)[0].Kind != KindCommand {
+	if len(*opened) != 1 || (*opened)[0].Address != "100.64.0.2:47100" {
 		t.Fatalf("opened %+v", *opened)
 	}
-	if v, _ := app.Storage().GetItem("connections"); !strings.Contains(v, `"command":"ssh mac nsgo-remote serve --stdio"`) {
+	if v, _ := app.Storage().GetItem("connections"); !strings.Contains(v, `"address":"100.64.0.2:47100"`) {
 		t.Fatalf("stored %s", v)
 	}
 }
 
-func TestAddTCPConnection(t *testing.T) {
-	app, _ := startConnections(t, "")
-	app.Press("id:add")
-	app.Type("id:name", "PC")
-	app.Press("id:kind:tcp")
-	app.Type("id:address", "pc.local")
-	if app.Enabled("id:save") {
-		t.Fatal("an address without a port can be saved")
-	}
-	app.Clear("id:address")
-	app.Type("id:address", "pc.local:7000")
-	app.Press("id:save")
-	app.WaitForGone("id:save", wait)
-	app.Find("text:pc.local:7000")
-	if v, _ := app.Storage().GetItem("connections"); strings.Contains(v, "command") {
-		t.Fatalf("a TCP connection kept a command: %s", v)
-	}
-}
-
 func TestEditAndDeleteConnection(t *testing.T) {
-	app, _ := startConnections(t, `{"version":0,"value":[{"id":"a","name":"Mac","kind":"command","command":"ssh mac nsgo-remote serve --stdio"}]}`)
+	app, _ := startConnections(t, `{"version":0,"value":[{"id":"a","name":"Mac","kind":"tcp","address":"[fd00::2]:7000"}]}`)
 	app.Press("connection:a >> label:Edit")
+	if v := app.Find("id:address").Text; v != "fd00::2" {
+		t.Errorf("the address field shows %q", v)
+	}
 	app.Clear("id:name")
 	app.Type("id:name", "Mac mini")
 	app.Press("id:save")
 	app.WaitFor("text:Mac mini", wait)
+	app.Find("text:[fd00::2]:7000")
 	app.Press("connection:a >> label:Delete")
 	app.WaitFor("text:No saved connections", wait)
+}
+
+func TestCommandConnectionsDropped(t *testing.T) {
+	saved := `{"version":0,"value":[{"id":"c","name":"Shell","kind":"command","command":"ssh mac nsgo-remote serve --stdio"},` +
+		`{"id":"t","name":"Tunnel","kind":"tcp","address":"10.0.0.2:5900"}]}`
+	app, _ := startConnections(t, saved)
+	app.Find("text:Tunnel")
+	if app.Exists("text:Shell") {
+		t.Fatal("a command connection shows")
+	}
 }
 
 // fakeDecoders decode every unit into a picture of the unit's size.
@@ -106,7 +106,7 @@ func (fakeDecoder) Close() error                         { return nil }
 
 // startSession shows c's session window, its streams opened by open, until
 // close closes it.
-func startSession(t *testing.T, c Connection, open func(ctx context.Context, c Connection) (stream, error)) (app *nsgotest.App, close func()) {
+func startSession(t *testing.T, c Connection, open func(ctx context.Context, c Connection) (io.ReadWriteCloser, error)) (app *nsgotest.App, close func()) {
 	t.Helper()
 	oldOpen, oldDecoders := openStream, decoders
 	openStream, decoders = open, fakeDecoders{}
@@ -124,15 +124,15 @@ func startSession(t *testing.T, c Connection, open func(ctx context.Context, c C
 }
 
 // pipe opens a stream whose server end serve runs on.
-func pipe(serve func(net.Conn)) func(context.Context, Connection) (stream, error) {
-	return func(context.Context, Connection) (stream, error) {
+func pipe(serve func(net.Conn)) func(context.Context, Connection) (io.ReadWriteCloser, error) {
+	return func(context.Context, Connection) (io.ReadWriteCloser, error) {
 		c, s := net.Pipe()
 		go serve(s)
-		return tcpStream{c}, nil
+		return c, nil
 	}
 }
 
-var mac = Connection{ID: "m", Name: "Mac", Kind: KindCommand, Command: "nsgo-remote serve --stdio"}
+var mac = Connection{ID: "m", Name: "Mac", Address: "mac:47100"}
 
 func TestSessionShowsAndEndsWithReason(t *testing.T) {
 	end := make(chan struct{})
@@ -165,26 +165,6 @@ func TestSessionRefused(t *testing.T) {
 	app.WaitFor("text:The server refused the session: server: a session is already running", wait)
 }
 
-func TestCommandExits(t *testing.T) {
-	line := "echo 'nsgo-remote: not found' >&2; exit 127"
-	if runtime.GOOS == "windows" {
-		line = "cmd /c echo nsgo-remote: not found 1>&2 & exit 127"
-	}
-	app, _ := startSession(t, Connection{ID: "c", Name: "Broken", Kind: KindCommand, Command: line}, openStream)
-	app.WaitFor("text:The command exited with status 127.", wait)
-	if d := app.Find("id:detail").Text; !strings.Contains(d, "nsgo-remote: not found") {
-		t.Fatalf("detail %q", d)
-	}
-}
-
-func TestCommandNotFound(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("the shell runs commands elsewhere, and reports a missing one as status 127")
-	}
-	app, _ := startSession(t, Connection{ID: "c", Name: "Missing", Kind: KindCommand, Command: "nsgo-remote-missing serve"}, openStream)
-	app.WaitFor(`text:/^The command couldn't run/`, wait)
-}
-
 func TestTCPRefused(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -192,7 +172,7 @@ func TestTCPRefused(t *testing.T) {
 	}
 	address := l.Addr().String()
 	l.Close()
-	app, _ := startSession(t, Connection{ID: "t", Name: "PC", Kind: KindTCP, Address: address}, openStream)
+	app, _ := startSession(t, Connection{ID: "t", Name: "PC", Address: address}, openStream)
 	app.WaitFor("text:"+address+" refused the connection.", wait)
 }
 
@@ -216,7 +196,7 @@ func TestTCPSession(t *testing.T) {
 		<-conn.Done()
 		closed <- conn.Err()
 	}()
-	app, close := startSession(t, Connection{ID: "t", Name: "PC", Kind: KindTCP, Address: l.Addr().String()}, openStream)
+	app, close := startSession(t, Connection{ID: "t", Name: "PC", Address: l.Addr().String()}, openStream)
 	app.WaitFor("id:session", wait)
 	close()
 	select {

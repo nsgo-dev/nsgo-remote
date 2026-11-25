@@ -1,18 +1,19 @@
-package main
+package host
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,29 +22,56 @@ import (
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
-// A test binary run with childArgs set is nsgo-remote on the fake display
-// whose modes are in the file childDisplay names, or without one on the
-// system's injection and displays.
+// A test binary run with childServe set is the app's server on the fake
+// display whose modes are in the file childDisplay names, or without one on
+// the system's injection and displays, and on its capture and encoding too
+// with childReal set. It writes the address it listens on to standard output
+// and stops once its first session ends or standard input does, as the
+// platform tests wait for it to.
 const (
-	childArgs    = "NSGO_REMOTE_TEST_ARGS"
+	childServe   = "NSGO_REMOTE_TEST_SERVE"
 	childDisplay = "NSGO_REMOTE_TEST_DISPLAY"
 	childReal    = "NSGO_REMOTE_TEST_REAL"
 )
 
 func TestMain(m *testing.M) {
-	if args, ok := os.LookupEnv(childArgs); ok {
+	if _, ok := os.LookupEnv(childServe); ok {
 		switch {
 		case os.Getenv(childDisplay) != "":
 			usePlatform(os.Getenv(childDisplay))
 		case os.Getenv(childReal) == "":
 			useSystem()
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		code := run(ctx, strings.Fields(args), os.Stdin, os.Stdout, os.Stderr)
-		stop()
-		os.Exit(code)
+		os.Exit(serveChild())
 	}
 	os.Exit(m.Run())
+}
+
+func serveChild() int {
+	var h Host
+	ended := make(chan struct{})
+	var once sync.Once
+	var served atomic.Bool
+	h.OnChange = func() {
+		if h.State().Session != "" {
+			served.Store(true)
+		} else if served.Load() {
+			once.Do(func() { close(ended) })
+		}
+	}
+	h.OnError = func(err error) { fmt.Fprintln(os.Stderr, "session:", err) }
+	if err := h.Start("127.0.0.1:0"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Println(h.State().Address)
+	go func() {
+		io.Copy(io.Discard, os.Stdin)
+		once.Do(func() { close(ended) })
+	}()
+	<-ended
+	h.Stop()
+	return 0
 }
 
 // original is the fake display's mode before any session.
@@ -54,6 +82,8 @@ var original = display.Mode{Width: 1920, Height: 1080, Scale: 1, Refresh: 60}
 type fakeDisplay struct {
 	path string
 	mu   sync.Mutex
+	// slow delays setting a mode, as a real display takes a while.
+	slow time.Duration
 }
 
 func (d *fakeDisplay) Modes() (map[string]display.Mode, error) {
@@ -73,6 +103,7 @@ func (d *fakeDisplay) Follow(w, h int, scale float64) error {
 }
 
 func (d *fakeDisplay) Set(id string, m display.Mode) error {
+	time.Sleep(d.slow)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	data, _ := json.Marshal(m)
@@ -108,7 +139,7 @@ func (injector) Text(string)                                    {}
 func (injector) Pointer(int, int, server.Buttons)               {}
 func (injector) Wheel(int, int)                                 {}
 
-// useSystem puts nsgo-remote on the system's backends, with the capture and
+// useSystem puts the server on the system's backends, with the capture and
 // encoding the system may lack yet replaced by ones that send no picture.
 func useSystem() {
 	platform = func() (server.Config, display.Backend, error) {
@@ -197,103 +228,169 @@ func restored(t *testing.T, d *fakeDisplay, journal string) {
 	}
 }
 
-// pipes is one end of a pair of pipes.
-type pipes struct {
-	io.Reader
-	io.WriteCloser
-	r io.Closer
-}
-
-func (p *pipes) Close() error { return errors.Join(p.WriteCloser.Close(), p.r.Close()) }
-
-// serveStdio runs serve --stdio in the process and returns the client's end
-// of its standard input and output and its exit code.
-func serveStdio(t *testing.T) (*pipes, <-chan int) {
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	code := make(chan int, 1)
-	go func() {
-		code <- run(context.Background(), []string{"serve", "--stdio"}, inR, outW, io.Discard)
-		inR.Close()
-		outW.Close()
-	}()
-	return &pipes{Reader: outR, WriteCloser: inW, r: outR}, code
-}
-
-func exited(t *testing.T, code <-chan int) int {
+// start starts a host on the fake display, stopping it as the test ends.
+func start(t *testing.T) *Host {
 	t.Helper()
-	select {
-	case c := <-code:
-		return c
-	case <-time.After(5 * time.Second):
-		t.Fatal("serve did not exit")
-		return -1
+	h := &Host{}
+	if err := h.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(h.Stop)
+	return h
 }
 
-func TestUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"help"}, {"serve"}, {"serve", "--stdio", "--listen", ":1"}, {"serve", "--stdio", "x"}} {
-		var out strings.Builder
-		if code := run(context.Background(), args, nil, nil, &out); code != 2 {
-			t.Errorf("run(%q) = %d, want 2", args, code)
-		}
-		if !strings.HasPrefix(out.String(), "usage: nsgo-remote") {
-			t.Errorf("run(%q) printed %q, want the usage", args, out.String())
-		}
+func dial(t *testing.T, h *Host) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", h.State().Address)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return c
 }
 
-func TestListenAddr(t *testing.T) {
-	for addr, want := range map[string]string{
-		"5900":          "127.0.0.1:5900",
-		":5900":         "127.0.0.1:5900",
-		"0.0.0.0:5900":  "0.0.0.0:5900",
-		"[::1]:5900":    "[::1]:5900",
-		"localhost:590": "localhost:590",
-	} {
-		if got := listenAddr(addr); got != want {
-			t.Errorf("listenAddr(%q) = %q, want %q", addr, got, want)
-		}
-	}
+// idle waits until h serves no session.
+func idle(t *testing.T, h *Host) {
+	t.Helper()
+	waitFor(t, "the session to end", func() bool { return h.State().Session == "" })
 }
 
 func TestRestoreAfterEnd(t *testing.T) {
 	d, journal := setup(t)
-	stream, code := serveStdio(t)
-	s := connect(t, stream)
+	h := start(t)
+	s := connect(t, dial(t, h))
 	followed(t, d, journal)
-	s.Close()
-	if c := exited(t, code); c != 0 {
-		t.Errorf("serve exited with %d, want 0", c)
+	if h.State().Session == "" {
+		t.Error("the host reports no session")
 	}
+	s.Close()
+	idle(t, h)
 	restored(t, d, journal)
 }
 
 func TestRestoreAfterBrokenStream(t *testing.T) {
 	d, journal := setup(t)
-	stream, code := serveStdio(t)
-	connect(t, stream)
+	h := start(t)
+	c := dial(t, h)
+	connect(t, c)
 	followed(t, d, journal)
-	stream.Close()
-	exited(t, code)
+	c.Close()
+	idle(t, h)
 	restored(t, d, journal)
 }
 
-// child starts nsgo-remote with args on the fake display at d.
-func child(t *testing.T, d *fakeDisplay, args string) (*exec.Cmd, *pipes) {
-	t.Helper()
-	return childEnv(t, args, childDisplay+"="+d.path)
+func TestReconnectWhileRestoring(t *testing.T) {
+	d, journal := setup(t)
+	d.slow = 300 * time.Millisecond
+	platform = func() (server.Config, display.Backend, error) {
+		return server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: injector{}}, d, nil
+	}
+	h := start(t)
+	s := connect(t, dial(t, h))
+	followed(t, d, journal)
+	s.Close()
+	// The client reconnects at once, while the display is restored.
+	connect(t, dial(t, h))
+	followed(t, d, journal)
 }
 
-// childEnv starts nsgo-remote with args and env added to the test's.
-func childEnv(t *testing.T, args string, env ...string) (*exec.Cmd, *pipes) {
+func TestEndSession(t *testing.T) {
+	d, journal := setup(t)
+	h := start(t)
+	s := connect(t, dial(t, h))
+	followed(t, d, journal)
+	h.EndSession()
+	select {
+	case <-s.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client's session did not end")
+	}
+	idle(t, h)
+	restored(t, d, journal)
+	if !h.State().Listening {
+		t.Error("ending the session stopped listening")
+	}
+	connect(t, dial(t, h)).Close()
+}
+
+func TestStopEndsSession(t *testing.T) {
+	d, journal := setup(t)
+	var changes atomic.Int32
+	h := &Host{OnChange: func() { changes.Add(1) }}
+	if err := h.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	address := h.State().Address
+	s := connect(t, dial(t, h))
+	followed(t, d, journal)
+	h.Stop()
+	restored(t, d, journal)
+	if st := h.State(); st.Listening || st.Session != "" {
+		t.Errorf("stopped, the host is %+v", st)
+	}
+	<-s.Done()
+	if _, err := net.Dial("tcp", address); err == nil {
+		t.Error("the host still listens after stopping")
+	}
+	if changes.Load() < 3 {
+		t.Errorf("%d changes, want listening, the session and its end", changes.Load())
+	}
+	if err := h.Start(address); err != nil {
+		t.Fatalf("starting again: %v", err)
+	}
+	h.Stop()
+}
+
+func TestStartOnTakenAddress(t *testing.T) {
+	setup(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var h Host
+	if err := h.Start(l.Addr().String()); err == nil {
+		h.Stop()
+		t.Fatal("started on a taken address")
+	}
+	if h.State().Listening {
+		t.Error("the host listens after failing to")
+	}
+}
+
+func TestRefusesSecond(t *testing.T) {
+	d, journal := setup(t)
+	h := start(t)
+	connect(t, dial(t, h))
+	followed(t, d, journal)
+	session := h.State().Session
+	_, err := client.Connect(dial(t, h), client.Config{Decoders: decoders{}, Presenter: presenter{}})
+	var closed *client.ClosedError
+	if !errors.As(err, &closed) || closed.Reason != server.ErrBusy.Error() {
+		t.Errorf("the second client: %v, want refused as busy", err)
+	}
+	if s := h.State().Session; s != session {
+		t.Errorf("the session is %q after the refusal, want %q", s, session)
+	}
+	h.Stop()
+	restored(t, d, journal)
+}
+
+// child starts the server in a process of its own on the fake display at d.
+func child(t *testing.T, d *fakeDisplay) (*exec.Cmd, net.Conn) {
+	t.Helper()
+	return childEnv(t, childDisplay+"="+d.path)
+}
+
+// childEnv starts the server in a process of its own, with env added to
+// the test's, and dials it.
+func childEnv(t *testing.T, env ...string) (*exec.Cmd, net.Conn) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self)
-	cmd.Env = append(append(os.Environ(), childArgs+"="+args), env...)
+	cmd.Env = append(append(os.Environ(), childServe+"=1"), env...)
 	cmd.Stderr = t.Output()
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -306,13 +403,21 @@ func childEnv(t *testing.T, args string, env ...string) (*exec.Cmd, *pipes) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	return cmd, &pipes{Reader: out, WriteCloser: in, r: out}
+	t.Cleanup(func() { in.Close(); cmd.Process.Kill(); cmd.Wait() })
+	address, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Fatalf("the server did not start: %v", err)
+	}
+	c, err := net.Dial("tcp", strings.TrimSpace(address))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd, c
 }
 
 func TestRestoreAfterKill(t *testing.T) {
 	d, journal := setup(t)
-	cmd, stream := child(t, d, "serve --stdio")
+	cmd, stream := child(t, d)
 	connect(t, stream)
 	followed(t, d, journal)
 	cmd.Process.Kill()
@@ -321,61 +426,8 @@ func TestRestoreAfterKill(t *testing.T) {
 		t.Fatalf("after the kill the display is %+v with journal %v, want %+v journaled", m, exists(journal), view)
 	}
 
-	_, stream = child(t, d, "serve --stdio")
-	waitFor(t, "the new server to restore the journal", func() bool { return !exists(journal) })
+	// A new start restores the journal before it listens.
+	_, stream = child(t, d)
 	restored(t, d, journal)
 	stream.Close()
-}
-
-func TestListenRefusesSecond(t *testing.T) {
-	d, journal := setup(t)
-	logR, logW := io.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	code := make(chan int, 1)
-	go func() {
-		code <- run(ctx, []string{"serve", "--listen", ":0"}, nil, nil, logW)
-		logW.Close()
-	}()
-	logs := bufio.NewScanner(logR)
-	var addr string
-	for logs.Scan() {
-		if a, ok := strings.CutPrefix(logs.Text(), "nsgo-remote: listening on "); ok {
-			addr = a
-			break
-		}
-	}
-	if !strings.HasPrefix(addr, "127.0.0.1:") {
-		t.Fatalf("listening on %q, want 127.0.0.1", addr)
-	}
-	lines := make(chan string, 16)
-	go func() {
-		for logs.Scan() {
-			lines <- logs.Text()
-		}
-		close(lines)
-	}()
-
-	dial := func() net.Conn {
-		c, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	connect(t, dial())
-	followed(t, d, journal)
-	_, err := client.Connect(dial(), client.Config{Decoders: decoders{}, Presenter: presenter{}})
-	var closed *client.ClosedError
-	if !errors.As(err, &closed) || closed.Reason != server.ErrBusy.Error() {
-		t.Errorf("the second client: %v, want refused as busy", err)
-	}
-	if line := <-lines; !strings.Contains(line, "refused") {
-		t.Errorf("logged %q, want the refusal", line)
-	}
-
-	cancel()
-	if c := exited(t, code); c != 0 {
-		t.Errorf("serve exited with %d, want 0", c)
-	}
-	restored(t, d, journal)
 }

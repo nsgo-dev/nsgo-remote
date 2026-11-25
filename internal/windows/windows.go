@@ -51,7 +51,7 @@ func Load() error {
 
 // ErrNoDesktop reports a server in session 0, where services and SSH run
 // without the signed-in user's desktop.
-var ErrNoDesktop = errors.New("windows: nsgo-remote runs in session 0, which has no desktop to inject into or display to change; " +
+var ErrNoDesktop = errors.New("windows: the server runs in session 0, which has no desktop to inject into or display to change; " +
 	"run it in the signed-in user's session, such as from a terminal on the desktop or a scheduled task that runs only when the user is logged on")
 
 // ScreenSize returns the primary monitor's size in physical pixels.

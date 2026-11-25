@@ -85,19 +85,18 @@ type attempt struct {
 	mu      sync.Mutex
 	gone    bool
 	session *client.Session
-	stream  stream
 	cancel  context.CancelFunc
 }
 
 // keep hands s to the attempt, or closes it when the attempt is gone.
-func (a *attempt) keep(s *client.Session, st stream) bool {
+func (a *attempt) keep(s *client.Session) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.gone {
 		go s.Close()
 		return false
 	}
-	a.session, a.stream = s, st
+	a.session = s
 	return true
 }
 
@@ -139,14 +138,14 @@ func sessionArea(cx *core.Scope, c Connection, retry, leave func(), over func(cx
 			Width: int(math.Round(float64(size.Width) * scale)), Height: int(math.Round(float64(size.Height) * scale))}
 		state.Set(phaseConnecting)
 		go func() {
-			s, st, err := dial(ctx, c, cfg)
+			s, err := dial(ctx, c, cfg)
 			if err != nil {
 				if ctx.Err() == nil {
 					cx.Post(func() { end(describe(cx, err, true)) })
 				}
 				return
 			}
-			if !a.keep(s, st) {
+			if !a.keep(s) {
 				return
 			}
 			cx.Post(func() {
@@ -157,7 +156,6 @@ func sessionArea(cx *core.Scope, c Connection, retry, leave func(), over func(cx
 			})
 			<-s.Done()
 			if err := s.Err(); err != nil {
-				err = st.explain(err)
 				cx.Post(func() { end(describe(cx, err, false)) })
 			}
 		}()
@@ -201,34 +199,28 @@ func sessionArea(cx *core.Scope, c Connection, retry, leave func(), over func(cx
 
 // dial opens c's stream and starts a session on it, closing the stream
 // when ctx ends first.
-func dial(ctx context.Context, c Connection, cfg client.Config) (*client.Session, stream, error) {
+func dial(ctx context.Context, c Connection, cfg client.Config) (*client.Session, error) {
 	st, err := openStream(ctx, c)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	stop := context.AfterFunc(ctx, func() { st.Close() })
 	s, err := client.Connect(st, cfg)
 	stop()
 	if err != nil {
 		st.Close()
-		return nil, nil, st.explain(err)
+		return nil, err
 	}
-	return s, st, nil
+	return s, nil
 }
 
-// ended says why the session could not start or ended, with what the
-// command wrote to standard error.
+// ended says why the session could not start or ended.
 func ended(cx *core.Scope, m message, retry, leave func()) core.Node {
 	colors := ui.ColorsOf(cx)
 	children := []core.Node{
 		core.Text{Content: m.Title, TestID: "why", Selectable: core.SelectableOn,
 			Style:     core.Style{FontSize: 15, FontWeight: ui.Semibold, TextAlign: core.TextAlignCenter, MaxWidth: core.Pt(560)},
 			StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} }},
-	}
-	if m.Detail != "" {
-		children = append(children, core.Text{Content: m.Detail, TestID: "detail", Selectable: core.SelectableOn,
-			Style:     ui.TypeCode.Merge(core.Style{MaxWidth: core.Pt(640)}),
-			StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} }})
 	}
 	children = append(children, core.View{Style: core.Style{Direction: core.Row, Gap: 8, Margin: core.Edges{Top: 8}}, Children: []core.Node{
 		ui.Button{Variant: ui.ButtonSecondary, Text: locales.Close(cx), OnPress: leave},
