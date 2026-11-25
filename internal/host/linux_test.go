@@ -1,11 +1,12 @@
-//go:build linux
+//go:build linux && !android
 
-package main
+package host
 
 import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,14 +91,14 @@ func (s *system) main(t *testing.T) (string, display.Mode) {
 
 func (s *system) mode(t *testing.T) display.Mode { _, m := s.main(t); return m }
 
-// serve starts nsgo-remote serve --stdio with its journal in the test's
+// serve starts the server in a process of its own, with its journal in the test's
 // state directory. It inherits no WAYLAND_DISPLAY over SSH, so it finds
 // the compositor as a server started over SSH does.
-func (s *system) serve(t *testing.T) (*exec.Cmd, *pipes) {
-	return childEnv(t, "serve --stdio", "XDG_STATE_HOME="+s.home)
+func (s *system) serve(t *testing.T) (*exec.Cmd, net.Conn) {
+	return childEnv(t, "XDG_STATE_HOME="+s.home)
 }
 
-func (s *system) connect(t *testing.T, stream *pipes, view display.Mode) *client.Session {
+func (s *system) connect(t *testing.T, stream net.Conn, view display.Mode) *client.Session {
 	t.Helper()
 	c, err := client.Connect(stream, client.Config{
 		Decoders: decoders{}, Presenter: presenter{},

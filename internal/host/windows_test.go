@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package host
 
 import (
 	"context"
@@ -88,13 +88,13 @@ func (s *system) main(t *testing.T) (string, display.Mode) {
 
 func (s *system) mode(t *testing.T) display.Mode { _, m := s.main(t); return m }
 
-// serve starts nsgo-remote serve --stdio on the system, with its journal in
+// serve starts the server in a process of its own, with its journal in
 // the test's home.
-func (s *system) serve(t *testing.T) (*exec.Cmd, *pipes) {
-	return childEnv(t, "serve --stdio", "LOCALAPPDATA="+s.home)
+func (s *system) serve(t *testing.T) (*exec.Cmd, net.Conn) {
+	return childEnv(t, "LOCALAPPDATA="+s.home)
 }
 
-func (s *system) connect(t *testing.T, stream *pipes, view display.Mode) *client.Session {
+func (s *system) connect(t *testing.T, stream net.Conn, view display.Mode) *client.Session {
 	t.Helper()
 	c, err := client.Connect(stream, client.Config{
 		Decoders: decoders{}, Presenter: presenter{},
@@ -596,7 +596,7 @@ func near(c color.RGBA, r, g, b uint8) bool {
 func TestWindowsStreamAndCursor(t *testing.T) {
 	s := windowsPC(t)
 	paint(t, swatchX, swatchY, swatchSize, func(int) uint32 { return swatchB<<16 | swatchG<<8 | swatchR })
-	cmd, stream := childEnv(t, "serve --stdio", "LOCALAPPDATA="+s.home, childReal+"=1")
+	cmd, stream := childEnv(t, "LOCALAPPDATA="+s.home, childReal+"=1")
 	p := &streamPresenter{sample: image.Pt(swatchX+swatchSize/2, swatchY+swatchSize/2)}
 	c, err := client.Connect(stream, client.Config{
 		Decoders: realDecoders{}, Presenter: p,

@@ -12,8 +12,7 @@ import (
 	"github.com/oneo-me/nsgo-media/codec"
 )
 
-// TestRemote connects with the command NSGO_REMOTE_COMMAND names, such as
-// ssh pc nsgo-remote serve --stdio, or to the address NSGO_REMOTE_ADDRESS
+// TestRemote connects to the server at the address NSGO_REMOTE_ADDRESS
 // names, and waits for the server's picture through NSGo Media's decoder,
 // in the session window on desktops and on the whole screen elsewhere.
 func TestRemote(t *testing.T) {
@@ -47,15 +46,12 @@ func TestRemoteInput(t *testing.T) {
 	}
 }
 
-// startRemote shows the session of the server NSGO_REMOTE_COMMAND or
-// NSGO_REMOTE_ADDRESS names until its picture shows.
+// startRemote shows the session of the server NSGO_REMOTE_ADDRESS names
+// until its picture shows.
 func startRemote(t *testing.T) (*nsgotest.App, *nsgotest.View) {
-	c := Connection{ID: "remote", Name: "Remote", Kind: KindCommand, Command: os.Getenv("NSGO_REMOTE_COMMAND")}
-	if a := os.Getenv("NSGO_REMOTE_ADDRESS"); a != "" {
-		c.Kind, c.Address = KindTCP, a
-	}
-	if c.Target() == "" {
-		t.Skip("set NSGO_REMOTE_COMMAND or NSGO_REMOTE_ADDRESS to connect to a server")
+	c := Connection{ID: "remote", Name: "Remote", Address: os.Getenv("NSGO_REMOTE_ADDRESS")}
+	if c.Address == "" {
+		t.Skip("set NSGO_REMOTE_ADDRESS to connect to a server")
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		if desktop.IsAvailable(cx) {
@@ -75,7 +71,7 @@ func startRemote(t *testing.T) (*nsgotest.App, *nsgotest.View) {
 		return app.Exists("id:why")
 	})
 	if picture == nil {
-		t.Fatalf("the session ended: %s %s", app.Find("id:why").Text, detail(app))
+		t.Fatalf("the session ended: %s", app.Find("id:why").Text)
 	}
 	// A target's views carry no pixels: the picture's frame says it shows.
 	if px := picture.Image.Source.Pixels; px != nil {
@@ -84,11 +80,4 @@ func startRemote(t *testing.T) (*nsgotest.App, *nsgotest.View) {
 		t.Logf("picture shown at %+v, frame %d", picture.Frame, picture.Image.Source.Version)
 	}
 	return app, picture
-}
-
-func detail(app *nsgotest.App) string {
-	if app.Exists("id:detail") {
-		return app.Find("id:detail").Text
-	}
-	return ""
 }

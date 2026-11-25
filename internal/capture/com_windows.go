@@ -10,7 +10,10 @@ import (
 type com struct{ vtbl *[128]uintptr }
 
 // call invokes the interface's method at index i of its virtual table, as
-// the headers order them, inherited methods first.
+// the headers order them, inherited methods first. Pointers converted to
+// uintptr in its arguments stay put for the call, as for syscall's.
+//
+//go:uintptrescapes
 func (o *com) call(i int, args ...uintptr) hresult {
 	r, _, _ := syscall.SyscallN(o.vtbl[i], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	return hresult(r)

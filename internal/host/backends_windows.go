@@ -1,4 +1,4 @@
-package main
+package host
 
 import (
 	"github.com/oneo-me/nsgo-remote/internal/capture"
@@ -9,7 +9,7 @@ import (
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
-// backends returns the macOS backends.
+// backends returns the Windows backends.
 func backends() (server.Config, display.Backend, error) {
 	cap, err := capture.New()
 	if err != nil {

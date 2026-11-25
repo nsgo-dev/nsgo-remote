@@ -1,6 +1,6 @@
-//go:build !darwin && !windows && !linux
+//go:build (!darwin && !windows && !linux) || ios || android
 
-package main
+package host
 
 import (
 	"fmt"

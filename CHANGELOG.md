@@ -4,7 +4,7 @@
 
 - An app icon (#29 by @oneo-me).
 - The protocol, and the library's server and client sessions over any byte stream (#30 by @oneo-me).
-- The `nsgo-remote` server program, which sets the display's mode back after a session however it ends (#31 by @oneo-me).
+- The display's mode set back after a session however it ends, a killed server included (#31 by @oneo-me).
 - Input and a display that follows the client's view on macOS (#32 by @oneo-me).
 - Input and a display that follows the client's view on Windows (#33 by @oneo-me).
 - Input and a display that follows the client's view on Linux wlroots compositors such as Hyprland (#34 by @oneo-me).
@@ -13,3 +13,4 @@
 - Display capture, HDR desktops included, hardware H.264 encoding and the cursor on Windows (#42 by @oneo-me).
 - NSGo Remote, the desktop client app, with saved connections, full screen and clear connection errors (#43 by @oneo-me).
 - NSGo Remote on iPhone and iPad, with touch as the mouse and a bar of the keys the keyboard lacks (#44 by @oneo-me).
+- The server inside NSGo Remote on Windows, macOS and Linux: turned on in its settings, listening on the address and port set there, and kept running in the tray with the window closed; connections are a name, an IP address and a port (#46 by @oneo-me).

@@ -1,6 +1,6 @@
-//go:build darwin
+//go:build darwin && !ios
 
-package main
+package host
 
 import (
 	"context"
@@ -81,13 +81,13 @@ func (s *system) main(t *testing.T) (string, display.Mode) {
 
 func (s *system) mode(t *testing.T) display.Mode { _, m := s.main(t); return m }
 
-// serve starts nsgo-remote serve --stdio on the system, with its journal in
+// serve starts the server in a process of its own, with its journal in
 // the test's home.
-func (s *system) serve(t *testing.T) (*exec.Cmd, *pipes) {
-	return childEnv(t, "serve --stdio", "HOME="+s.home)
+func (s *system) serve(t *testing.T) (*exec.Cmd, net.Conn) {
+	return childEnv(t, "HOME="+s.home)
 }
 
-func (s *system) connect(t *testing.T, stream *pipes, view display.Mode) *client.Session {
+func (s *system) connect(t *testing.T, stream net.Conn, view display.Mode) *client.Session {
 	t.Helper()
 	c, err := client.Connect(stream, client.Config{
 		Decoders: decoders{}, Presenter: presenter{},
@@ -424,7 +424,7 @@ func TestMacOSInput(t *testing.T) {
 
 func TestMacOSStreamAndCursor(t *testing.T) {
 	s := macOS(t)
-	cmd, stream := childEnv(t, "serve --stdio", "HOME="+s.home, childReal+"=1")
+	cmd, stream := childEnv(t, "HOME="+s.home, childReal+"=1")
 	p := &streamPresenter{}
 	c, err := client.Connect(stream, client.Config{
 		Decoders:  realDecoders{},

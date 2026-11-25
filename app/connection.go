@@ -5,63 +5,52 @@ import (
 	"encoding/hex"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Kind is how a connection reaches its server.
-type Kind string
+// defaultPort is the port a server listens on unless its user changes it.
+const defaultPort = "47100"
 
-const (
-	// KindCommand runs a command whose standard input and output carry the
-	// stream.
-	KindCommand Kind = "command"
-	// KindTCP dials a TCP address.
-	KindTCP Kind = "tcp"
-)
-
-// Connection is a saved connection.
+// Connection is a saved connection: a name, and the IP address and port it
+// dials as one address.
 type Connection struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	Kind    Kind   `json:"kind"`
-	Command string `json:"command,omitempty"`
-	Address string `json:"address,omitempty"`
+	Address string `json:"address"`
 }
 
-// Target is the command or the address.
-func (c Connection) Target() string {
-	if c.Kind == KindTCP {
-		return c.Address
-	}
-	return c.Command
-}
+// Host and Port are the address's parts.
+func (c Connection) Host() string { h, _, _ := net.SplitHostPort(c.Address); return h }
+func (c Connection) Port() string { _, p, _ := net.SplitHostPort(c.Address); return p }
 
-// Valid reports whether c has a name and a command, or an address with a
-// host and a port.
+// Valid reports whether c has a name and an address with a host and a
+// port.
 func (c Connection) Valid() bool {
-	if strings.TrimSpace(c.Name) == "" {
+	return strings.TrimSpace(c.Name) != "" && validAddress(c.Address)
+}
+
+// validAddress reports whether address has a host and a port number.
+func validAddress(address string) bool {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" {
 		return false
 	}
-	if c.Kind == KindTCP {
-		host, port, err := net.SplitHostPort(c.Address)
-		return err == nil && host != "" && port != ""
-	}
-	return strings.TrimSpace(c.Command) != ""
+	n, err := strconv.Atoi(port)
+	return err == nil && n > 0 && n < 1<<16
 }
 
-// trimmed is c without the space around its fields, keeping only the
-// field of its kind.
-func (c Connection) trimmed() Connection {
-	c.Name = strings.TrimSpace(c.Name)
-	c.Command, c.Address = strings.TrimSpace(c.Command), strings.TrimSpace(c.Address)
-	if c.Kind == KindTCP {
-		c.Command = ""
-	} else {
-		c.Kind, c.Address = KindCommand, ""
+// joinAddress is host and port as one address, port the default when
+// empty.
+func joinAddress(host, port string) string {
+	host, port = strings.TrimSpace(host), strings.TrimSpace(port)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if port == "" {
+		port = defaultPort
 	}
-	return c
+	return net.JoinHostPort(host, port)
 }
 
 // Connections are the saved connections, in the order they were added.
@@ -71,17 +60,20 @@ func newConnections(cx *core.Scope) Connections {
 	return Connections{core.NewPersisted(cx, "connections", []Connection(nil), core.PersistOptions{})}
 }
 
-// All returns the connections, tracked.
-func (cs Connections) All() []Connection { return cs.p.Get() }
+// All returns the connections, tracked, without those an earlier version
+// saved as commands, which have no address.
+func (cs Connections) All() []Connection {
+	return slices.DeleteFunc(slices.Clone(cs.p.Get()), func(c Connection) bool { return c.Address == "" })
+}
 
 // Save adds c, or replaces the connection with its ID.
 func (cs Connections) Save(c Connection) {
-	c = c.trimmed()
+	c.Name, c.Address = strings.TrimSpace(c.Name), strings.TrimSpace(c.Address)
 	if c.ID == "" {
 		c.ID = newID()
 	}
 	cs.p.Update(func(all []Connection) []Connection {
-		all = slices.Clone(all)
+		all = slices.DeleteFunc(slices.Clone(all), func(o Connection) bool { return o.Address == "" })
 		if i := slices.IndexFunc(all, func(o Connection) bool { return o.ID == c.ID }); i >= 0 {
 			all[i] = c
 			return all

@@ -13,8 +13,8 @@ import (
 
 // ErrPermission reports a server without the Accessibility permission,
 // without which macOS drops the events it posts.
-var ErrPermission = errors.New("inject: macOS drops the input until the app running nsgo-remote, such as the terminal, " +
-	"is allowed in System Settings > Privacy & Security > Accessibility; allow it and start nsgo-remote again")
+var ErrPermission = errors.New("inject: macOS drops the input until NSGo Remote, or the terminal running it, " +
+	"is allowed in System Settings > Privacy & Security > Accessibility; allow it and start it again")
 
 var (
 	cgPreflightPostEventAccess  func() bool

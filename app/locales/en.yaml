@@ -13,17 +13,10 @@ name: Name
 namePlaceholder:
   message: My Mac
   description: An example of a connection's name.
-connectBy: Connect by
-kindCommand: Command
-kindTCP: TCP address
-command: Command
-address: Address
-commandPlaceholder:
-  message: ssh mac nsgo-remote serve --stdio
-  description: An example command, kept as it is in every language.
+address: IP address
 addressPlaceholder:
-  message: host:port
-  description: The form of a TCP address.
+  message: 192.168.1.2
+  description: An example IP address, kept as it is in every language.
 cancel: Cancel
 save: Save
 connecting: Connecting to {name}…
@@ -32,9 +25,6 @@ exitFullScreen: Exit full screen
 disconnect: Disconnect
 reconnect: Reconnect
 close: Close
-commandNotRun: "The command couldn't run: {error}"
-commandExited: The command exited with status {code}.
-commandStopped: The command was stopped.
 refused: "{address} refused the connection."
 noAnswer: "{address} didn't answer."
 unreachable: "Couldn't reach {address}: {error}"
@@ -50,3 +40,10 @@ left: Left
 up: Up
 down: Down
 right: Right
+settings: Settings
+allowRemoteControl: Allow remote control of this computer
+port: Port
+startAtSignIn: Start at sign-in
+openApp: Open NSGo Remote
+connectedFrom: "Connected: {address}"
+quit: Quit NSGo Remote

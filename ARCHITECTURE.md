@@ -2,7 +2,7 @@
 
 NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back.
 
-The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. Still to come in M1 are Linux capture and the server inside the app; what this document describes beyond them is design.
+The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. Still to come in M1 is Linux capture; what this document describes beyond it is design.
 
 ## Code map
 
@@ -14,6 +14,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlr-screencopy |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
+| `internal/host` | The server inside the app: the platform's backends, listening where the settings say, the session the tray shows and ends |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system |
 | `internal/macos` | The CoreFoundation and CoreGraphics calls the macOS backends share, through purego |

@@ -44,8 +44,6 @@ func For(cx *core.Scope) Messages {
 // (tsx.RegisterMessages).
 var Parameters = map[string][]string{
 	"Connecting":    {"name"},
-	"CommandNotRun": {"error_"},
-	"CommandExited": {"code"},
 	"Refused":       {"address"},
 	"NoAnswer":      {"address"},
 	"Unreachable":   {"address", "error_"},
@@ -53,6 +51,7 @@ var Parameters = map[string][]string{
 	"ServerEnded":   {"reason"},
 	"NoSession":     {"error_"},
 	"SessionFailed": {"error_"},
+	"ConnectedFrom": {"address"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -62,8 +61,6 @@ var Parameters = map[string][]string{
 type Translation struct {
 	Texts         map[string]string
 	Connecting    func(name string) string
-	CommandNotRun func(error_ string) string
-	CommandExited func(code string) string
 	Refused       func(address string) string
 	NoAnswer      func(address string) string
 	Unreachable   func(address string, error_ string) string
@@ -71,6 +68,7 @@ type Translation struct {
 	ServerEnded   func(reason string) string
 	NoSession     func(error_ string) string
 	SessionFailed func(error_ string) string
+	ConnectedFrom func(address string) string
 }
 
 var supplied = map[string]Translation{}
@@ -88,12 +86,7 @@ const (
 	textEditConnection
 	textName
 	textNamePlaceholder
-	textConnectBy
-	textKindCommand
-	textKindTCP
-	textCommand
 	textAddress
-	textCommandPlaceholder
 	textAddressPlaceholder
 	textCancel
 	textSave
@@ -102,7 +95,6 @@ const (
 	textDisconnect
 	textReconnect
 	textClose
-	textCommandStopped
 	textVersionMismatch
 	textServerSilent
 	textConnectionLost
@@ -111,6 +103,12 @@ const (
 	textUp
 	textDown
 	textRight
+	textSettings
+	textAllowRemoteControl
+	textPort
+	textStartAtSignIn
+	textOpenApp
+	textQuit
 	numTexts
 )
 
@@ -128,12 +126,7 @@ var keyOfText = [numTexts]string{
 	"editConnection",
 	"name",
 	"namePlaceholder",
-	"connectBy",
-	"kindCommand",
-	"kindTCP",
-	"command",
 	"address",
-	"commandPlaceholder",
 	"addressPlaceholder",
 	"cancel",
 	"save",
@@ -142,7 +135,6 @@ var keyOfText = [numTexts]string{
 	"disconnect",
 	"reconnect",
 	"close",
-	"commandStopped",
 	"versionMismatch",
 	"serverSilent",
 	"connectionLost",
@@ -151,6 +143,12 @@ var keyOfText = [numTexts]string{
 	"up",
 	"down",
 	"right",
+	"settings",
+	"allowRemoteControl",
+	"port",
+	"startAtSignIn",
+	"openApp",
+	"quit",
 }
 
 // textsEn are the messages without arguments in en.
@@ -166,13 +164,8 @@ var textsEn = i18n.NewTexts(""+
 	"Edit connection"+
 	"Name"+
 	"My Mac"+
-	"Connect by"+
-	"Command"+
-	"TCP address"+
-	"Command"+
-	"Address"+
-	"ssh mac nsgo-remote serve --stdio"+
-	"host:port"+
+	"IP address"+
+	"192.168.1.2"+
 	"Cancel"+
 	"Save"+
 	"Full screen"+
@@ -180,7 +173,6 @@ var textsEn = i18n.NewTexts(""+
 	"Disconnect"+
 	"Reconnect"+
 	"Close"+
-	"The command was stopped."+
 	"The server runs a version of NSGo Remote this app can't talk to."+
 	"The server stopped answering."+
 	"The connection was lost."+
@@ -188,7 +180,13 @@ var textsEn = i18n.NewTexts(""+
 	"Left"+
 	"Up"+
 	"Down"+
-	"Right",
+	"Right"+
+	"Settings"+
+	"Allow remote control of this computer"+
+	"Port"+
+	"Start at sign-in"+
+	"Open NSGo Remote"+
+	"Quit NSGo Remote",
 	[]uint16{
 		11,
 		11,
@@ -202,12 +200,7 @@ var textsEn = i18n.NewTexts(""+
 		4,
 		6,
 		10,
-		7,
 		11,
-		7,
-		7,
-		33,
-		9,
 		6,
 		4,
 		11,
@@ -215,7 +208,6 @@ var textsEn = i18n.NewTexts(""+
 		10,
 		9,
 		5,
-		24,
 		64,
 		29,
 		24,
@@ -224,6 +216,12 @@ var textsEn = i18n.NewTexts(""+
 		2,
 		4,
 		5,
+		8,
+		37,
+		4,
+		16,
+		16,
+		16,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
@@ -239,13 +237,8 @@ var textsZhHans = i18n.NewTexts(""+
 	"编辑连接"+
 	"名称"+
 	"我的 Mac"+
-	"连接方式"+
-	"命令"+
-	"TCP 地址"+
-	"命令"+
-	"地址"+
-	"ssh mac nsgo-remote serve --stdio"+
-	"主机:端口"+
+	"IP 地址"+
+	"192.168.1.2"+
 	"取消"+
 	"保存"+
 	"全屏"+
@@ -253,7 +246,6 @@ var textsZhHans = i18n.NewTexts(""+
 	"断开"+
 	"重新连接"+
 	"关闭"+
-	"命令被终止了。"+
 	"服务端运行的 NSGo Remote 版本和本应用不兼容。"+
 	"服务端没有响应了。"+
 	"连接断开了。"+
@@ -261,7 +253,13 @@ var textsZhHans = i18n.NewTexts(""+
 	"左"+
 	"上"+
 	"下"+
-	"右",
+	"右"+
+	"设置"+
+	"允许远程控制本机"+
+	"端口"+
+	"登录时启动"+
+	"打开 NSGo Remote"+
+	"退出 NSGo Remote",
 	[]uint16{
 		11,
 		6,
@@ -274,13 +272,8 @@ var textsZhHans = i18n.NewTexts(""+
 		12,
 		6,
 		10,
-		12,
-		6,
-		10,
-		6,
-		6,
-		33,
-		13,
+		9,
+		11,
 		6,
 		6,
 		6,
@@ -288,7 +281,6 @@ var textsZhHans = i18n.NewTexts(""+
 		6,
 		12,
 		6,
-		21,
 		61,
 		27,
 		18,
@@ -297,6 +289,12 @@ var textsZhHans = i18n.NewTexts(""+
 		3,
 		3,
 		3,
+		6,
+		24,
+		6,
+		15,
+		18,
+		18,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -356,12 +354,6 @@ func Supply(lang string, t Translation) {
 	if t.Connecting != nil {
 		s.Connecting = t.Connecting
 	}
-	if t.CommandNotRun != nil {
-		s.CommandNotRun = t.CommandNotRun
-	}
-	if t.CommandExited != nil {
-		s.CommandExited = t.CommandExited
-	}
 	if t.Refused != nil {
 		s.Refused = t.Refused
 	}
@@ -382,6 +374,9 @@ func Supply(lang string, t Translation) {
 	}
 	if t.SessionFailed != nil {
 		s.SessionFailed = t.SessionFailed
+	}
+	if t.ConnectedFrom != nil {
+		s.ConnectedFrom = t.ConnectedFrom
 	}
 	supplied[lang] = s
 	Catalog.Add(lang)
@@ -477,54 +472,17 @@ func NamePlaceholder(cx *core.Scope) string { return For(cx).NamePlaceholder() }
 // NamePlaceholder is the package's NamePlaceholder in the language of msgs.
 func (msgs Messages) NamePlaceholder() string { return msgs.text(textNamePlaceholder) }
 
-// ConnectBy says "Connect by"
-// in the language the app shows under cx.
-func ConnectBy(cx *core.Scope) string { return For(cx).ConnectBy() }
-
-// ConnectBy is the package's ConnectBy in the language of msgs.
-func (msgs Messages) ConnectBy() string { return msgs.text(textConnectBy) }
-
-// KindCommand says "Command"
-// in the language the app shows under cx.
-func KindCommand(cx *core.Scope) string { return For(cx).KindCommand() }
-
-// KindCommand is the package's KindCommand in the language of msgs.
-func (msgs Messages) KindCommand() string { return msgs.text(textKindCommand) }
-
-// KindTCP says "TCP address"
-// in the language the app shows under cx.
-func KindTCP(cx *core.Scope) string { return For(cx).KindTCP() }
-
-// KindTCP is the package's KindTCP in the language of msgs.
-func (msgs Messages) KindTCP() string { return msgs.text(textKindTCP) }
-
-// Command says "Command"
-// in the language the app shows under cx.
-func Command(cx *core.Scope) string { return For(cx).Command() }
-
-// Command is the package's Command in the language of msgs.
-func (msgs Messages) Command() string { return msgs.text(textCommand) }
-
-// Address says "Address"
+// Address says "IP address"
 // in the language the app shows under cx.
 func Address(cx *core.Scope) string { return For(cx).Address() }
 
 // Address is the package's Address in the language of msgs.
 func (msgs Messages) Address() string { return msgs.text(textAddress) }
 
-// CommandPlaceholder says "ssh mac nsgo-remote serve --stdio"
+// AddressPlaceholder says "192.168.1.2"
 // in the language the app shows under cx.
 //
-// An example command, kept as it is in every language.
-func CommandPlaceholder(cx *core.Scope) string { return For(cx).CommandPlaceholder() }
-
-// CommandPlaceholder is the package's CommandPlaceholder in the language of msgs.
-func (msgs Messages) CommandPlaceholder() string { return msgs.text(textCommandPlaceholder) }
-
-// AddressPlaceholder says "host:port"
-// in the language the app shows under cx.
-//
-// The form of a TCP address.
+// An example IP address, kept as it is in every language.
 func AddressPlaceholder(cx *core.Scope) string { return For(cx).AddressPlaceholder() }
 
 // AddressPlaceholder is the package's AddressPlaceholder in the language of msgs.
@@ -600,57 +558,6 @@ func Close(cx *core.Scope) string { return For(cx).Close() }
 
 // Close is the package's Close in the language of msgs.
 func (msgs Messages) Close() string { return msgs.text(textClose) }
-
-// CommandNotRun says "The command couldn't run: {error}"
-// in the language the app shows under cx.
-func CommandNotRun(cx *core.Scope, error_ string) string { return For(cx).CommandNotRun(error_) }
-
-// CommandNotRun is the package's CommandNotRun in the language of msgs.
-func (msgs Messages) CommandNotRun(error_ string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.CommandNotRun(error_))
-	}
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if f := supplied[lang].CommandNotRun; f != nil {
-			return f(error_)
-		}
-		switch lang {
-		case "", "en":
-			return "The command couldn't run: " + msgs.arg(error_)
-		case "zh-Hans":
-			return "命令无法运行：" + error_
-		}
-	}
-}
-
-// CommandExited says "The command exited with status {code}."
-// in the language the app shows under cx.
-func CommandExited(cx *core.Scope, code string) string { return For(cx).CommandExited(code) }
-
-// CommandExited is the package's CommandExited in the language of msgs.
-func (msgs Messages) CommandExited(code string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.CommandExited(code))
-	}
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if f := supplied[lang].CommandExited; f != nil {
-			return f(code)
-		}
-		switch lang {
-		case "", "en":
-			return "The command exited with status " + msgs.arg(code) + "."
-		case "zh-Hans":
-			return "命令已退出，状态码 " + code + "。"
-		}
-	}
-}
-
-// CommandStopped says "The command was stopped."
-// in the language the app shows under cx.
-func CommandStopped(cx *core.Scope) string { return For(cx).CommandStopped() }
-
-// CommandStopped is the package's CommandStopped in the language of msgs.
-func (msgs Messages) CommandStopped() string { return msgs.text(textCommandStopped) }
 
 // Refused says "{address} refused the connection."
 // in the language the app shows under cx.
@@ -863,3 +770,67 @@ func Right(cx *core.Scope) string { return For(cx).Right() }
 
 // Right is the package's Right in the language of msgs.
 func (msgs Messages) Right() string { return msgs.text(textRight) }
+
+// Settings says "Settings"
+// in the language the app shows under cx.
+func Settings(cx *core.Scope) string { return For(cx).Settings() }
+
+// Settings is the package's Settings in the language of msgs.
+func (msgs Messages) Settings() string { return msgs.text(textSettings) }
+
+// AllowRemoteControl says "Allow remote control of this computer"
+// in the language the app shows under cx.
+func AllowRemoteControl(cx *core.Scope) string { return For(cx).AllowRemoteControl() }
+
+// AllowRemoteControl is the package's AllowRemoteControl in the language of msgs.
+func (msgs Messages) AllowRemoteControl() string { return msgs.text(textAllowRemoteControl) }
+
+// Port says "Port"
+// in the language the app shows under cx.
+func Port(cx *core.Scope) string { return For(cx).Port() }
+
+// Port is the package's Port in the language of msgs.
+func (msgs Messages) Port() string { return msgs.text(textPort) }
+
+// StartAtSignIn says "Start at sign-in"
+// in the language the app shows under cx.
+func StartAtSignIn(cx *core.Scope) string { return For(cx).StartAtSignIn() }
+
+// StartAtSignIn is the package's StartAtSignIn in the language of msgs.
+func (msgs Messages) StartAtSignIn() string { return msgs.text(textStartAtSignIn) }
+
+// OpenApp says "Open NSGo Remote"
+// in the language the app shows under cx.
+func OpenApp(cx *core.Scope) string { return For(cx).OpenApp() }
+
+// OpenApp is the package's OpenApp in the language of msgs.
+func (msgs Messages) OpenApp() string { return msgs.text(textOpenApp) }
+
+// ConnectedFrom says "Connected: {address}"
+// in the language the app shows under cx.
+func ConnectedFrom(cx *core.Scope, address string) string { return For(cx).ConnectedFrom(address) }
+
+// ConnectedFrom is the package's ConnectedFrom in the language of msgs.
+func (msgs Messages) ConnectedFrom(address string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ConnectedFrom(address))
+	}
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if f := supplied[lang].ConnectedFrom; f != nil {
+			return f(address)
+		}
+		switch lang {
+		case "", "en":
+			return "Connected: " + msgs.arg(address)
+		case "zh-Hans":
+			return "已连接：" + address
+		}
+	}
+}
+
+// Quit says "Quit NSGo Remote"
+// in the language the app shows under cx.
+func Quit(cx *core.Scope) string { return For(cx).Quit() }
+
+// Quit is the package's Quit in the language of msgs.
+func (msgs Messages) Quit() string { return msgs.text(textQuit) }
