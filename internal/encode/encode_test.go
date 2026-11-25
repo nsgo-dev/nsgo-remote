@@ -108,3 +108,47 @@ func TestEncodeAndDecodeNV12(t *testing.T) {
 		t.Fatalf("recovery keyframe: decoded %dx%d, want %dx%d", img.Bounds().Dx(), img.Bounds().Dy(), w, h)
 	}
 }
+
+// Each backend the probe found opens and encodes, and New goes past one
+// that fails to the next.
+func TestBackends(t *testing.T) {
+	encs, err := New()
+	if err != nil {
+		t.Skipf("no FFmpeg encoder available: %v", err)
+	}
+	names := encs.names[codec.H264]
+	t.Logf("backends, best first: %v", names)
+	const w, h = 1920, 1080
+	for _, name := range append([]string{"no_such_encoder"}, names...) {
+		one := &Encoders{codecs: encs.codecs, names: map[string][]string{codec.H264: {name}}}
+		enc, err := one.New(codec.H264, w, h)
+		if name == "no_such_encoder" {
+			if err == nil {
+				enc.Close()
+				t.Fatal("a backend that does not exist opened")
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		// Some backends, as Media Foundation's, hold a frame or two back;
+		// the asked keyframe still comes.
+		var unit []byte
+		var key bool
+		for i := 0; i < 5 && len(unit) == 0 && err == nil; i++ {
+			unit, key, err = enc.Encode(nv12Frame(w, h, 120, 128, 128, nil), i == 0)
+		}
+		enc.Close()
+		if err != nil || len(unit) == 0 || !key {
+			t.Errorf("%s: a keyframe of %d bytes, key %v, err %v", name, len(unit), key, err)
+		}
+	}
+	fallback := &Encoders{codecs: encs.codecs, names: map[string][]string{codec.H264: append([]string{"no_such_encoder"}, names...)}}
+	enc, err := fallback.New(codec.H264, w, h)
+	if err != nil {
+		t.Fatalf("New did not fall back past a failing backend: %v", err)
+	}
+	enc.Close()
+}

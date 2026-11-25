@@ -3,21 +3,31 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/oneo-me/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/client"
+	"github.com/oneo-me/nsgo-remote/internal/capture"
+	"github.com/oneo-me/nsgo-remote/internal/cursor"
 	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
 	"github.com/oneo-me/nsgo-remote/internal/windows"
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // windowsTest runs the tests that drive this PC: they type into a window of
@@ -42,6 +52,8 @@ func windowsPC(t *testing.T) *system {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The display wakes, since a sleeping one shows no changes to capture.
+	setExecState.Call(2) // ES_DISPLAY_REQUIRED
 	s := &system{modes: modes, home: t.TempDir()}
 	s.journal = filepath.Join(s.home, "nsgo-remote", "display-journal.json")
 	s.id, s.before = s.main(t)
@@ -175,6 +187,7 @@ var (
 	getDoubleClickTime = user32.NewProc("GetDoubleClickTime")
 	getGUIThreadInfo   = user32.NewProc("GetGUIThreadInfo")
 	getThreadID        = windows.Kernel32.NewProc("GetCurrentThreadId")
+	setExecState       = windows.Kernel32.NewProc("SetThreadExecutionState")
 	immAssociate       = syscall.NewLazyDLL("imm32.dll").NewProc("ImmAssociateContext")
 )
 
@@ -500,4 +513,253 @@ func TestWindowsInput(t *testing.T) {
 	in.chord(inject.KeyRightCtrl, inject.KeyRightShift, inject.KeyHome)
 	in.keys(inject.KeyBackspace)
 	in.typed("")
+}
+
+var (
+	gdi32            = syscall.NewLazyDLL("gdi32.dll")
+	getDC            = user32.NewProc("GetDC")
+	releaseDC        = user32.NewProc("ReleaseDC")
+	fillRect         = user32.NewProc("FillRect")
+	peekMessage      = user32.NewProc("PeekMessageW")
+	createSolidBrush = gdi32.NewProc("CreateSolidBrush")
+	deleteObject     = gdi32.NewProc("DeleteObject")
+)
+
+const (
+	wsPopup                         = 0x80000000
+	wsExTopmost, wsExToolWindow     = 0x8, 0x80
+	wsExNoActivate, wsExTransparent = 0x8000000, 0x20
+	pmRemove                        = 1
+	paintInterval                   = time.Second / 120
+	swatchX, swatchY, swatchSize    = 200, 200, 120
+	swatchR, swatchG, swatchB       = 32, 128, 224
+	tickerX, tickerY, tickerSize    = 40, 40, 64
+)
+
+// paint shows a topmost square at x, y that neither activates nor takes
+// clicks, filled with color(i), as 0x00BBGGRR, 120 times a second until the
+// test ends.
+func paint(t *testing.T, x, y, size int, color func(i int) uint32) {
+	t.Helper()
+	ready := make(chan error, 1)
+	done := make(chan struct{})
+	quit := make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		defer close(done)
+		name, _ := syscall.UTF16PtrFromString("STATIC")
+		hwnd, _, err := createWindowEx.Call(wsExTopmost|wsExToolWindow|wsExNoActivate|wsExTransparent,
+			uintptr(unsafe.Pointer(name)), 0, wsPopup|wsVisible,
+			uintptr(x), uintptr(y), uintptr(size), uintptr(size), 0, 0, 0, 0)
+		if hwnd == 0 {
+			ready <- err
+			return
+		}
+		defer destroyWindow.Call(hwnd)
+		ready <- nil
+		r := [4]int32{0, 0, int32(size), int32(size)}
+		var msg [48]byte
+		for i := 0; ; i++ {
+			for {
+				if ok, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmRemove); ok == 0 {
+					break
+				}
+				translateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+				dispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+			}
+			brush, _, _ := createSolidBrush.Call(uintptr(color(i)))
+			dc, _, _ := getDC.Call(hwnd)
+			fillRect.Call(dc, uintptr(unsafe.Pointer(&r)), brush)
+			releaseDC.Call(hwnd, dc)
+			deleteObject.Call(brush)
+			select {
+			case <-quit:
+				return
+			case <-time.After(paintInterval):
+			}
+		}
+	}()
+	if err := <-ready; err != nil {
+		t.Fatalf("creating the painted window: %v", err)
+	}
+	t.Cleanup(func() { close(quit); <-done })
+	time.Sleep(settle)
+}
+
+// near reports whether c is within a few levels of r, g, b, the error H.264
+// and the range conversions leave in a flat area.
+func near(c color.RGBA, r, g, b uint8) bool {
+	d := func(x, y uint8) int { return max(int(x)-int(y), int(y)-int(x)) }
+	return d(c.R, r) <= 8 && d(c.G, g) <= 8 && d(c.B, b) <= 8
+}
+
+func TestWindowsStreamAndCursor(t *testing.T) {
+	s := windowsPC(t)
+	paint(t, swatchX, swatchY, swatchSize, func(int) uint32 { return swatchB<<16 | swatchG<<8 | swatchR })
+	cmd, stream := childEnv(t, "serve --stdio", "LOCALAPPDATA="+s.home, childReal+"=1")
+	p := &streamPresenter{sample: image.Pt(swatchX+swatchSize/2, swatchY+swatchSize/2)}
+	c, err := client.Connect(stream, client.Config{
+		Decoders: realDecoders{}, Presenter: p,
+		Width: s.before.Width, Height: s.before.Height, Scale: s.before.Scale,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a decoded picture and the cursor", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.frames > 0 && p.shape != nil && p.posSeen
+	})
+
+	// With the pointer on the swatch, the swatch's color comes back: the
+	// cursor is sent apart from the picture.
+	c.Pointer(p.sample.X, p.sample.Y, 0)
+	waitFor(t, "the cursor's position", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.posX == p.sample.X && p.posY == p.sample.Y && p.posVis
+	})
+	p.mu.Lock()
+	seen := p.frames
+	p.mu.Unlock()
+	waitFor(t, "a picture with the pointer on the swatch", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.frames > seen+2
+	})
+	p.mu.Lock()
+	w, h, sh, sampled := p.lastW, p.lastH, *p.shape, p.sampled
+	x, y, visible := p.posX, p.posY, p.posVis
+	p.mu.Unlock()
+	if w != s.before.Width&^1 || h != s.before.Height&^1 {
+		t.Fatalf("the picture is %dx%d, want %dx%d", w, h, s.before.Width&^1, s.before.Height&^1)
+	}
+	if sh.Width <= 0 || sh.Height <= 0 || len(sh.Pixels) != sh.Width*sh.Height*4 {
+		t.Fatalf("the cursor's shape is %dx%d in %d bytes", sh.Width, sh.Height, len(sh.Pixels))
+	}
+	if !near(sampled, swatchR, swatchG, swatchB) {
+		t.Errorf("the swatch under the pointer decodes as %v, want about (%d,%d,%d)", sampled, swatchR, swatchG, swatchB)
+	}
+	t.Logf("picture %dx%d, swatch %v; cursor %dx%d hot (%d,%d) at (%d,%d) visible %v",
+		w, h, sampled, sh.Width, sh.Height, sh.HotX, sh.HotY, x, y, visible)
+
+	c.Resize(viewFullHD.Width, viewFullHD.Height, viewFullHD.Scale)
+	s.follows(t, viewFullHD)
+	waitFor(t, "a picture of the new mode", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.lastW == viewFullHD.Width && p.lastH == viewFullHD.Height
+	})
+	t.Logf("the session went on at %dx%d", viewFullHD.Width, viewFullHD.Height)
+	c.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("serve: %v", err)
+	}
+	s.restored(t)
+}
+
+func TestWindowsStream60FPS(t *testing.T) {
+	s := windowsPC(t)
+	paint(t, tickerX, tickerY, tickerSize, func(i int) uint32 { return uint32(i%256)<<8 | uint32(255-i%256) })
+	cap, err := capture.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := encode.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps, err := codec.Encoders(); err == nil {
+		t.Logf("encoders, best first: %v", caps)
+	}
+	timed := &timedEncoders{base: base}
+	inj, err := inject.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := cursor.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(server.Config{
+		Capturer: cap, Encoders: timed, Injector: inj, Cursor: cur,
+		Display: display.NewJournal(s.journal, s.modes),
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		served <- srv.Serve(ctx, conn)
+	}()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &streamPresenter{}
+	c, err := client.Connect(conn, client.Config{
+		Decoders: realDecoders{}, Presenter: p,
+		Width: viewFullHD.Width, Height: viewFullHD.Height, Scale: viewFullHD.Scale,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.follows(t, viewFullHD)
+	waitFor(t, "a picture of the followed mode", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.lastW == viewFullHD.Width && p.lastH == viewFullHD.Height
+	})
+	t.Logf("the display is %+v", s.mode(t))
+
+	p.mu.Lock()
+	start := p.frames
+	p.mu.Unlock()
+	timed.mu.Lock()
+	timed.samples, timed.waitSum, timed.encodeSum = nil, 0, 0
+	timed.mu.Unlock()
+	begun := time.Now()
+	time.Sleep(3 * time.Second)
+	elapsed := time.Since(begun)
+	p.mu.Lock()
+	frames := p.frames - start
+	p.mu.Unlock()
+	timed.mu.Lock()
+	samples := slices.Clone(timed.samples)
+	n := max(1, time.Duration(len(samples)))
+	wait, enc := timed.waitSum/n, timed.encodeSum/n
+	timed.mu.Unlock()
+
+	c.Close()
+	if err := <-served; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	s.restored(t)
+
+	if len(samples) == 0 {
+		t.Fatal("no capture-to-send times")
+	}
+	slices.Sort(samples)
+	var sum time.Duration
+	for _, d := range samples {
+		sum += d
+	}
+	ms := func(d time.Duration) time.Duration { return d.Round(100 * time.Microsecond) }
+	fps := float64(frames) / elapsed.Seconds()
+	t.Logf("%dx%d over loopback TCP: %d frames decoded in %v (%.1f fps); capture to send avg %v (wait %v, encode %v) p50 %v p95 %v max %v (n=%d)",
+		viewFullHD.Width, viewFullHD.Height, frames, ms(elapsed), fps,
+		ms(sum/time.Duration(len(samples))), ms(wait), ms(enc),
+		ms(samples[len(samples)/2]), ms(samples[len(samples)*95/100]), ms(samples[len(samples)-1]), len(samples))
+	if fps < 55 {
+		t.Errorf("%.1f fps decoded, want about 60", fps)
+	}
 }
