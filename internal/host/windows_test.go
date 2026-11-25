@@ -614,11 +614,19 @@ func TestWindowsStreamAndCursor(t *testing.T) {
 	// With the pointer on the swatch, the swatch's color comes back: the
 	// cursor is sent apart from the picture.
 	c.Pointer(p.sample.X, p.sample.Y, 0)
-	waitFor(t, "the cursor's position", func() bool {
+	// A timeout says what arrived last, a position elsewhere or a hidden
+	// cursor, which tells the injection from the cursor's report apart.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.posX == p.sample.X && p.posY == p.sample.Y && p.posVis
-	})
+		x, y, visible := p.posX, p.posY, p.posVis
+		p.mu.Unlock()
+		if x == p.sample.X && y == p.sample.Y && visible {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the cursor at %v; it was last at (%d,%d) visible %v", p.sample, x, y, visible)
+		}
+	}
 	p.mu.Lock()
 	seen := p.frames
 	p.mu.Unlock()
