@@ -1,6 +1,7 @@
 package client
 
 import (
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -161,6 +162,11 @@ var keyToHID = map[string]uint16{
 	"numlock": 0x53,
 	"ctrl": 0xe0, "shift": 0xe1, "alt": 0xe2, "meta": 0xe3,
 }
+
+// KeyUsage returns the USB HID usage of the key NSGo's KeyEvent.Key names,
+// such as "escape", "left", "ctrl" or "a", which Session.Key sends; 0 for
+// a name it does not know.
+func KeyUsage(key string) uint16 { return keyToHID[strings.ToLower(key)] }
 
 // hidUsage returns the USB HID keyboard-page usage for a KeyEvent, preferring
 // the physical Code and falling back to Key when Code is empty.

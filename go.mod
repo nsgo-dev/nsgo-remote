@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/nsgo-dev/nsgo v0.3.1-0.20261124182849-a34e7e7f5738
-	github.com/oneo-me/nsgo-media v0.0.0-20261125063731-c3e00869b06b
+	github.com/oneo-me/nsgo-media v0.0.0-20261125110852-be468e9fa01d
 )
 
 require (

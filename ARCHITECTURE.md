@@ -18,7 +18,7 @@ NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
 | `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
 | `cmd/nsgo-remote` | The server program: `serve` on standard input and output or on a listening address |
-| `app` | NSGo Remote, the client app: saved connections, the session window, a Go module of its own |
+| `app` | NSGo Remote, the client app: saved connections, the session window on desktops or the whole screen on iOS with the software keyboard's bar, a Go module of its own |
 
 Video encoding and decoding come from NSGo Media's public codec package, which owns the FFmpeg binding, the libraries' builds and their packaging.
 

@@ -106,6 +106,11 @@ const (
 	textVersionMismatch
 	textServerSilent
 	textConnectionLost
+	textKeyboard
+	textLeft
+	textUp
+	textDown
+	textRight
 	numTexts
 )
 
@@ -141,6 +146,11 @@ var keyOfText = [numTexts]string{
 	"versionMismatch",
 	"serverSilent",
 	"connectionLost",
+	"keyboard",
+	"left",
+	"up",
+	"down",
+	"right",
 }
 
 // textsEn are the messages without arguments in en.
@@ -173,7 +183,12 @@ var textsEn = i18n.NewTexts(""+
 	"The command was stopped."+
 	"The server runs a version of NSGo Remote this app can't talk to."+
 	"The server stopped answering."+
-	"The connection was lost.",
+	"The connection was lost."+
+	"Keyboard"+
+	"Left"+
+	"Up"+
+	"Down"+
+	"Right",
 	[]uint16{
 		11,
 		11,
@@ -204,6 +219,11 @@ var textsEn = i18n.NewTexts(""+
 		64,
 		29,
 		24,
+		8,
+		4,
+		2,
+		4,
+		5,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
@@ -236,7 +256,12 @@ var textsZhHans = i18n.NewTexts(""+
 	"命令被终止了。"+
 	"服务端运行的 NSGo Remote 版本和本应用不兼容。"+
 	"服务端没有响应了。"+
-	"连接断开了。",
+	"连接断开了。"+
+	"键盘"+
+	"左"+
+	"上"+
+	"下"+
+	"右",
 	[]uint16{
 		11,
 		6,
@@ -267,6 +292,11 @@ var textsZhHans = i18n.NewTexts(""+
 		61,
 		27,
 		18,
+		6,
+		3,
+		3,
+		3,
+		3,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -798,3 +828,38 @@ func (msgs Messages) SessionFailed(error_ string) string {
 		}
 	}
 }
+
+// Keyboard says "Keyboard"
+// in the language the app shows under cx.
+func Keyboard(cx *core.Scope) string { return For(cx).Keyboard() }
+
+// Keyboard is the package's Keyboard in the language of msgs.
+func (msgs Messages) Keyboard() string { return msgs.text(textKeyboard) }
+
+// Left says "Left"
+// in the language the app shows under cx.
+func Left(cx *core.Scope) string { return For(cx).Left() }
+
+// Left is the package's Left in the language of msgs.
+func (msgs Messages) Left() string { return msgs.text(textLeft) }
+
+// Up says "Up"
+// in the language the app shows under cx.
+func Up(cx *core.Scope) string { return For(cx).Up() }
+
+// Up is the package's Up in the language of msgs.
+func (msgs Messages) Up() string { return msgs.text(textUp) }
+
+// Down says "Down"
+// in the language the app shows under cx.
+func Down(cx *core.Scope) string { return For(cx).Down() }
+
+// Down is the package's Down in the language of msgs.
+func (msgs Messages) Down() string { return msgs.text(textDown) }
+
+// Right says "Right"
+// in the language the app shows under cx.
+func Right(cx *core.Scope) string { return For(cx).Right() }
+
+// Right is the package's Right in the language of msgs.
+func (msgs Messages) Right() string { return msgs.text(textRight) }

@@ -45,3 +45,8 @@ serverSilent: The server stopped answering.
 noSession: "Couldn't start a session: {error}"
 connectionLost: The connection was lost.
 sessionFailed: "The session ended: {error}"
+keyboard: Keyboard
+left: Left
+up: Up
+down: Down
+right: Right
