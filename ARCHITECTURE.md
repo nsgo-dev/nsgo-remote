@@ -1,6 +1,6 @@
 # NSGo Remote architecture
 
-NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal, `client.View` with NSGo Media's H.264 decoder, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, injection and display modes), and the injection and display modes of Linux wlroots compositors are built, on interfaces the remaining platform capture and cursor backends are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
+NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back. The protocol, the two sessions, the server program, the display journal, `client.View` with NSGo Media's H.264 decoder, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, injection and display modes), the injection and display modes of Linux wlroots compositors, and the client app are built, on interfaces the remaining platform capture and cursor backends are yet to fill: this document is the design the [roadmap](docs/roadmap.md) builds, and [requirements](docs/requirements.md) say what it must do.
 
 ## Code map
 
@@ -36,7 +36,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 ## Core flows
 
-**Connect.** The client opens a stream, by running a command on desktops or dialing a TCP address, and hands it to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
+**Connect.** The client opens a stream, by running a command on desktops or dialing a TCP address, and hands it to a client session. The app runs the command through `/bin/sh`, or on Windows hands the line to its program to parse, and keeps the end of its standard error to say why it failed. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
 
 **Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the current mode and sets the closest one the display offers; the picture's units carry its new size, and the client fits the picture to its view.
 

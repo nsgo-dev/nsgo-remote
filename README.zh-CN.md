@@ -22,7 +22,7 @@
 
 ## 状态
 
-开发中，目前已有协议、库的会话、带 H.264 解码的 `client.View`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入和显示模式），以及 Linux wlroots 上的输入注入和显示模式。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+开发中，目前已有协议、库的会话、带 H.264 解码的 `client.View`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入和显示模式），Linux wlroots 上的输入注入和显示模式，以及 Windows、macOS 和 Linux 上的 NSGo Remote 客户端应用。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
 
 ## 功能
 
@@ -45,6 +45,7 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./cmd/nsgo-remote -run Windows  # 在 Windo
 NSGO_REMOTE_LINUX=1 go test ./cmd/nsgo-remote -run Linux  # 在 Hyprland 上往 foot 里打字、点击并切换输出模式
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，也在那里检查和测试
 cd app && go tool nsgo build    # 把应用打包到 app/dist
+cd app && NSGO_REMOTE_COMMAND='ssh pc nsgo-remote serve --stdio' go tool nsgo test -run TestRemote  # 等到服务端的画面；改设 NSGO_REMOTE_ADDRESS 则连 TCP 地址
 ```
 
 设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。

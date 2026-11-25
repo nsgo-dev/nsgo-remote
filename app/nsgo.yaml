@@ -2,6 +2,10 @@ name: NSGo Remote
 id: me.oneo.nsgoremote
 version: 0.1.0
 
+icon:
+  apple: ../assets/AppIcon.icon
+  png: ../assets/icon.png
+
 dev:
   target: native
   hot_reload: true
