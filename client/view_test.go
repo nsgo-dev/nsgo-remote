@@ -1,0 +1,459 @@
+package client
+
+import (
+	"errors"
+	"image"
+	"image/color"
+	"math"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/oneo-me/nsgo-remote/internal/wire"
+)
+
+func TestMain(m *testing.M) { nsgotest.Main(m) }
+
+// fakeDecoders is a headless decoder factory for unit tests.
+type fakeDecoders struct {
+	codecs   []string
+	failNext atomic.Bool
+	flushes  atomic.Int64
+	mu       sync.Mutex
+	color    color.RGBA
+}
+
+func (d *fakeDecoders) Codecs() []string { return d.codecs }
+
+func (d *fakeDecoders) New(_ string, w, h int) (Decoder, error) {
+	return &fakeDecoder{d: d, w: w, h: h}, nil
+}
+
+type fakeDecoder struct {
+	d    *fakeDecoders
+	w, h int
+}
+
+func (f *fakeDecoder) Decode(unit []byte) (image.Image, error) {
+	if f.d.failNext.Swap(false) {
+		return nil, errors.New("corrupt unit")
+	}
+	f.d.mu.Lock()
+	c := f.d.color
+	f.d.mu.Unlock()
+	if c.A == 0 {
+		c = color.RGBA{R: 0x20, G: 0x80, B: 0xe0, A: 0xff}
+	}
+	img := image.NewRGBA(image.Rect(0, 0, f.w, f.h))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+	}
+	return img, nil
+}
+
+func (f *fakeDecoder) Flush()       { f.d.flushes.Add(1) }
+func (f *fakeDecoder) Close() error { return nil }
+
+// wirePeer is the server side of an in-memory pipe for testing Session and View.
+type wirePeer struct {
+	conn     *wire.Conn
+	received chan wire.Message
+}
+
+func connectPipe(t *testing.T, dec Decoders, cfg Config) (*Session, *wirePeer) {
+	t.Helper()
+	a, b := net.Pipe()
+	peerCh := make(chan *wire.Conn, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		conn, _, err := wire.Open(b, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		peerCh <- conn
+	}()
+	cfg.Decoders = dec
+	s, err := Connect(a, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pconn *wire.Conn
+	select {
+	case pconn = <-peerCh:
+	case err := <-errCh:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("handshake timed out")
+	}
+	peer := &wirePeer{conn: pconn, received: make(chan wire.Message, 64)}
+	go func() {
+		for {
+			m, err := pconn.Receive()
+			if err != nil {
+				return
+			}
+			peer.received <- m
+		}
+	}()
+	t.Cleanup(func() {
+		s.Close()
+		pconn.Close("test done")
+	})
+	return s, peer
+}
+
+func nextMsg[T wire.Message](t *testing.T, ch <-chan wire.Message) T {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-ch:
+			if v, ok := m.(T); ok {
+				return v
+			}
+		case <-deadline:
+			var zero T
+			t.Fatalf("timed out waiting for %T", zero)
+			return zero
+		}
+	}
+}
+
+func TestFitRect(t *testing.T) {
+	// Pillarboxed: 160x100 in 400x200 -> 320x200 at (40, 0).
+	b := fitRect(core.Size{Width: 400, Height: 200}, 160, 100)
+	if b.Origin.X != 40 || b.Origin.Y != 0 || b.Size.Width != 320 || b.Size.Height != 200 {
+		t.Errorf("pillarbox: got %+v, want (40,0) 320x200", b)
+	}
+	// Letterboxed: 200x100 in 200x200 -> 200x100 at (0, 50).
+	b = fitRect(core.Size{Width: 200, Height: 200}, 200, 100)
+	if b.Origin.X != 0 || b.Origin.Y != 50 || b.Size.Width != 200 || b.Size.Height != 100 {
+		t.Errorf("letterbox: got %+v, want (0,50) 200x100", b)
+	}
+	// Zero picture or box returns empty bounds.
+	if b := fitRect(core.Size{Width: 200, Height: 200}, 0, 100); b != (core.Bounds{}) {
+		t.Errorf("zero pic: got %+v", b)
+	}
+	if b := fitRect(core.Size{}, 160, 100); b != (core.Bounds{}) {
+		t.Errorf("zero box: got %+v", b)
+	}
+}
+
+func TestMapPointer(t *testing.T) {
+	box := core.Size{Width: 400, Height: 200}
+	// 160x100 fits at x=[40,360], y=[0,200] (scale 2).
+	cases := []struct {
+		name   string
+		pos    core.Point
+		wx, wy int
+	}{
+		{"top-left", core.Point{X: 40, Y: 0}, 0, 0},
+		{"center", core.Point{X: 200, Y: 100}, 80, 50},
+		{"bottom-right", core.Point{X: 360, Y: 200}, 159, 99},
+		{"left-bar-clamped", core.Point{X: 10, Y: 50}, 0, 25},
+		{"right-bar-clamped", core.Point{X: 395, Y: 150}, 159, 75},
+	}
+	for _, tc := range cases {
+		x, y, ok := mapPointer(tc.pos, box, 160, 100)
+		if !ok || x != tc.wx || y != tc.wy {
+			t.Errorf("%s: got (%d,%d,%v), want (%d,%d,true)", tc.name, x, y, ok, tc.wx, tc.wy)
+		}
+	}
+	if _, _, ok := mapPointer(core.Point{X: 10, Y: 10}, box, 0, 0); ok {
+		t.Error("expected ok=false with empty picture")
+	}
+}
+
+func TestFramePoolCommitLifecycle(t *testing.T) {
+	var fs frameStore
+	mk := func(r byte) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+		img.Pix[0] = r
+		return img
+	}
+
+	// Push frame 1 and present it: becomes shown, nothing retired yet.
+	fs.pushPicture(mk(1))
+	img1, changed := fs.present()
+	if !changed || img1 == nil || img1.Pix[0] != 1 {
+		t.Fatalf("first present: changed=%v img=%v", changed, img1)
+	}
+	if fs.retired != nil || len(fs.free) != 0 {
+		t.Fatalf("after first present: retired=%v free=%d", fs.retired, len(fs.free))
+	}
+
+	// Push frames 2 and 3 before the next display frame: frame 2 is overwritten
+	// without blocking, and only frame 3 is presented.
+	fs.pushPicture(mk(2))
+	fs.pushPicture(mk(3))
+	img3, changed := fs.present()
+	if !changed || img3 == nil || img3.Pix[0] != 3 {
+		t.Fatalf("second present: changed=%v img=%v", changed, img3)
+	}
+	// Frame 1 is retired (waiting for commit to finish), NOT yet in free!
+	if fs.retired == nil || fs.retired.img != img1 {
+		t.Fatalf("expected img1 retired until next display frame")
+	}
+	for _, f := range fs.free {
+		if f.img == img1 {
+			t.Fatal("img1 returned to pool before next display frame commit")
+		}
+	}
+
+	// On the next display frame, img1 is returned to the pool even with no new frame.
+	same, changed := fs.present()
+	if changed || same != img3 {
+		t.Fatalf("idle present: changed=%v same=%v", changed, same)
+	}
+	if fs.retired != nil {
+		t.Fatal("retired frame was not returned after commit")
+	}
+	if fs.total > framePoolLimit {
+		t.Fatalf("pool allocated %d buffers, limit %d", fs.total, framePoolLimit)
+	}
+
+	fs.detach()
+	if fs.shown != nil || fs.retired != nil {
+		t.Fatal("detach did not release shown and retired frames")
+	}
+}
+
+func TestViewPresentsPictureAndCursor(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	// Send a 160x100 keyframe and a 10x10 semi-transparent cursor with hot spot (2, 3).
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	cursorPixels := make([]byte, 10*10*4)
+	for i := 0; i < len(cursorPixels); i += 4 {
+		cursorPixels[i], cursorPixels[i+1], cursorPixels[i+2], cursorPixels[i+3] = 200, 100, 50, 128
+	}
+	peer.conn.Send(&wire.CursorShape{Width: 10, Height: 10, HotX: 2, HotY: 3, Pixels: cursorPixels})
+	peer.conn.Send(&wire.CursorPosition{X: 80, Y: 50, Visible: true})
+
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		s.frames.mu.Lock()
+		shown := s.frames.shown != nil && s.frames.cursorVisible
+		s.frames.mu.Unlock()
+		return shown
+	})
+
+	// Verify premultiplication of straight RGBA cursor pixels.
+	c := s.frames.cursor()
+	if c.img == nil || c.img.Pix[0] != 100 || c.img.Pix[1] != 50 || c.img.Pix[2] != 25 || c.img.Pix[3] != 128 {
+		t.Fatalf("cursor premultiplied pixel = %v, want [100 50 25 128]", c.img.Pix[:4])
+	}
+
+	// Verify fitted cursor bounds: picture is 320x200 at (40,0) (scale 2).
+	// Cursor at (80,50) with hot (2,3) -> top-left at pic pixel (78,47) -> view (40+156, 94) = (196, 94), size 20x20.
+	pic := fitRect(core.Size{Width: 400, Height: 200}, 160, 100)
+	cb := cursorBounds(pic, 160, 100, c)
+	if cb.Origin.X != 196 || cb.Origin.Y != 94 || cb.Size.Width != 20 || cb.Size.Height != 20 {
+		t.Errorf("cursor bounds = %+v, want (196,94) 20x20", cb)
+	}
+
+	// Verify the root view hides the local OS cursor once a remote cursor shape is present.
+	v := app.Find("id:remote")
+	if v.Style.Cursor != core.CursorNone {
+		t.Errorf("root cursor = %v, want CursorNone", v.Style.Cursor)
+	}
+}
+
+func TestViewPointerAndWheelMapping(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	// Picture 160x100 fits into 400x200 at x=[40, 360], y=[0, 200] (scale 2).
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		s.frames.mu.Lock()
+		ok := s.frames.shown != nil
+		s.frames.mu.Unlock()
+		return ok
+	})
+
+	// Click at view (200, 100) -> picture center (80, 50) with left button.
+	app.MouseDownAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft)
+	p := nextMsg[*wire.Pointer](t, peer.received)
+	if p.X != 80 || p.Y != 50 || p.Buttons != wire.ButtonLeft {
+		t.Errorf("mouse down = %+v, want (80,50) left", p)
+	}
+
+	// Drag into the left black bar (10, 40) -> clamped to x=0, y=20 with left held.
+	app.HoverAt("id:remote", core.Point{X: 10, Y: 40})
+	p = nextMsg[*wire.Pointer](t, peer.received)
+	if p.X != 0 || p.Y != 20 || p.Buttons != wire.ButtonLeft {
+		t.Errorf("mouse drag = %+v, want (0,20) left", p)
+	}
+
+	// Release left button at (360, 200) -> clamped to (159, 99), buttons=0.
+	app.MouseUpAt("id:remote", core.Point{X: 360, Y: 200}, core.MouseButtonLeft)
+	p = nextMsg[*wire.Pointer](t, peer.received)
+	if p.X != 159 || p.Y != 99 || p.Buttons != 0 {
+		t.Errorf("mouse up = %+v, want (159,99) none", p)
+	}
+
+	// Wheel: Delta(50, 100) -> +60 right, -120 (scroll down = negative dy).
+	app.Wheel("id:remote", core.Point{X: 50, Y: 100}, core.Modifiers{})
+	w := nextMsg[*wire.Wheel](t, peer.received)
+	if w.DX != 60 || w.DY != -120 {
+		t.Errorf("wheel = %+v, want (60,-120)", w)
+	}
+}
+
+func TestViewKeyboardHIDAndText(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	app.Focus("id:remote")
+
+	app.KeyCodeDown("KeyA")
+	k := nextMsg[*wire.Key](t, peer.received)
+	if k.Usage != 0x04 || !k.Down {
+		t.Errorf("KeyA down = %+v, want usage 0x04 down", k)
+	}
+
+	app.KeyCodeUp("KeyA")
+	k = nextMsg[*wire.Key](t, peer.received)
+	if k.Usage != 0x04 || k.Down {
+		t.Errorf("KeyA up = %+v, want usage 0x04 up", k)
+	}
+
+	app.KeyCodeDown("ShiftRight")
+	k = nextMsg[*wire.Key](t, peer.received)
+	if k.Usage != 0xe5 || !k.Down {
+		t.Errorf("ShiftRight down = %+v, want usage 0xe5 down", k)
+	}
+	app.KeyCodeUp("ShiftRight")
+	k = nextMsg[*wire.Key](t, peer.received)
+	if k.Usage != 0xe5 || k.Down {
+		t.Errorf("ShiftRight up = %+v, want usage 0xe5 up", k)
+	}
+
+	// Non-ASCII text with no physical Code goes through Text.
+	app.KeyDown("é")
+	txt := nextMsg[*wire.Text](t, peer.received)
+	if txt.Text != "é" {
+		t.Errorf("text = %q, want %q", txt.Text, "é")
+	}
+}
+
+func TestViewResizeSettles(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{FlexGrow: 1},
+		}
+	}, nsgotest.Size(400, 200))
+
+	// Rapid resizes within resizeSettleDelay must coalesce into a single View message.
+	app.Resize(500, 300)
+	app.Advance(100 * time.Millisecond)
+	app.Resize(600, 350)
+	app.Advance(100 * time.Millisecond)
+	app.Resize(800, 450)
+	app.Advance(100 * time.Millisecond)
+
+	// Nothing sent yet before settle delay elapses.
+	select {
+	case m := <-peer.received:
+		if _, ok := m.(*wire.View); ok {
+			t.Fatalf("unexpected View before resize settled: %+v", m)
+		}
+	default:
+	}
+
+	// Advance past settle delay: only 800x450@1 should be sent.
+	app.Advance(resizeSettleDelay)
+	v := nextMsg[*wire.View](t, peer.received)
+	if v.Width != 800 || v.Height != 450 || math.Abs(float64(v.Scale)-1) > 1e-6 {
+		t.Errorf("settled resize = %+v, want 800x450@1", v)
+	}
+
+	// Changing PixelRatio to 2x sends physical pixels 1600x900@2 once settled.
+	app.SetEnvironment(core.Environment{PixelRatio: 2})
+	app.Advance(resizeSettleDelay)
+	v = nextMsg[*wire.View](t, peer.received)
+	if v.Width != 1600 || v.Height != 900 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("scale resize = %+v, want 1600x900@2", v)
+	}
+}
+
+func TestKeyframeRequestOnFailureAndDrop(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 64, Height: 64, Scale: 1})
+
+	// Non-keyframe while waiting for initial keyframe triggers KeyframeRequest.
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 64, Height: 64, Key: false, Data: []byte{1}})
+	nextMsg[*wire.KeyframeRequest](t, peer.received)
+
+	// Send keyframe -> decodes cleanly.
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 64, Height: 64, Key: true, Data: []byte{2}})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, changed := s.frames.present(); changed {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Fail next decode -> decoder must be flushed and KeyframeRequest sent.
+	dec.failNext.Store(true)
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 64, Height: 64, Key: false, Data: []byte{3}})
+	nextMsg[*wire.KeyframeRequest](t, peer.received)
+	if dec.flushes.Load() == 0 {
+		t.Error("decoder Flush was not called after decode failure")
+	}
+
+	// Subsequent non-keyframe is skipped; next keyframe recovers.
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 64, Height: 64, Key: false, Data: []byte{4}})
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 64, Height: 64, Key: true, Data: []byte{5}})
+	recovered := false
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, changed := s.frames.present(); changed {
+			recovered = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !recovered {
+		t.Fatal("session did not recover after keyframe")
+	}
+}

@@ -75,14 +75,19 @@ type Session struct {
 	cfg     Config
 	conn    *wire.Conn
 	codec   string
+	frames  frameStore
 	closing atomic.Bool
 	done    chan struct{}
 	err     error
 }
 
 // Connect runs the handshake on stream and starts a session on it, which
-// owns stream from then on.
+// owns stream from then on. When cfg.Decoders is nil, MediaDecoders is used.
+// cfg.Presenter may be nil when the session is shown through View.
 func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
+	if cfg.Decoders == nil {
+		cfg.Decoders = MediaDecoders()
+	}
 	hello := wire.Hello{
 		Codecs: cfg.Decoders.Codecs(),
 		View:   wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
@@ -206,20 +211,33 @@ func (s *Session) receive() {
 			}
 			picture, err := dec.Decode(m.Data)
 			if err != nil {
+				if flusher, ok := dec.(interface{ Flush() }); ok {
+					flusher.Flush()
+				}
 				askKey()
 				continue
 			}
 			needKey, asked = false, false
 			if picture != nil {
-				p.Picture(picture)
+				s.frames.pushPicture(picture)
+				if p != nil {
+					p.Picture(picture)
+				}
 			}
 		case *wire.CursorShape:
-			p.CursorShape(CursorShape{
+			shape := CursorShape{
 				Width: int(m.Width), Height: int(m.Height),
 				HotX: int(m.HotX), HotY: int(m.HotY), Pixels: m.Pixels,
-			})
+			}
+			s.frames.pushCursorShape(shape)
+			if p != nil {
+				p.CursorShape(shape)
+			}
 		case *wire.CursorPosition:
-			p.CursorPosition(int(m.X), int(m.Y), m.Visible)
+			s.frames.pushCursorPosition(int(m.X), int(m.Y), m.Visible)
+			if p != nil {
+				p.CursorPosition(int(m.X), int(m.Y), m.Visible)
+			}
 		}
 	}
 }

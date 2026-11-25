@@ -22,7 +22,7 @@
 
 ## Status
 
-In development: the protocol, the library's sessions, and input and display modes on Windows and macOS are built, without capture or video codecs yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+In development: the protocol, the library's sessions, `client.View` with H.264 decoding, and input and display modes on Windows, macOS and Linux wlroots are built, without capture yet. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
 
 ## Features
 

@@ -2,7 +2,11 @@ module github.com/oneo-me/nsgo-remote
 
 go 1.27.3
 
-require github.com/ebitengine/purego v0.11.3
+require (
+	github.com/ebitengine/purego v0.11.3
+	github.com/nsgo-dev/nsgo v0.3.1-0.20261124182849-a34e7e7f5738
+	github.com/oneo-me/nsgo-media v0.0.0-20261125063731-c3e00869b06b
+)
 
 require (
 	github.com/andybalholm/brotli v1.3.0 // indirect
@@ -13,7 +17,6 @@ require (
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.8.0 // indirect
 	github.com/nsgo-dev/goja v0.1.0-nsgo.2.0.20261122032045-fee2b34506fc // indirect
-	github.com/nsgo-dev/nsgo v0.3.0 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sergi/go-diff v1.1.0 // indirect
