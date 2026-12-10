@@ -51,6 +51,6 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 ## Constraints
 
 - No cgo and no hand-written C: systems are reached through purego or `syscall`, as NSGo reaches them.
-- Video goes through FFmpeg, shared with [NSGo Media](https://github.com/oneo-me/nsgo-media), using only LGPL components loaded as shared libraries.
+- Video goes through FFmpeg, shared with [NSGo Media](https://github.com/nsgo-dev/nsgo-media), using only LGPL components loaded as shared libraries.
 - Only NSGo's public API, so the project never needs a fork of it.
 - Android waits until NSGo can load FFmpeg and draw a stream's frames there without passing them through its pipes.

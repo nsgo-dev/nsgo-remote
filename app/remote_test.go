@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/oneo-me/nsgo-media/codec"
 )
 
 // TestRemote connects to the server at the address NSGO_REMOTE_ADDRESS

@@ -19,7 +19,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/oneo-me/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/client"
 	"github.com/oneo-me/nsgo-remote/internal/capture"
 	"github.com/oneo-me/nsgo-remote/internal/cursor"

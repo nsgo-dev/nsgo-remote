@@ -20,7 +20,7 @@ const keysBar = "keys"
 // connected to in their place.
 func mobileMain(cx *core.Scope, cs Connections) core.Node {
 	open := core.NewSignal[*Connection](cx, nil)
-	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, Children: []core.Node{
+	return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			if c := open.Get(); c != nil {
 				return MobileSession(cx, *c, func() { open.Set(nil) })
@@ -36,7 +36,7 @@ func MobileSession(cx *core.Scope, c Connection, leave func()) core.Node {
 	mobile.Immersive(cx, true)
 	cx.Cleanup(func() { mobile.Immersive(cx, false) })
 	attempt := core.NewSignal(cx, 0)
-	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, Background: core.RGB(0x000000)}, Children: []core.Node{
+	return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(0x000000)}, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			attempt.Get()
 			return sessionArea(cx, c, func() { attempt.Update(func(n int) int { return n + 1 }) }, leave,

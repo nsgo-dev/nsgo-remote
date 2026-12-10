@@ -35,7 +35,7 @@
 
 ## 开发
 
-需要 [Go](https://go.dev/dl/) 1.27.3 或更新版本，在存储库根目录运行：
+需要 [Go](https://go.dev/dl/) 1.27.4 或更新版本，在存储库根目录运行：
 
 ```sh
 go tool nsgo check              # 检查所有包
@@ -45,7 +45,7 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./internal/host -run Windows  # 在 Windows
 NSGO_REMOTE_LINUX=1 go test ./internal/host -run Linux  # 在 Hyprland 上往 foot 里打字、点击并切换输出模式
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，在设置里开启服务端；也在那里检查和测试
 cd app && go tool nsgo build    # 把应用打包到 app/dist
-cd app && go tool nsgo build -target ios && go tool nsgo-media bundle -libs DIR dist/*-ios  # 带 FFmpeg frameworks 的 iPhone 包，frameworks 由 NSGo Media 的 go run ./tools/ffmpeg -target ios,ios_simulator 构建到 DIR
+cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frameworks
 cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # 等到在应用设置里开启的服务端的画面，比如用 ssh -L 47100:127.0.0.1:47100 pc 转发过来的；配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按
 ```
 

@@ -41,7 +41,7 @@ func SettingsView(cx *core.Scope, s *hostServer) core.Node {
 	desktop.LaunchAtLogin(cx, login.Set)
 
 	return core.View{
-		Style:     core.Style{FlexGrow: 1, FlexShrink: 1, Padding: core.All(16), Gap: 16},
+		Style:     core.Style{FlexGrow: 1, Padding: core.All(16), Gap: 16},
 		StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
 		Children: []core.Node{
 			ui.FormSection{
