@@ -5,7 +5,7 @@ A remote desktop on NSGo: a Go library and the NSGo Remote app, a client whose d
 ## Principles
 
 - Treat [NSGo](https://github.com/nsgo-dev/nsgo) as the platform: follow its `AGENTS.md` principles for Go code, purego and documents. Never fork it; propose what the project needs from it as an NSGo issue.
-- Get video encoding and decoding from [NSGo Media](https://github.com/oneo-me/nsgo-media); propose what the codec package lacks as an issue there, never copy its FFmpeg binding.
+- Get video encoding and decoding from [NSGo Media](https://github.com/nsgo-dev/nsgo-media); propose what the codec package lacks as an issue there, never copy its FFmpeg binding.
 - Never add networking beyond the stream the user gives: no discovery, relays, accounts or encryption.
 - Never leave a server's display changed: any code that sets a mode journals the old one first.
 - On Android, stop and ask before any work that needs FFmpeg, a Surface or large data through NSGo's pipes.

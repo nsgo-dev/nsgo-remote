@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/client"
 	"github.com/oneo-me/nsgo-remote/server"
 )

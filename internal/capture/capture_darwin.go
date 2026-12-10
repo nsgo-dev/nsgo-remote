@@ -10,7 +10,7 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
-	"github.com/oneo-me/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
 	"github.com/oneo-me/nsgo-remote/server"
 )

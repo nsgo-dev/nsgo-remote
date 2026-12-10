@@ -32,7 +32,7 @@ func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection), sett
 		ui.Button{Variant: ui.ButtonPrimary, Icon: lucide.Plus, Text: locales.AddConnection(cx), TestID: "add",
 			OnPress: func() { edit(Connection{}) }},
 	}}
-	list := ui.ScrollView{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, ContentStyle: core.Style{Padding: core.Symmetric(0, 16), Gap: 8}, Children: []core.Node{
+	list := ui.ScrollView{Style: core.Style{FlexGrow: 1}, ContentStyle: core.Style{Padding: core.Symmetric(0, 16), Gap: 8}, Children: []core.Node{
 		core.Show{
 			When: func() bool { return len(shown()) == 0 },
 			Then: func(cx *core.Scope) core.Node {
@@ -46,7 +46,7 @@ func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection), sett
 		}),
 	}}
 	return core.View{
-		Style:     core.Style{FlexGrow: 1, FlexShrink: 1, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
+		Style:     core.Style{FlexGrow: 1, PaddingEnv: core.EnvAll(core.EnvSafeArea)},
 		StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
 		Children: []core.Node{
 			header,
@@ -79,7 +79,7 @@ func connectionRow(cx *core.Scope, item func() Connection, connect, edit, remove
 			core.Icon{SVG: lucide.Network(), StyleFunc: func() core.Style {
 				return core.Style{Width: core.Pt(18), Height: core.Pt(18), Color: colors.Muted()}
 			}},
-			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, Gap: 2}, Children: []core.Node{name, target}},
+			core.View{Style: core.Style{FlexGrow: 1, Gap: 2}, Children: []core.Node{name, target}},
 			ui.IconButton{Icon: lucide.Pencil, Label: locales.Edit(cx), Variant: ui.IconButtonGhost, OnPress: edit},
 			ui.IconButton{Icon: lucide.Trash, Label: locales.Delete(cx), Variant: ui.IconButtonGhost, OnPress: remove},
 			ui.Button{Variant: ui.ButtonPrimary, Text: locales.Connect(cx), OnPress: connect},
@@ -110,7 +110,7 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 	field := func(label string, input ui.Input) core.Node {
 		colors := ui.ColorsOf(cx)
 		input.Label = label
-		return core.View{Style: core.Style{Gap: 6, FlexGrow: 1, FlexShrink: 1}, Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), input}}
+		return core.View{Style: core.Style{Gap: 6, FlexGrow: 1}, Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), input}}
 	}
 	submit := func() {
 		if valid() {
@@ -133,7 +133,7 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 					Placeholder: locales.AddressPlaceholder(cx), NoAutoCorrect: true, AutoCapitalize: core.AutoCapitalizeNone,
 					KeyboardType: core.KeyboardURL,
 					OnChange:     func(s string) { set(func(v *draft) { v.Host = s }) }, OnSubmit: func(string) { submit() }}),
-				core.View{Style: core.Style{Width: core.Pt(96), MinWidth: core.Pt(96), FlexShrink: 0}, Children: []core.Node{
+				core.View{Style: core.Style{Width: core.Pt(96), MinWidth: core.Pt(96), FlexShrink: core.NoShrink}, Children: []core.Node{
 					field(locales.Port(cx), ui.Input{TestID: "port", DefaultValue: c.Port(), Placeholder: defaultPort,
 						KeyboardType: core.KeyboardNumber,
 						OnChange:     func(s string) { set(func(v *draft) { v.Port = s }) }, OnSubmit: func(string) { submit() }}),

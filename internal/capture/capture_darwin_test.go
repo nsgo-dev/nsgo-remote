@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
 )
 

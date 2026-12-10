@@ -5,7 +5,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/oneo-me/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-media/codec"
 )
 
 // keyframe is a 64x48 H.264 keyframe VideoToolbox encoded, as the iOS

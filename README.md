@@ -35,7 +35,7 @@ In development: the protocol, the library's sessions, `client.View` with H.264 d
 
 ## Development
 
-With [Go](https://go.dev/dl/) 1.27.3 or later, from the repository root:
+With [Go](https://go.dev/dl/) 1.27.4 or later, from the repository root:
 
 ```sh
 go tool nsgo check              # vet every package
@@ -45,7 +45,7 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./internal/host -run Windows  # on Windows,
 NSGO_REMOTE_LINUX=1 go test ./internal/host -run Linux  # on Hyprland: type and click into foot and change the output's mode
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own, whose settings turn on its server; check and test it there too
 cd app && go tool nsgo build    # package the app into app/dist
-cd app && go tool nsgo build -target ios && go tool nsgo-media bundle -libs DIR dist/*-ios  # an iPhone package with FFmpeg's frameworks, which NSGo Media's go run ./tools/ffmpeg -target ios,ios_simulator builds into DIR
+cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included
 cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # wait for the picture of a server turned on in its app's settings, such as one ssh -L 47100:127.0.0.1:47100 pc forwards; with -target ios_simulator, -env passing it and NSGO_MEDIA_FFMPEG naming the unpacked simulator frameworks, TestRemoteInput types into the server and taps it
 ```
 

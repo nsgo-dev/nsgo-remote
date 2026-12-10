@@ -29,7 +29,7 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 	colors := ui.ColorsOf(cx)
 	attempt := core.NewSignal(cx, 0)
 	bar := core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 10), FlexShrink: 0},
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 10), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
 			return core.Style{Background: colors.Surface(), Borders: core.Edges{Bottom: 1}, BorderColors: core.EdgeColors{Bottom: colors.Line()}}
 		},
@@ -53,7 +53,7 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 				OnPress: func() { desktop.CurrentWindow(cx).Close() }},
 		},
 	}
-	return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1}, Children: []core.Node{
+	return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
 		bar,
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			attempt.Get()
@@ -162,7 +162,7 @@ func sessionArea(cx *core.Scope, c Connection, retry, leave func(), over func(cx
 	}
 
 	return core.View{
-		Style: core.Style{FlexGrow: 1, FlexShrink: 1, Background: core.RGB(0x000000)},
+		Style: core.Style{FlexGrow: 1, Background: core.RGB(0x000000)},
 		OnLayout: func(b core.Bounds) {
 			if state.GetUntracked() == phaseWaiting && b.Size.Width > 0 && b.Size.Height > 0 {
 				start(b.Size)
@@ -173,7 +173,7 @@ func sessionArea(cx *core.Scope, c Connection, retry, leave func(), over func(cx
 				When: func() bool { return state.Get() == phaseConnected },
 				Then: func(cx *core.Scope) core.Node {
 					s := session.GetUntracked()
-					view := client.View{Session: s, TestID: "session", Style: core.Style{FlexGrow: 1, FlexShrink: 1}}
+					view := client.View{Session: s, TestID: "session", Style: core.Style{FlexGrow: 1}}
 					if over == nil {
 						return view
 					}
@@ -233,7 +233,7 @@ func ended(cx *core.Scope, m message, retry, leave func()) core.Node {
 // centered stacks children in the middle of the space it fills.
 func centered(children ...core.Node) core.Node {
 	return core.View{
-		Style:    core.Style{FlexGrow: 1, FlexShrink: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12, Padding: core.All(24)},
+		Style:    core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12, Padding: core.All(24)},
 		Children: children,
 	}
 }

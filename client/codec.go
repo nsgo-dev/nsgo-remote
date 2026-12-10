@@ -4,7 +4,7 @@ import (
 	"image"
 	"slices"
 
-	"github.com/oneo-me/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-media/codec"
 )
 
 // codecDecoders adapts NSGo Media's codec package to Decoders.
