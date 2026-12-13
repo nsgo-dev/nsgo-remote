@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/oneo-me/nsgo-remote/client"
+	"github.com/oneo-me/nsgo-remote/host"
 	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -23,34 +26,34 @@ var desktopMac = nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: 
 // original is the fake display's mode before a session, and view the
 // client's, which the display follows.
 var (
-	original = display.Mode{Width: 1920, Height: 1080, Scale: 1, Refresh: 60}
-	view     = display.Mode{Width: 1280, Height: 800, Scale: 2, Refresh: 60}
+	original = host.DisplayMode{Width: 1920, Height: 1080, Scale: 1, Refresh: 60}
+	view     = host.DisplayMode{Width: 1280, Height: 800, Scale: 2, Refresh: 60}
 )
 
 // fakeDisplay is one display's mode in memory.
 type fakeDisplay struct {
 	mu sync.Mutex
-	m  display.Mode
+	m  host.DisplayMode
 }
 
-func (d *fakeDisplay) Modes() (map[string]display.Mode, error) {
+func (d *fakeDisplay) Modes() (map[string]host.DisplayMode, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return map[string]display.Mode{"main": d.m}, nil
+	return map[string]host.DisplayMode{"main": d.m}, nil
 }
 
 func (d *fakeDisplay) Follow(w, h int, scale float64) error {
-	return d.Set("main", display.Mode{Width: w, Height: h, Scale: scale, Refresh: 60})
+	return d.Set("main", host.DisplayMode{Width: w, Height: h, Scale: scale, Refresh: 60})
 }
 
-func (d *fakeDisplay) Set(_ string, m display.Mode) error {
+func (d *fakeDisplay) Set(_ string, m host.DisplayMode) error {
 	d.mu.Lock()
 	d.m = m
 	d.mu.Unlock()
 	return nil
 }
 
-func (d *fakeDisplay) mode() display.Mode {
+func (d *fakeDisplay) mode() host.DisplayMode {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.m
@@ -99,7 +102,7 @@ func serverApp(t *testing.T, storage map[string]string, opts ...nsgotest.Option)
 func serverAppOn(t *testing.T, d *fakeDisplay, storage map[string]string, opts ...nsgotest.Option) *nsgotest.App {
 	t.Helper()
 	old := platform
-	platform = func() (server.Config, display.Backend, error) {
+	platform = func() (server.Config, host.DisplayBackend, error) {
 		return server.Config{Capturer: idleCapturer{}, Encoders: noEncoders{}, Injector: noInjector{}}, d, nil
 	}
 	t.Cleanup(func() { platform = old })
@@ -240,8 +243,15 @@ func TestStartRestoresJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A killed app left its journal with the display following a view.
-	d := &fakeDisplay{m: original}
-	if err := display.NewJournal(path, d).Follow(view.Width, view.Height, view.Scale); err != nil {
+	d := &fakeDisplay{m: view}
+	data, err := json.Marshal(map[string]host.DisplayMode{"main": original})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	app := serverAppOn(t, d, serverOn(freeAddress(t)))

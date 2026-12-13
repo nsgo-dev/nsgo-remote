@@ -9,12 +9,12 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | Package | Responsibility |
 | --- | --- |
 | `server` | The public server session: `Serve` on a stream, one session at a time, the display restored as it ends |
-| `client` | The public client session on a stream, and `View`, the component that draws the picture and the cursor and takes input |
+| `client` | The public client session on a stream, `View` for drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
+| `host` | The public headless server host: platform backends, display journal, single-session exclusivity with handoff, listening on TCP (`Start`) or serving caller-provided streams (`Serve`) |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlr-screencopy |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
-| `internal/host` | The server inside the app: the platform's backends, listening where the settings say, the session the tray shows and ends |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system |
 | `internal/macos` | The CoreFoundation and CoreGraphics calls the macOS backends share, through purego |
@@ -33,13 +33,14 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
 - Send input, cursor and control before picture data, so a large frame never delays a click.
 - Write a display's old mode to the journal before changing it, so a crash, a lost stream or a killed process still restores it.
-- Leave the client app's look to `app`: `client.View` draws only the picture and the cursor.
+- Keep `host` and `server` free of NSGo UI imports (`nsgo/core`, `nsgo/ui`, `nsgo/desktop`), so headless binaries can embed the server without UI or cgo dependencies.
+- Leave the client app's look to `app`: `client.View` draws only the picture and the cursor, while `client.SessionView` manages connection lifecycle with caller-provided labels, error formatting and overlays.
 - The reactive graph belongs to NSGo's engine goroutine; session workers reach it only through `Scope.Post` and never block on it.
 - Draw the picture through `core.Image`'s pixel buffers until the GPU path of [M3](docs/roadmap.md#m3-reach), as NSGo Media does.
 
 ## Core flows
 
-**Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Closing the window keeps the app and its server running in the tray; quitting ends the session and restores the display.
+**Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Embedded callers can also pass any byte stream directly to `host.Host.Serve`, which lazily initializes platform backends, restores any leftover journal and refuses the stream with the error if initialization fails. Closing the app window keeps the app and its server running in the tray; quitting ends the session and restores the display.
 
 **Connect.** The client dials a saved connection's IP address and port over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
 

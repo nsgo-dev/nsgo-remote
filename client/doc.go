@@ -1,3 +1,4 @@
-// Package client is the client session on a byte stream, and View, the
-// component that draws the server's picture and cursor and takes input.
+// Package client is the client session on a byte stream, View for drawing
+// its picture and cursor and sending input, and SessionView for managing a
+// connection's lifecycle around View.
 package client
