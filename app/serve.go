@@ -8,8 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/host"
+	"github.com/oneo-me/nsgo-remote/host"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -21,7 +20,7 @@ type serverSettings struct {
 
 // platform replaces the system's backends for the server when set. Tests
 // set it.
-var platform func() (server.Config, display.Backend, error)
+var platform func() (server.Config, host.DisplayBackend, error)
 
 // hostServer is the server the app's settings turn on, listening where
 // they say. Its host starts and stops on a goroutine of its own, as

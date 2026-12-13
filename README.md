@@ -22,7 +22,7 @@
 
 ## Status
 
-In development: the protocol, the library's sessions, `client.View` with H.264 decoding, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, input and display modes), input and display modes on Linux wlroots, and NSGo Remote on Windows, macOS, Linux and iOS, whose desktop builds carry the server behind a setting and keep it running in the tray, are built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
+In development: the protocol, the library's sessions, the public headless `host` package (`Start` on TCP and `Serve` on any stream), `client.View` and `client.SessionView` with H.264 decoding, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, input and display modes), input and display modes on Linux wlroots, and NSGo Remote on Windows, macOS, Linux and iOS, whose desktop builds carry the server behind a setting and keep it running in the tray, are built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
 
 ## Features
 
@@ -35,14 +35,14 @@ In development: the protocol, the library's sessions, `client.View` with H.264 d
 
 ## Development
 
-With [Go](https://go.dev/dl/) 1.27.4 or later, from the repository root:
+With [Go](https://go.dev/dl/) 1.27.5 or later, from the repository root:
 
 ```sh
 go tool nsgo check              # vet every package
 go tool nsgo test               # every package's tests
-NSGO_REMOTE_MACOS=1 go test ./internal/host -run MacOS  # on a Mac: type into TextEdit and change the display's mode
-set NSGO_REMOTE_WINDOWS=1 && go test ./internal/host -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop and change the display's mode
-NSGO_REMOTE_LINUX=1 go test ./internal/host -run Linux  # on Hyprland: type and click into foot and change the output's mode
+NSGO_REMOTE_MACOS=1 go test ./host -run MacOS  # on a Mac: type into TextEdit and change the display's mode
+set NSGO_REMOTE_WINDOWS=1 && go test ./host -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop and change the display's mode
+NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # on Hyprland: type and click into foot and change the output's mode
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own, whose settings turn on its server; check and test it there too
 cd app && go tool nsgo build    # package the app into app/dist
 cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included

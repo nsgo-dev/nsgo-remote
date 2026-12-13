@@ -1,0 +1,364 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"io"
+	"math"
+	"net"
+	"os"
+	"sync"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
+)
+
+// SessionState is where a SessionView's connection attempt is.
+type SessionState int
+
+const (
+	// SessionWaiting waits for the view's first non-zero layout size.
+	SessionWaiting SessionState = iota
+	// SessionConnecting is dialing the stream and running the handshake.
+	SessionConnecting
+	// SessionConnected is showing the live session.
+	SessionConnected
+	// SessionEnded is showing why the session could not start or ended.
+	SessionEnded
+)
+
+// SessionLabels are the strings SessionView displays while connecting and
+// when a session ends. Empty fields fall back to English defaults.
+type SessionLabels struct {
+	Connecting string
+	Reconnect  string
+	Close      string
+}
+
+func (l SessionLabels) withDefaults() SessionLabels {
+	if l.Connecting == "" {
+		l.Connecting = "Connecting…"
+	}
+	if l.Reconnect == "" {
+		l.Reconnect = "Reconnect"
+	}
+	if l.Close == "" {
+		l.Close = "Close"
+	}
+	return l
+}
+
+// SessionView dials a server once it knows its size, shows a connecting
+// indicator, renders View with an optional Overlay while connected, and
+// displays errors with Reconnect (and Close when OnClose is set).
+type SessionView struct {
+	// Dial opens the byte stream to the server.
+	Dial func(ctx context.Context) (io.ReadWriteCloser, error)
+	// Decoders decodes the server's picture; nil uses MediaDecoders().
+	Decoders Decoders
+	// Describe formats a connection or session error on the UI goroutine;
+	// handshake is true before the session starts. Nil uses default English
+	// descriptions.
+	Describe func(err error, handshake bool) string
+	// Labels overrides the default English UI labels.
+	Labels SessionLabels
+	// OnState, when set, is called on the UI goroutine when the session state
+	// changes.
+	OnState func(state SessionState, s *Session)
+	// OnClose, when set, adds a Close button to the error view.
+	OnClose func()
+	// Overlay, when set, renders above View while connected.
+	Overlay func(cx *core.Scope, s *Session) core.Node
+	Style   core.Style
+	Class   string
+	TestID  string
+}
+
+// sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
+// or closes the established session without racing Connect.
+type sessionAttempt struct {
+	mu      sync.Mutex
+	gone    bool
+	session *Session
+	cancel  context.CancelFunc
+}
+
+func (a *sessionAttempt) isGone() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.gone
+}
+
+// keep hands s to the attempt, or closes it when the attempt has ended.
+func (a *sessionAttempt) keep(s *Session) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gone {
+		go s.Close()
+		return false
+	}
+	a.session = s
+	return true
+}
+
+func (a *sessionAttempt) end() {
+	a.mu.Lock()
+	a.gone = true
+	s := a.session
+	a.mu.Unlock()
+	a.cancel()
+	if s != nil {
+		go s.Close()
+	}
+}
+
+// Render implements core.Node.
+func (v SessionView) Render(cx *core.Scope) core.Node {
+	attempt := core.NewSignal(cx, 0)
+
+	baseStyle := v.Style
+	if baseStyle.Background == 0 {
+		baseStyle.Background = core.RGB(0x000000)
+	}
+	if baseStyle.FlexGrow == 0 && baseStyle.Width == (core.Length{}) && baseStyle.Height == (core.Length{}) {
+		baseStyle.FlexGrow = 1
+	}
+
+	retry := func() {
+		if v.OnState != nil {
+			v.OnState(SessionWaiting, nil)
+		}
+		attempt.Update(func(n int) int { return n + 1 })
+	}
+
+	return core.View{
+		Style:  baseStyle,
+		Class:  v.Class,
+		TestID: v.TestID,
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				attempt.Get()
+				return v.renderAttempt(cx, baseStyle.Background, retry)
+			}),
+		},
+	}
+}
+
+func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	labels := v.Labels.withDefaults()
+	describe := v.Describe
+	if describe == nil {
+		describe = defaultDescribe
+	}
+
+	state := core.NewSignal(cx, SessionWaiting)
+	session := core.NewSignal[*Session](cx, nil)
+	why := core.NewSignal(cx, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &sessionAttempt{cancel: cancel}
+	cx.Cleanup(a.end)
+
+	notify := func(st SessionState, s *Session) {
+		if v.OnState != nil {
+			v.OnState(st, s)
+		}
+	}
+
+	end := func(msg string) {
+		cx.Batch(func() {
+			why.Set(msg)
+			state.Set(SessionEnded)
+		})
+		notify(SessionEnded, nil)
+	}
+
+	start := func(size core.Size) {
+		scale := float64(cx.Env().PixelRatio())
+		if scale <= 0 {
+			scale = 1
+		}
+		cfg := Config{
+			Decoders: v.Decoders,
+			Scale:    scale,
+			Width:    int(math.Round(float64(size.Width) * scale)),
+			Height:   int(math.Round(float64(size.Height) * scale)),
+		}
+		state.Set(SessionConnecting)
+		notify(SessionConnecting, nil)
+
+		if v.Dial == nil {
+			end(describe(errors.New("client: SessionView.Dial is nil"), true))
+			return
+		}
+
+		go func() {
+			s, err := dialSession(ctx, v.Dial, cfg)
+			if err != nil {
+				if ctx.Err() == nil && !a.isGone() {
+					cx.Post(func() {
+						if !a.isGone() {
+							end(describe(err, true))
+						}
+					})
+				}
+				return
+			}
+			if !a.keep(s) {
+				return
+			}
+			cx.Post(func() {
+				if a.isGone() {
+					return
+				}
+				cx.Batch(func() {
+					session.Set(s)
+					state.Set(SessionConnected)
+				})
+				notify(SessionConnected, s)
+			})
+			<-s.Done()
+			if !a.isGone() {
+				err := s.Err()
+				cx.Post(func() {
+					if !a.isGone() {
+						end(describe(err, false))
+					}
+				})
+			}
+		}()
+	}
+
+	return core.View{
+		Style: core.Style{FlexGrow: 1, Background: bg},
+		OnLayout: func(b core.Bounds) {
+			if state.GetUntracked() == SessionWaiting && b.Size.Width > 0 && b.Size.Height > 0 {
+				start(b.Size)
+			}
+		},
+		Children: []core.Node{
+			core.Show{
+				When: func() bool { return state.Get() == SessionConnected },
+				Then: func(cx *core.Scope) core.Node {
+					s := session.GetUntracked()
+					view := View{Session: s, TestID: "session", Style: core.Style{FlexGrow: 1}}
+					if v.Overlay == nil {
+						return view
+					}
+					return core.Group{view, v.Overlay(cx, s)}
+				},
+			},
+			core.Show{
+				When: func() bool {
+					p := state.Get()
+					return p == SessionWaiting || p == SessionConnecting
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return sessionCentered(
+						ui.Spinner{Size: 24},
+						ui.Text(labels.Connecting, 13, ui.Regular, colors.Muted),
+					)
+				},
+			},
+			core.Show{
+				When: func() bool { return state.Get() == SessionEnded },
+				Then: func(cx *core.Scope) core.Node {
+					return sessionEndedView(cx, why.GetUntracked(), labels, retry, v.OnClose)
+				},
+			},
+		},
+	}
+}
+
+// dialSession opens a stream with dial and starts a session on it, closing the
+// stream if ctx is canceled before Connect finishes.
+func dialSession(ctx context.Context, dial func(context.Context) (io.ReadWriteCloser, error), cfg Config) (*Session, error) {
+	st, err := dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = st.Close() })
+	s, err := Connect(st, cfg)
+	stop()
+	if err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func sessionEndedView(cx *core.Scope, msg string, labels SessionLabels, retry, onClose func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	var buttons []core.Node
+	if onClose != nil {
+		buttons = append(buttons, ui.Button{Variant: ui.ButtonSecondary, Text: labels.Close, OnPress: onClose})
+	}
+	buttons = append(buttons, ui.Button{Variant: ui.ButtonPrimary, Text: labels.Reconnect, OnPress: retry})
+
+	return core.View{
+		StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
+		Style:     core.Style{FlexGrow: 1},
+		Children: []core.Node{
+			sessionCentered(
+				core.Text{
+					Content:    msg,
+					TestID:     "why",
+					Selectable: core.SelectableOn,
+					Style: core.Style{
+						FontSize:   15,
+						FontWeight: ui.Semibold,
+						TextAlign:  core.TextAlignCenter,
+						MaxWidth:   core.Pt(560),
+					},
+					StyleFunc: func() core.Style { return core.Style{Color: colors.Text()} },
+				},
+				core.View{
+					Style:    core.Style{Direction: core.Row, Gap: 8, Margin: core.Edges{Top: 8}},
+					Children: buttons,
+				},
+			),
+		},
+	}
+}
+
+func sessionCentered(children ...core.Node) core.Node {
+	return core.View{
+		Style: core.Style{
+			FlexGrow:       1,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			Gap:            12,
+			Padding:        core.All(24),
+		},
+		Children: children,
+	}
+}
+
+func defaultDescribe(err error, handshake bool) string {
+	if err == nil {
+		return "The session ended."
+	}
+	var closed *ClosedError
+	var version *VersionError
+	switch {
+	case errors.As(err, &closed) && handshake:
+		return "The server refused the session: " + closed.Reason
+	case errors.As(err, &closed):
+		return "The server ended the session: " + closed.Reason
+	case errors.As(err, &version):
+		return "The server runs an incompatible protocol version."
+	case errors.Is(err, ErrTimeout):
+		return "The server stopped answering."
+	case isConnectionLost(err):
+		return "The connection was lost."
+	case handshake:
+		return "Couldn't start a session: " + err.Error()
+	default:
+		return "The session ended: " + err.Error()
+	}
+}
+
+func isConnectionLost(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, os.ErrClosed) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)
+}

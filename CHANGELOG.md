@@ -14,3 +14,4 @@
 - NSGo Remote, the desktop client app, with saved connections, full screen and clear connection errors (#43 by @oneo-me).
 - NSGo Remote on iPhone and iPad, with touch as the mouse and a bar of the keys the keyboard lacks (#44 by @oneo-me).
 - The server inside NSGo Remote on Windows, macOS and Linux: turned on in its settings, listening on the address and port set there, and kept running in the tray with the window closed; connections are a name, an IP address and a port (#46 by @oneo-me).
+- Public headless `host` package with `Host.Serve` for caller-provided streams and reusable `client.SessionView` component (#51 by @oneo-me).

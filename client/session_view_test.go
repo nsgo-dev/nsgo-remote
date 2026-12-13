@@ -1,0 +1,330 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"io"
+	"math"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/oneo-me/nsgo-remote/internal/wire"
+)
+
+const sessionWait = 5 * time.Second
+
+func TestSessionViewLayoutConnectRenderOverlayAndRetry(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	allowDial := make(chan struct{})
+	endFirst := make(chan struct{})
+	var attempts atomic.Int32
+	var gotViewMu sync.Mutex
+	var gotView wire.View
+
+	var statesMu sync.Mutex
+	var states []SessionState
+	var connectedSession *Session
+	var closedCalled atomic.Bool
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return SessionView{
+			TestID:   "remote",
+			Decoders: dec,
+			Labels:   SessionLabels{Connecting: "Linking…"},
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				n := attempts.Add(1)
+				if n == 1 {
+					select {
+					case <-allowDial:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				cli, srv := net.Pipe()
+				go func() {
+					conn, hello, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					if n == 1 {
+						gotViewMu.Lock()
+						gotView = hello.View
+						gotViewMu.Unlock()
+					}
+					conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+					if n == 1 {
+						<-endFirst
+						conn.Close("maintenance")
+						return
+					}
+					<-conn.Done()
+				}()
+				return cli, nil
+			},
+			OnState: func(st SessionState, s *Session) {
+				statesMu.Lock()
+				states = append(states, st)
+				if st == SessionConnected {
+					connectedSession = s
+				}
+				statesMu.Unlock()
+			},
+			OnClose: func() { closedCalled.Store(true) },
+			Overlay: func(cx *core.Scope, s *Session) core.Node {
+				return core.Text{Content: "overlay:" + s.Codec(), TestID: "overlay"}
+			},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, PixelRatio: 2}))
+
+	// Connecting indicator shows while Dial blocks.
+	app.WaitFor("id:remote", sessionWait)
+	app.WaitFor("text:Linking…", sessionWait)
+
+	close(allowDial)
+	app.WaitFor("id:session", sessionWait)
+	app.WaitFor("id:overlay", sessionWait)
+	if got := app.Find("id:overlay").Text; got != "overlay:h264" {
+		t.Errorf("overlay text = %q, want %q", got, "overlay:h264")
+	}
+
+	// Verify physical size and pixel ratio were measured before Dial.
+	gotViewMu.Lock()
+	v := gotView
+	gotViewMu.Unlock()
+	if v.Width != 800 || v.Height != 400 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("initial Hello.View = %+v, want 800x400@2", v)
+	}
+
+	// Verify picture frame renders through SessionView -> client.View.
+	statesMu.Lock()
+	s1 := connectedSession
+	statesMu.Unlock()
+	if s1 == nil {
+		t.Fatal("OnState(SessionConnected) did not receive a session")
+	}
+	app.WaitUntil(sessionWait, func() bool {
+		app.Advance(16 * time.Millisecond)
+		s1.frames.mu.Lock()
+		shown := s1.frames.shown != nil
+		s1.frames.mu.Unlock()
+		return shown
+	})
+
+	// Server ends the session -> error view with Close and Reconnect appears.
+	close(endFirst)
+	app.WaitFor("text:The server ended the session: maintenance", sessionWait)
+	app.Find("role:button Close")
+	app.Find("role:button Reconnect")
+
+	// Close button calls OnClose.
+	app.Press("role:button Close")
+	if !closedCalled.Load() {
+		t.Error("pressing Close did not invoke OnClose")
+	}
+
+	// Reconnect starts a new attempt and connects again.
+	app.Press("role:button Reconnect")
+	app.WaitFor("id:session", sessionWait)
+
+	statesMu.Lock()
+	gotStates := append([]SessionState(nil), states...)
+	statesMu.Unlock()
+	wantStates := []SessionState{
+		SessionConnecting,
+		SessionConnected,
+		SessionEnded,
+		SessionWaiting,
+		SessionConnecting,
+		SessionConnected,
+	}
+	if len(gotStates) != len(wantStates) {
+		t.Fatalf("states = %v, want %v", gotStates, wantStates)
+	}
+	for i := range wantStates {
+		if gotStates[i] != wantStates[i] {
+			t.Fatalf("states = %v, want %v", gotStates, wantStates)
+		}
+	}
+}
+
+func TestSessionViewRefusedNoCloseButtonAndCustomDescribe(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	var attempts atomic.Int32
+	var sawHandshake atomic.Bool
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return SessionView{
+			Decoders: dec,
+			Labels:   SessionLabels{Reconnect: "Try again"},
+			Describe: func(err error, handshake bool) string {
+				sawHandshake.Store(handshake)
+				var closed *ClosedError
+				if errors.As(err, &closed) {
+					return "custom:" + closed.Reason
+				}
+				return err.Error()
+			},
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				n := attempts.Add(1)
+				cli, srv := net.Pipe()
+				go func() {
+					if n == 1 {
+						wire.Refuse(srv, "busy right now")
+						return
+					}
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					<-conn.Done()
+				}()
+				return cli, nil
+			},
+		}
+	}, nsgotest.Size(400, 200))
+
+	app.WaitFor("text:custom:busy right now", sessionWait)
+	if !sawHandshake.Load() {
+		t.Error("Describe did not receive handshake=true for refusal")
+	}
+	if app.Exists("role:button Close") {
+		t.Error("Close button rendered when OnClose is nil")
+	}
+	app.Press("role:button Try again")
+	app.WaitFor("id:session", sessionWait)
+}
+
+func TestSessionViewCleanupCancelsDialAndClosesSession(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+
+	t.Run("cancels_dial", func(t *testing.T) {
+		dialStarted := make(chan struct{})
+		dialCanceled := make(chan struct{})
+		var shown *core.Signal[bool]
+
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			shown = core.NewSignal(cx, true)
+			return core.Show{
+				When: shown.Get,
+				Then: func(cx *core.Scope) core.Node {
+					return SessionView{
+						Decoders: dec,
+						Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+							close(dialStarted)
+							<-ctx.Done()
+							close(dialCanceled)
+							return nil, ctx.Err()
+						},
+					}
+				},
+			}
+		}, nsgotest.Size(400, 200))
+
+		select {
+		case <-dialStarted:
+		case <-time.After(sessionWait):
+			t.Fatal("Dial was not called")
+		}
+		app.Post(func() { shown.Set(false) })
+		app.Settle()
+		select {
+		case <-dialCanceled:
+		case <-time.After(sessionWait):
+			t.Fatal("unmounting SessionView did not cancel Dial context")
+		}
+	})
+
+	t.Run("closes_stream_during_handshake", func(t *testing.T) {
+		handshakeStarted := make(chan struct{})
+		streamClosed := make(chan struct{})
+		var shown *core.Signal[bool]
+
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			shown = core.NewSignal(cx, true)
+			return core.Show{
+				When: shown.Get,
+				Then: func(cx *core.Scope) core.Node {
+					return SessionView{
+						Decoders: dec,
+						Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+							cli, srv := net.Pipe()
+							go func() {
+								// Hold the server side open without replying so Connect blocks.
+								buf := make([]byte, 256)
+								close(handshakeStarted)
+								for {
+									if _, err := srv.Read(buf); err != nil {
+										close(streamClosed)
+										srv.Close()
+										return
+									}
+								}
+							}()
+							return cli, nil
+						},
+					}
+				},
+			}
+		}, nsgotest.Size(400, 200))
+
+		select {
+		case <-handshakeStarted:
+		case <-time.After(sessionWait):
+			t.Fatal("handshake did not start")
+		}
+		app.Post(func() { shown.Set(false) })
+		app.Settle()
+		select {
+		case <-streamClosed:
+		case <-time.After(sessionWait):
+			t.Fatal("unmounting SessionView did not close stream during handshake")
+		}
+	})
+
+	t.Run("closes_connected_session", func(t *testing.T) {
+		serverDone := make(chan struct{})
+		var shown *core.Signal[bool]
+
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			shown = core.NewSignal(cx, true)
+			return core.Show{
+				When: shown.Get,
+				Then: func(cx *core.Scope) core.Node {
+					return SessionView{
+						Decoders: dec,
+						Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+							cli, srv := net.Pipe()
+							go func() {
+								conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+								if err != nil {
+									return
+								}
+								for {
+									if _, err := conn.Receive(); err != nil {
+										close(serverDone)
+										return
+									}
+								}
+							}()
+							return cli, nil
+						},
+					}
+				},
+			}
+		}, nsgotest.Size(400, 200))
+
+		app.WaitFor("id:session", sessionWait)
+		app.Post(func() { shown.Set(false) })
+		app.Settle()
+		select {
+		case <-serverDone:
+		case <-time.After(sessionWait):
+			t.Fatal("unmounting SessionView did not close the active session")
+		}
+	})
+}

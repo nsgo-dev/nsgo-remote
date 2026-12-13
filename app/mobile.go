@@ -35,14 +35,9 @@ func mobileMain(cx *core.Scope, cs Connections) core.Node {
 func MobileSession(cx *core.Scope, c Connection, leave func()) core.Node {
 	mobile.Immersive(cx, true)
 	cx.Cleanup(func() { mobile.Immersive(cx, false) })
-	attempt := core.NewSignal(cx, 0)
-	return core.View{Style: core.Style{FlexGrow: 1, Background: core.RGB(0x000000)}, Children: []core.Node{
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			attempt.Get()
-			return sessionArea(cx, c, func() { attempt.Update(func(n int) int { return n + 1 }) }, leave,
-				func(cx *core.Scope, s *client.Session) core.Node { return sessionControls(cx, s, leave) })
-		}),
-	}}
+	return sessionView(cx, c, leave, func(cx *core.Scope, s *client.Session) core.Node {
+		return sessionControls(cx, s, leave)
+	})
 }
 
 // sessionControls are the buttons over a session, and the field that takes
