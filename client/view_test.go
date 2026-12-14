@@ -457,3 +457,389 @@ func TestKeyframeRequestOnFailureAndDrop(t *testing.T) {
 		t.Fatal("session did not recover after keyframe")
 	}
 }
+
+func isInputMsg(m wire.Message) bool {
+	switch m.(type) {
+	case *wire.Pointer, *wire.Key, *wire.Text, *wire.Wheel:
+		return true
+	}
+	return false
+}
+
+func nextInput(t *testing.T, ch <-chan wire.Message) wire.Message {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-ch:
+			if isInputMsg(m) {
+				return m
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for input message")
+			return nil
+		}
+	}
+}
+
+func expectNoInput(t *testing.T, ch <-chan wire.Message, wait time.Duration) {
+	t.Helper()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case m := <-ch:
+			if isInputMsg(m) {
+				t.Fatalf("unexpected input message: %T %+v", m, m)
+			}
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func expectKey(t *testing.T, ch <-chan wire.Message, usage uint16, down bool) {
+	t.Helper()
+	m := nextInput(t, ch)
+	k, ok := m.(*wire.Key)
+	if !ok {
+		t.Fatalf("got %T %+v, want *wire.Key{Usage:%#x Down:%v}", m, m, usage, down)
+	}
+	if k.Usage != usage || k.Down != down {
+		t.Fatalf("got Key{Usage:%#x Down:%v}, want Key{Usage:%#x Down:%v}", k.Usage, k.Down, usage, down)
+	}
+}
+
+func expectPointer(t *testing.T, ch <-chan wire.Message, x, y int32, buttons wire.Buttons) {
+	t.Helper()
+	m := nextInput(t, ch)
+	p, ok := m.(*wire.Pointer)
+	if !ok {
+		t.Fatalf("got %T %+v, want *wire.Pointer{X:%d Y:%d Buttons:%d}", m, m, x, y, buttons)
+	}
+	if p.X != x || p.Y != y || p.Buttons != buttons {
+		t.Fatalf("got Pointer{X:%d Y:%d Buttons:%d}, want Pointer{X:%d Y:%d Buttons:%d}", p.X, p.Y, p.Buttons, x, y, buttons)
+	}
+}
+
+func expectWheel(t *testing.T, ch <-chan wire.Message, dx, dy int32) {
+	t.Helper()
+	m := nextInput(t, ch)
+	w, ok := m.(*wire.Wheel)
+	if !ok {
+		t.Fatalf("got %T %+v, want *wire.Wheel{DX:%d DY:%d}", m, m, dx, dy)
+	}
+	if w.DX != dx || w.DY != dy {
+		t.Fatalf("got Wheel{DX:%d DY:%d}, want Wheel{DX:%d DY:%d}", w.DX, w.DY, dx, dy)
+	}
+}
+
+func startViewWithPicture(t *testing.T, env core.Environment) (*nsgotest.App, *Session, *wirePeer) {
+	t.Helper()
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(env))
+
+	// Picture 160x100 fits into 400x200 at x=[40, 360], y=[0, 200] (scale 2).
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		s.frames.mu.Lock()
+		ok := s.frames.shown != nil
+		s.frames.mu.Unlock()
+		return ok
+	})
+	return app, s, peer
+}
+
+func TestViewDesktopMouseClickAndDragIgnoreSynthesizedTouch(t *testing.T) {
+	for _, os := range []core.OS{core.OSMacOS, core.OSWindows, core.OSLinux} {
+		t.Run(string(os), func(t *testing.T) {
+			app, _, peer := startViewWithPicture(t, core.Environment{OS: os, Idiom: core.IdiomDesktop})
+
+			// Single left click plus any mouse-synthesized OnTouch (ID 0)
+			// must send only one press and one release (no double click).
+			app.MouseDownAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft)
+			expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+			app.MouseUpAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft)
+			expectPointer(t, peer.received, 80, 50, 0)
+			if os == core.OSMacOS {
+				// macOS leaves OnTouch nil so neither touches nor mouse-synthesized
+				// touches reach the view.
+				app.Touch("id:remote", core.Point{X: 200, Y: 100}).Lift()
+			} else {
+				// PressAt dispatches TouchStart/TouchEnd with finger ID 0.
+				app.PressAt("id:remote", core.Point{X: 200, Y: 100})
+			}
+			expectNoInput(t, peer.received, 50*time.Millisecond)
+
+			// Dragging with mouse plus mouse-synthesized ID 0 touch moves past
+			// touchSlop must not reset buttons mid-drag or send extra clicks.
+			app.MouseDownAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft)
+			expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+
+			app.DragAt("id:remote", core.Point{X: 200, Y: 100}, core.Point{X: 40, Y: 0})
+			expectNoInput(t, peer.received, 50*time.Millisecond)
+
+			app.HoverAt("id:remote", core.Point{X: 240, Y: 100})
+			expectPointer(t, peer.received, 100, 50, wire.ButtonLeft)
+
+			app.MouseUpAt("id:remote", core.Point{X: 240, Y: 100}, core.MouseButtonLeft)
+			expectPointer(t, peer.received, 100, 50, 0)
+			expectNoInput(t, peer.received, 50*time.Millisecond)
+		})
+	}
+}
+
+func TestFilterDesktopTouches(t *testing.T) {
+	// Mouse-only event (ID 0) is dropped.
+	if _, ok := filterDesktopTouches(core.TouchEvent{
+		Phase:   core.TouchStart,
+		Touches: []core.Touch{{ID: 0, Changed: true}},
+	}); ok {
+		t.Error("mouse-only touch event should be ignored")
+	}
+
+	// Real touch only (ID 1) is preserved.
+	realOnly := core.TouchEvent{
+		Phase:   core.TouchStart,
+		Touches: []core.Touch{{ID: 1, Changed: true}},
+	}
+	if got, ok := filterDesktopTouches(realOnly); !ok || len(got.Touches) != 1 || got.Touches[0].ID != 1 {
+		t.Errorf("real-only = (%+v, %v), want 1 touch ID 1", got, ok)
+	}
+
+	// Mouse changing while a real finger stays stationary is dropped.
+	if _, ok := filterDesktopTouches(core.TouchEvent{
+		Phase: core.TouchEnd,
+		Touches: []core.Touch{
+			{ID: 1, Changed: false},
+			{ID: 0, Changed: true},
+		},
+	}); ok {
+		t.Error("event where only mouse ID 0 changed should be ignored")
+	}
+
+	// Real finger changing while mouse is down strips ID 0 and keeps ID 1.
+	got, ok := filterDesktopTouches(core.TouchEvent{
+		Phase: core.TouchMove,
+		Touches: []core.Touch{
+			{ID: 0, Changed: false},
+			{ID: 1, Changed: true},
+		},
+	})
+	if !ok || len(got.Touches) != 1 || got.Touches[0].ID != 1 || !got.Touches[0].Changed {
+		t.Errorf("mixed touch = (%+v, %v), want only changed touch ID 1", got, ok)
+	}
+}
+
+func TestViewTouchTapByPlatform(t *testing.T) {
+	// Windows and Linux real touchscreen fingers (ID >= 1) still tap-click.
+	for _, os := range []core.OS{core.OSWindows, core.OSLinux} {
+		t.Run(string(os)+"_touchscreen", func(t *testing.T) {
+			app, _, peer := startViewWithPicture(t, core.Environment{OS: os, Idiom: core.IdiomDesktop})
+			f := app.Touch("id:remote", core.Point{X: 200, Y: 100})
+			if f.ID() != 1 {
+				t.Fatalf("touch finger ID = %d, want 1", f.ID())
+			}
+			f.Lift()
+
+			expectPointer(t, peer.received, 80, 50, 0)
+			expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+			expectPointer(t, peer.received, 80, 50, 0)
+			expectNoInput(t, peer.received, 50*time.Millisecond)
+		})
+	}
+
+	// iOS and Android keep all touches, including ID 0, unchanged.
+	for _, os := range []core.OS{core.OSIOS, core.OSAndroid} {
+		t.Run(string(os)+"_tap_id0", func(t *testing.T) {
+			app, _, peer := startViewWithPicture(t, core.Environment{OS: os, Idiom: core.IdiomPhone})
+			app.PressAt("id:remote", core.Point{X: 200, Y: 100})
+
+			expectPointer(t, peer.received, 80, 50, 0)
+			expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+			expectPointer(t, peer.received, 80, 50, 0)
+			expectNoInput(t, peer.received, 50*time.Millisecond)
+		})
+	}
+}
+
+func TestViewModifierCombinations(t *testing.T) {
+	t.Run("hidUsage_uppercase_fallback", func(t *testing.T) {
+		if got := hidUsage(core.KeyEvent{Key: "A", Modifiers: core.Modifiers{Shift: true}}); got != 0x04 {
+			t.Errorf("hidUsage(A) = %#x, want 0x04", got)
+		}
+		if got := hidUsage(core.KeyEvent{Key: "C", Modifiers: core.Modifiers{Shift: true}}); got != 0x06 {
+			t.Errorf("hidUsage(C) = %#x, want 0x06", got)
+		}
+	})
+
+	t.Run("chords_without_prior_modifier_keydown", func(t *testing.T) {
+		app, _, peer := startViewWithPicture(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+
+		// Ctrl+C without a prior Control KeyDown presses ControlLeft before C.
+		app.Key("ctrl+c")
+		expectKey(t, peer.received, 0xe0, true)
+		expectKey(t, peer.received, 0x06, true)
+		expectKey(t, peer.received, 0x06, false)
+
+		// Plain A clears the stale ControlLeft before pressing A.
+		app.Key("a")
+		expectKey(t, peer.received, 0xe0, false)
+		expectKey(t, peer.received, 0x04, true)
+		expectKey(t, peer.received, 0x04, false)
+
+		// Meta+C, Shift+A, Alt+F4 reconcile modifiers in turn.
+		app.Key("meta+c")
+		expectKey(t, peer.received, 0xe3, true)
+		expectKey(t, peer.received, 0x06, true)
+		expectKey(t, peer.received, 0x06, false)
+
+		app.Key("shift+a")
+		expectKey(t, peer.received, 0xe3, false)
+		expectKey(t, peer.received, 0xe1, true)
+		expectKey(t, peer.received, 0x04, true)
+		expectKey(t, peer.received, 0x04, false)
+
+		app.Key("alt+f4")
+		expectKey(t, peer.received, 0xe1, false)
+		expectKey(t, peer.received, 0xe2, true)
+		expectKey(t, peer.received, 0x3d, true)
+		expectKey(t, peer.received, 0x3d, false)
+
+		// Subsequent KeyUp/KeyDown without Alt releases AltLeft.
+		app.Key("escape")
+		expectKey(t, peer.received, 0xe2, false)
+		expectKey(t, peer.received, 0x29, true)
+		expectKey(t, peer.received, 0x29, false)
+		expectNoInput(t, peer.received, 50*time.Millisecond)
+	})
+
+	t.Run("modifier_held_before_focus", func(t *testing.T) {
+		dec := &fakeDecoders{codecs: []string{"h264"}}
+		s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{
+				Children: []core.Node{
+					core.View{
+						TestID:    "other",
+						Focusable: func() bool { return true },
+						OnKeyDown: func(core.KeyEvent) bool { return true },
+						Style:     core.Style{Width: core.Pt(10), Height: core.Pt(10)},
+					},
+					View{
+						Session: s,
+						TestID:  "remote",
+						Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+					},
+				},
+			}
+		}, nsgotest.Size(400, 210), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+		// Hold Control while another view has focus so View misses its KeyDown.
+		app.Focus("id:other")
+		app.KeyDown("ctrl")
+		expectNoInput(t, peer.received, 20*time.Millisecond)
+
+		// Focus View and press KeyC: View syncs ControlLeft before KeyC.
+		app.Focus("id:remote")
+		app.KeyCodeDown("KeyC")
+		app.KeyCodeUp("KeyC")
+		expectKey(t, peer.received, 0xe0, true)
+		expectKey(t, peer.received, 0x06, true)
+		expectKey(t, peer.received, 0x06, false)
+
+		// Release Control (delivered to id:other, which received its KeyDown)
+		// and press KeyA on View: View releases ControlLeft before KeyA.
+		app.KeyUp("ctrl")
+		app.KeyCodeDown("KeyA")
+		app.KeyCodeUp("KeyA")
+		expectKey(t, peer.received, 0xe0, false)
+		expectKey(t, peer.received, 0x04, true)
+		expectKey(t, peer.received, 0x04, false)
+		expectNoInput(t, peer.received, 50*time.Millisecond)
+	})
+
+	t.Run("right_side_modifiers_do_not_duplicate_left", func(t *testing.T) {
+		app, _, peer := startViewWithPicture(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+
+		for _, tc := range []struct {
+			code  string
+			usage uint16
+		}{
+			{"ControlRight", 0xe4},
+			{"ShiftRight", 0xe5},
+			{"AltRight", 0xe6},
+			{"MetaRight", 0xe7},
+		} {
+			app.KeyCodeDown(tc.code)
+			expectKey(t, peer.received, tc.usage, true)
+
+			app.KeyCodeDown("KeyA")
+			expectKey(t, peer.received, 0x04, true)
+
+			app.KeyCodeUp("KeyA")
+			expectKey(t, peer.received, 0x04, false)
+
+			app.KeyCodeUp(tc.code)
+			expectKey(t, peer.received, tc.usage, false)
+			expectNoInput(t, peer.received, 20*time.Millisecond)
+		}
+	})
+
+	t.Run("modifier_click_and_wheel", func(t *testing.T) {
+		app, _, peer := startViewWithPicture(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+
+		// Cmd+Click presses MetaLeft before pointer down, keeps it across
+		// modified mouse up, and releases it on an unmodified mouse move.
+		app.MouseDownAtWith("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft, core.Modifiers{Platform: true})
+		expectKey(t, peer.received, 0xe3, true)
+		expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+
+		app.MouseUpAtWith("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft, core.Modifiers{Platform: true})
+		expectPointer(t, peer.received, 80, 50, 0)
+
+		app.HoverAt("id:remote", core.Point{X: 240, Y: 100})
+		expectKey(t, peer.received, 0xe3, false)
+		expectPointer(t, peer.received, 100, 50, 0)
+
+		// Shift+Click where Shift is released before mouse up releases ShiftLeft.
+		app.MouseDownAtWith("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft, core.Modifiers{Shift: true})
+		expectKey(t, peer.received, 0xe1, true)
+		expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+
+		app.MouseUpAtWith("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft, core.Modifiers{})
+		expectKey(t, peer.received, 0xe1, false)
+		expectPointer(t, peer.received, 80, 50, 0)
+
+		// Ctrl+Wheel presses ControlLeft before wheel and releases it on unmodified wheel.
+		app.Wheel("id:remote", core.Point{X: 0, Y: 100}, core.Modifiers{Control: true})
+		expectKey(t, peer.received, 0xe0, true)
+		expectWheel(t, peer.received, 0, -120)
+
+		app.Wheel("id:remote", core.Point{X: 0, Y: -100}, core.Modifiers{})
+		expectKey(t, peer.received, 0xe0, false)
+		expectWheel(t, peer.received, 0, 120)
+		expectNoInput(t, peer.received, 50*time.Millisecond)
+	})
+}
+
+func TestViewDesktopAutoFocus(t *testing.T) {
+	for _, os := range []core.OS{core.OSMacOS, core.OSWindows, core.OSLinux} {
+		t.Run(string(os), func(t *testing.T) {
+			app, _, peer := startViewWithPicture(t, core.Environment{OS: os, Idiom: core.IdiomDesktop})
+			app.KeyCodeDown("KeyA")
+			app.KeyCodeUp("KeyA")
+			expectKey(t, peer.received, 0x04, true)
+			expectKey(t, peer.received, 0x04, false)
+		})
+	}
+}
