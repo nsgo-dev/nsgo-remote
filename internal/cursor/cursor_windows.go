@@ -15,6 +15,7 @@ var (
 
 	getCursorInfo = windows.User32.NewProc("GetCursorInfo")
 	getIconInfo   = windows.User32.NewProc("GetIconInfo")
+	loadCursor    = windows.User32.NewProc("LoadCursorW")
 	getDC         = windows.User32.NewProc("GetDC")
 	releaseDC     = windows.User32.NewProc("ReleaseDC")
 	getObject     = gdi32.NewProc("GetObjectW")
@@ -26,7 +27,11 @@ var (
 // about 60 times a second; Windows tells no one else when it moves.
 const pollInterval = 16 * time.Millisecond
 
-const cursorShowing = 1 // CURSOR_SHOWING
+const (
+	cursorShowing    = 0x1 // CURSOR_SHOWING
+	cursorSuppressed = 0x2 // CURSOR_SUPPRESSED
+	idcArrow         = 32512
+)
 
 type cursorInfo struct {
 	size   uint32
@@ -61,6 +66,12 @@ type winCursor struct {
 	handle  uintptr
 	x, y    int
 	visible bool
+
+	// Hooks for unit tests; nil uses the Win32 calls.
+	cursorInfoFn func() (cursorInfo, bool)
+	screenSizeFn func() (int, int)
+	loadArrowFn  func() uintptr
+	readShapeFn  func(uintptr) *server.CursorShape
 }
 
 // New returns the Windows cursor backend, which samples the cursor's handle
@@ -97,28 +108,83 @@ func (c *winCursor) Next(ctx context.Context) (server.CursorState, error) {
 	}
 }
 
-func (c *winCursor) sample() (server.CursorState, bool) {
+func (c *winCursor) getInfo() (cursorInfo, bool) {
+	if c.cursorInfoFn != nil {
+		return c.cursorInfoFn()
+	}
 	info := cursorInfo{size: uint32(unsafe.Sizeof(cursorInfo{}))}
+	r, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&info)))
+	return info, r != 0
+}
+
+func (c *winCursor) screenSize() (int, int) {
+	if c.screenSizeFn != nil {
+		return c.screenSizeFn()
+	}
+	return windows.ScreenSize()
+}
+
+func (c *winCursor) arrowHandle() uintptr {
+	if c.loadArrowFn != nil {
+		return c.loadArrowFn()
+	}
+	r, _, _ := loadCursor.Call(0, idcArrow)
+	return r
+}
+
+func (c *winCursor) shapeOf(h uintptr) *server.CursorShape {
+	if c.readShapeFn != nil {
+		return c.readShapeFn(h)
+	}
+	return readShape(h)
+}
+
+func (c *winCursor) sample() (server.CursorState, bool) {
 	var x, y int
 	visible := false
+	handle := c.handle
 	// It fails on the secure desktop, where the cursor is not the session's.
-	if r, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&info))); r != 0 {
-		w, h := windows.ScreenSize()
+	if info, ok := c.getInfo(); ok {
+		w, h := c.screenSize()
 		x, y = int(info.x), int(info.y)
-		visible = info.flags&cursorShowing != 0 && info.cursor != 0 && x >= 0 && y >= 0 && x < w && y < h
-		x, y = max(0, min(x, w-1)), max(0, min(y, h-1))
-	} else {
-		info.cursor = c.handle
+		flagVisible := info.flags&(cursorShowing|cursorSuppressed) != 0
+		inBounds := x >= 0 && y >= 0 && x < w && y < h
+		handle = info.cursor
+		if flagVisible && inBounds && handle == 0 {
+			handle = c.arrowHandle()
+		}
+		visible = flagVisible && inBounds && handle != 0
+		if w > 0 {
+			x = max(0, min(x, w-1))
+		}
+		if h > 0 {
+			y = max(0, min(y, h-1))
+		}
 	}
-	shapeChanged := !c.sent || info.cursor != c.handle
-	if !shapeChanged && x == c.x && y == c.y && visible == c.visible {
+	posChanged := !c.sent || x != c.x || y != c.y || visible != c.visible
+	shapeChanged := !c.sent || (handle != 0 && handle != c.handle)
+	if !shapeChanged && !posChanged {
 		return server.CursorState{}, false
 	}
 	var shape *server.CursorShape
-	if shapeChanged && info.cursor != 0 {
-		shape = readShape(info.cursor)
+	if shapeChanged {
+		if handle != 0 {
+			shape = c.shapeOf(handle)
+		}
+		if shape != nil {
+			c.handle = handle
+		} else if !c.sent {
+			if arrow := c.arrowHandle(); arrow != 0 && arrow != handle {
+				if shape = c.shapeOf(arrow); shape != nil {
+					c.handle = arrow
+				}
+			}
+		}
 	}
-	c.sent, c.handle = true, info.cursor
+	if !posChanged && shape == nil {
+		return server.CursorState{}, false
+	}
+	c.sent = true
 	c.x, c.y, c.visible = x, y, visible
 	return server.CursorState{Shape: shape, X: x, Y: y, Visible: visible}, true
 }
@@ -148,7 +214,10 @@ func readShape(cursor uintptr) *server.CursorShape {
 	} else {
 		// A monochrome cursor's mask is its AND bitmap over its XOR one.
 		h = mh / 2
-		pixels = monoToRGBA(mask[:w*h*4], mask[w*h*4:])
+		if w <= 0 || h <= 0 {
+			return nil
+		}
+		pixels = monoToRGBA(mask[:w*h*4], mask[w*h*4:], w, h)
 	}
 	if w <= 0 || h <= 0 {
 		return nil
@@ -210,18 +279,54 @@ func colorToRGBA(color, mask []byte) []byte {
 }
 
 // monoToRGBA turns a monochrome cursor's AND and XOR bitmaps into straight
-// RGBA. Pixels that invert the screen, which a picture cannot, become
-// black.
-func monoToRGBA(and, xor []byte) []byte {
-	out := make([]byte, len(and))
-	for i := 0; i < len(and); i += 4 {
+// RGBA. Pixels that invert the screen (a && x), which a picture cannot,
+// become black with a 1px white outline on adjacent transparent pixels so
+// I-beam and crosshair cursors remain visible on dark backgrounds.
+func monoToRGBA(and, xor []byte, w, h int) []byte {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	n := w * h * 4
+	out := make([]byte, n)
+	hasInvert := false
+	for i := 0; i < n; i += 4 {
 		a, x := and[i] != 0, xor[i] != 0
 		switch {
 		case a && !x: // the screen shows through
 		case !a && x:
 			out[i], out[i+1], out[i+2], out[i+3] = 255, 255, 255, 255
+		case a && x:
+			out[i+3] = 255
+			hasInvert = true
 		default:
 			out[i+3] = 255
+		}
+	}
+	if !hasInvert {
+		return out
+	}
+	for y := range h {
+		for x := range w {
+			idx := (y*w + x) * 4
+			if and[idx] == 0 || xor[idx] == 0 {
+				continue
+			}
+			for dy := -1; dy <= 1; dy++ {
+				ny := y + dy
+				if ny < 0 || ny >= h {
+					continue
+				}
+				for dx := -1; dx <= 1; dx++ {
+					nx := x + dx
+					if nx < 0 || nx >= w {
+						continue
+					}
+					ni := (ny*w + nx) * 4
+					if out[ni+3] == 0 {
+						out[ni], out[ni+1], out[ni+2], out[ni+3] = 255, 255, 255, 255
+					}
+				}
+			}
 		}
 	}
 	return out

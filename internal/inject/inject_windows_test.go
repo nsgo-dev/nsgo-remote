@@ -3,6 +3,8 @@ package inject
 import (
 	"testing"
 	"unsafe"
+
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // TestWinKeys checks that Windows takes every key of a full PC keyboard,
@@ -66,5 +68,37 @@ func TestInputLayout(t *testing.T) {
 	var k keyInput
 	if s, o := unsafe.Sizeof(k), unsafe.Offsetof(k.extra); s != 24 || o != 16 {
 		t.Errorf("KEYBDINPUT is %d bytes with dwExtraInfo at %d, want 24 and 16", s, o)
+	}
+	if s := unsafe.Sizeof(cursorInfo{}); s != 24 {
+		t.Errorf("CURSORINFO is %d bytes, want 24", s)
+	}
+}
+
+func TestPointerInputs(t *testing.T) {
+	// Normal visible cursor: only absolute move + button transition.
+	got := pointerInputs(100, 200, 1920, 1080, 0, server.ButtonLeft, false)
+	if len(got) != 2 {
+		t.Fatalf("len(inputs) = %d, want 2", len(got))
+	}
+	if got[0].mi.flags != mouseMove|mouseAbsolute || got[0].mi.dx != absolute(100, 1920) || got[0].mi.dy != absolute(200, 1080) {
+		t.Errorf("move = %+v, want absolute (%d,%d)", got[0].mi, absolute(100, 1920), absolute(200, 1080))
+	}
+	if got[1].mi.flags != leftDown {
+		t.Errorf("button = %+v, want leftDown", got[1].mi)
+	}
+
+	// Hidden/suppressed cursor: relative wake move precedes absolute move in the same batch.
+	got = pointerInputs(100, 200, 1920, 1080, server.ButtonLeft, 0, true)
+	if len(got) != 3 {
+		t.Fatalf("len(inputs) = %d, want 3", len(got))
+	}
+	if got[0].mi.flags != mouseMove || got[0].mi.dx != 1 || got[0].mi.dy != 0 {
+		t.Errorf("wake = %+v, want relative (1,0)", got[0].mi)
+	}
+	if got[1].mi.flags != mouseMove|mouseAbsolute || got[1].mi.dx != absolute(100, 1920) || got[1].mi.dy != absolute(200, 1080) {
+		t.Errorf("move = %+v, want absolute (%d,%d)", got[1].mi, absolute(100, 1920), absolute(200, 1080))
+	}
+	if got[2].mi.flags != leftUp {
+		t.Errorf("button = %+v, want leftUp", got[2].mi)
 	}
 }

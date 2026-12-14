@@ -162,7 +162,6 @@ type cursorSnapshot struct {
 	hotY    int
 	x, y    int
 	visible bool
-	hasImg  bool
 	seq     uint64
 }
 
@@ -179,7 +178,6 @@ func (fs *frameStore) cursor() cursorSnapshot {
 		x:       fs.cursorX,
 		y:       fs.cursorY,
 		visible: fs.cursorVisible && fs.cursorHasPos && fs.cursorImg != nil,
-		hasImg:  fs.cursorImg != nil,
 		seq:     fs.cursorSeq,
 	}
 }

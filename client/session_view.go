@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"math"
 	"net"
 	"os"
 	"sync"
@@ -69,9 +68,13 @@ type SessionView struct {
 	OnClose func()
 	// Overlay, when set, renders above View while connected.
 	Overlay func(cx *core.Scope, s *Session) core.Node
-	Style   core.Style
-	Class   string
-	TestID  string
+	// PictureScale, when set, scales the picture's size relative to the view
+	// by requesting a correspondingly smaller or larger server resolution.
+	// Values <= 0 or nil default to 1.
+	PictureScale func() float64
+	Style        core.Style
+	Class        string
+	TestID       string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -174,15 +177,12 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 	}
 
 	start := func(size core.Size) {
-		scale := float64(cx.Env().PixelRatio())
-		if scale <= 0 {
-			scale = 1
-		}
+		w, h, scale := requestedViewSize(size, float64(cx.Env().PixelRatio()), effectivePictureScale(v.PictureScale))
 		cfg := Config{
 			Decoders: v.Decoders,
 			Scale:    scale,
-			Width:    int(math.Round(float64(size.Width) * scale)),
-			Height:   int(math.Round(float64(size.Height) * scale)),
+			Width:    w,
+			Height:   h,
 		}
 		state.Set(SessionConnecting)
 		notify(SessionConnecting, nil)
@@ -241,7 +241,12 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				When: func() bool { return state.Get() == SessionConnected },
 				Then: func(cx *core.Scope) core.Node {
 					s := session.GetUntracked()
-					view := View{Session: s, TestID: "session", Style: core.Style{FlexGrow: 1}}
+					view := View{
+						Session:      s,
+						PictureScale: v.PictureScale,
+						TestID:       "session",
+						Style:        core.Style{FlexGrow: 1},
+					}
 					if v.Overlay == nil {
 						return view
 					}

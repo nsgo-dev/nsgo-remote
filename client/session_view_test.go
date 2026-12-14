@@ -328,3 +328,59 @@ func TestSessionViewCleanupCancelsDialAndClosesSession(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionViewPictureScale(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	var gotHelloMu sync.Mutex
+	var gotHello wire.View
+	received := make(chan wire.Message, 16)
+
+	var picScale *core.Signal[float64]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		picScale = core.NewSignal(cx, 2.0)
+		return SessionView{
+			TestID:       "remote",
+			Decoders:     dec,
+			PictureScale: picScale.Get,
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				cli, srv := net.Pipe()
+				go func() {
+					conn, hello, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					gotHelloMu.Lock()
+					gotHello = hello.View
+					gotHelloMu.Unlock()
+					for {
+						m, err := conn.Receive()
+						if err != nil {
+							return
+						}
+						received <- m
+					}
+				}()
+				return cli, nil
+			},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, PixelRatio: 2}))
+
+	app.WaitFor("id:session", sessionWait)
+
+	// Initial Hello.View: 400x200pt @ PixelRatio 2 / PictureScale 2 -> 400x200@2.
+	gotHelloMu.Lock()
+	hv := gotHello
+	gotHelloMu.Unlock()
+	if hv.Width != 400 || hv.Height != 200 || math.Abs(float64(hv.Scale)-2) > 1e-6 {
+		t.Errorf("initial Hello.View = %+v, want 400x200@2", hv)
+	}
+
+	// Updating PictureScale reactively sends Resize immediately without waiting 250ms.
+	app.Post(func() { picScale.Set(1.25) })
+	app.Settle()
+	v := nextMsg[*wire.View](t, received)
+	// 400*2/1.25 = 640, 200*2/1.25 = 320.
+	if v.Width != 640 || v.Height != 320 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("reactive PictureScale=1.25 resize = %+v, want 640x320@2", v)
+	}
+}

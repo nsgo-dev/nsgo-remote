@@ -61,3 +61,30 @@ func TestClicks(t *testing.T) {
 		}
 	}
 }
+
+func TestMacLoad(t *testing.T) {
+	if err := load(); err != nil {
+		t.Fatalf("load() failed: %v", err)
+	}
+}
+
+func TestPointerDelta(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prev    macos.Point
+		next    macos.Point
+		hasPrev bool
+		wantDX  int64
+		wantDY  int64
+	}{
+		{"first", macos.Point{}, macos.Point{X: 100, Y: 200}, false, 0, 0},
+		{"move", macos.Point{X: 100, Y: 200}, macos.Point{X: 112, Y: 195}, true, 12, -5},
+		{"retina_half_pt", macos.Point{X: 100, Y: 100}, macos.Point{X: 100.5, Y: 99.5}, true, 1, -1},
+		{"stationary", macos.Point{X: 50, Y: 60}, macos.Point{X: 50, Y: 60}, true, 0, 0},
+	} {
+		dx, dy := pointerDelta(tc.prev, tc.next, tc.hasPrev)
+		if dx != tc.wantDX || dy != tc.wantDY {
+			t.Errorf("%s: pointerDelta = (%d,%d), want (%d,%d)", tc.name, dx, dy, tc.wantDX, tc.wantDY)
+		}
+	}
+}

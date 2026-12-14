@@ -843,3 +843,118 @@ func TestViewDesktopAutoFocus(t *testing.T) {
 		})
 	}
 }
+
+func TestViewLocalCursorVisibility(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	// Initially no picture and no cursor: local cursor must remain visible.
+	if got := app.Find("id:remote").Style.Cursor; got == core.CursorNone {
+		t.Fatalf("initial cursor = %v, want local cursor visible", got)
+	}
+
+	// Cursor shape + visible position arrive BEFORE any picture frame:
+	// remote cursor cannot draw yet, so local cursor must stay visible.
+	cursorPixels := make([]byte, 4*4*4)
+	for i := 3; i < len(cursorPixels); i += 4 {
+		cursorPixels[i] = 255
+	}
+	peer.conn.Send(&wire.CursorShape{Width: 4, Height: 4, HotX: 0, HotY: 0, Pixels: cursorPixels})
+	peer.conn.Send(&wire.CursorPosition{X: 20, Y: 20, Visible: true})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		return s.frames.cursor().visible
+	})
+	app.Advance(16 * time.Millisecond)
+	if got := app.Find("id:remote").Style.Cursor; got == core.CursorNone {
+		t.Fatalf("cursor before first picture = %v, want local cursor visible", got)
+	}
+
+	// Once a picture frame arrives, remote cursor is drawable -> hide local cursor.
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		return app.Find("id:remote").Style.Cursor == core.CursorNone
+	})
+
+	// When the server hides the cursor (e.g. typing, secure desktop), restore local cursor.
+	peer.conn.Send(&wire.CursorPosition{X: 20, Y: 20, Visible: false})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		return app.Find("id:remote").Style.Cursor != core.CursorNone
+	})
+
+	// When the server shows the cursor again, hide local cursor again.
+	peer.conn.Send(&wire.CursorPosition{X: 25, Y: 25, Visible: true})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		return app.Find("id:remote").Style.Cursor == core.CursorNone
+	})
+}
+
+func TestViewPictureScale(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	// Initial connect matches 400x200pt @ PixelRatio 2, PictureScale 1 -> 800x400@2.
+	s, peer := connectPipe(t, dec, Config{Width: 800, Height: 400, Scale: 2})
+
+	var picScale *core.Signal[float64]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		picScale = core.NewSignal(cx, 1.0)
+		return View{
+			Session:      s,
+			PictureScale: picScale.Get,
+			TestID:       "remote",
+			Style:        core.Style{FlexGrow: 1},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, PixelRatio: 2}))
+
+	// Changing PictureScale while box size is unchanged must send Resize immediately
+	// without waiting for resizeSettleDelay.
+	app.Post(func() { picScale.Set(2.0) })
+	app.Settle()
+	v := nextMsg[*wire.View](t, peer.received)
+	if v.Width != 400 || v.Height != 200 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("PictureScale=2 resize = %+v, want 400x200@2", v)
+	}
+
+	// Non-positive PictureScale falls back to 1.0 immediately.
+	app.Post(func() { picScale.Set(0) })
+	app.Settle()
+	v = nextMsg[*wire.View](t, peer.received)
+	if v.Width != 800 || v.Height != 400 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("PictureScale=0 resize = %+v, want 800x400@2", v)
+	}
+
+	// Fractional PictureScale rounds to nearest integer, keeping Scale=2.
+	app.Post(func() { picScale.Set(1.5) })
+	app.Settle()
+	v = nextMsg[*wire.View](t, peer.received)
+	if v.Width != 533 || v.Height != 267 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("PictureScale=1.5 resize = %+v, want 533x267@2", v)
+	}
+
+	// Box resize still uses resizeSettleDelay and divides by the active PictureScale (1.5).
+	app.Resize(600, 300)
+	app.Advance(100 * time.Millisecond)
+	select {
+	case m := <-peer.received:
+		if _, ok := m.(*wire.View); ok {
+			t.Fatalf("unexpected View before box resize settled: %+v", m)
+		}
+	default:
+	}
+	app.Advance(resizeSettleDelay)
+	v = nextMsg[*wire.View](t, peer.received)
+	// 600*2/1.5 = 800, 300*2/1.5 = 400.
+	if v.Width != 800 || v.Height != 400 || math.Abs(float64(v.Scale)-2) > 1e-6 {
+		t.Errorf("settled box resize with PictureScale=1.5 = %+v, want 800x400@2", v)
+	}
+}
