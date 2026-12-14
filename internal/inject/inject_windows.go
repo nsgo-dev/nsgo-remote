@@ -9,7 +9,11 @@ import (
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
-var sendInput = windows.User32.NewProc("SendInput")
+var (
+	sendInput     = windows.User32.NewProc("SendInput")
+	getCursorInfo = windows.User32.NewProc("GetCursorInfo")
+	setCursorPos  = windows.User32.NewProc("SetCursorPos")
+)
 
 // INPUT's type, and the KEYBDINPUT and MOUSEINPUT flags of WinUser.h.
 const (
@@ -24,7 +28,17 @@ const (
 	leftDown, leftUp         = 0x2, 0x4
 	rightDown, rightUp       = 0x8, 0x10
 	middleDown, middleUp     = 0x20, 0x40
+
+	cursorShowing = 0x1 // CURSOR_SHOWING
 )
+
+// cursorInfo is CURSORINFO.
+type cursorInfo struct {
+	size   uint32
+	flags  uint32
+	cursor uintptr
+	x, y   int32
+}
 
 // mouseInput is MOUSEINPUT, the largest of INPUT's union.
 type mouseInput struct {
@@ -87,11 +101,18 @@ func New() (server.Injector, error) {
 	return &winInjector{}, nil
 }
 
-func send(inputs ...input) {
+func send(inputs ...input) uint32 {
 	if len(inputs) == 0 {
-		return
+		return 0
 	}
-	sendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+	r, _, _ := sendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
+	return uint32(r)
+}
+
+func cursorHidden() bool {
+	info := cursorInfo{size: uint32(unsafe.Sizeof(cursorInfo{}))}
+	r, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&info)))
+	return r != 0 && info.flags&cursorShowing == 0
 }
 
 // Key sends the key's scan code, so the server's layout gives it meaning as
@@ -137,8 +158,30 @@ func (in *winInjector) Text(text string) {
 // nothing comes between the move and the clicks.
 func (in *winInjector) Pointer(x, y int, pressed server.Buttons) {
 	w, h := windows.ScreenSize()
-	inputs := []input{mouse(mouseInput{dx: absolute(x, w), dy: absolute(y, h), flags: mouseMove | mouseAbsolute})}
-	changed := pressed ^ in.buttons
+	inputs := pointerInputs(x, y, w, h, in.buttons, pressed, cursorHidden())
+	in.buttons = pressed
+	if send(inputs...) == 0 {
+		if w > 0 {
+			x = max(0, min(x, w-1))
+		}
+		if h > 0 {
+			y = max(0, min(y, h-1))
+		}
+		setCursorPos.Call(uintptr(x), uintptr(y))
+	}
+}
+
+// pointerInputs builds the SendInput batch for moving to (x, y) on a w×h
+// screen and applying button changes. When wakeCursor is true, a 1-pixel
+// relative move precedes the absolute move so Windows unhides a vanished or
+// suppressed cursor before landing on (x, y).
+func pointerInputs(x, y, w, h int, prev, pressed server.Buttons, wakeCursor bool) []input {
+	inputs := make([]input, 0, 2+len(buttonFlags))
+	if wakeCursor {
+		inputs = append(inputs, mouse(mouseInput{dx: 1, dy: 0, flags: mouseMove}))
+	}
+	inputs = append(inputs, mouse(mouseInput{dx: absolute(x, w), dy: absolute(y, h), flags: mouseMove | mouseAbsolute}))
+	changed := pressed ^ prev
 	for _, b := range buttonFlags {
 		if changed&b.button == 0 {
 			continue
@@ -149,8 +192,7 @@ func (in *winInjector) Pointer(x, y int, pressed server.Buttons) {
 		}
 		inputs = append(inputs, mouse(mouseInput{data: b.data, flags: flags}))
 	}
-	in.buttons = pressed
-	send(inputs...)
+	return inputs
 }
 
 // absolute returns the coordinate Windows maps to pixel v of a side size

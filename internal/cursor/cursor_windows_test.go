@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 func TestColorToRGBA(t *testing.T) {
@@ -25,11 +27,160 @@ func TestColorToRGBA(t *testing.T) {
 func TestMonoToRGBA(t *testing.T) {
 	black, white := []byte{0, 0, 0, 0}, []byte{255, 255, 255, 255}
 	join := func(px ...[]byte) []byte { return bytes.Join(px, nil) }
-	got := monoToRGBA(join(white, black, black, white), join(black, black, white, white))
+
+	// All four AND/XOR pixel kinds in a 4x1 strip; XOR-invert is next to white (not transparent).
+	got := monoToRGBA(join(white, black, black, white), join(black, black, white, white), 4, 1)
 	want := join([]byte{0, 0, 0, 0}, []byte{0, 0, 0, 255}, []byte{255, 255, 255, 255}, []byte{0, 0, 0, 255})
 	if !bytes.Equal(got, want) {
-		t.Errorf("monoToRGBA = %v, want %v", got, want)
+		t.Errorf("monoToRGBA 4x1 = %v, want %v", got, want)
 	}
+
+	// Single XOR-invert pixel in center of a 3x3 transparent grid gets a 1px white outline.
+	and3 := make([]byte, 3*3*4)
+	xor3 := make([]byte, 3*3*4)
+	for i := 0; i < len(and3); i += 4 {
+		copy(and3[i:i+4], white) // transparent (a=1, x=0)
+	}
+	center := (1*3 + 1) * 4
+	copy(xor3[center:center+4], white) // center is XOR-invert (a=1, x=1)
+
+	got3 := monoToRGBA(and3, xor3, 3, 3)
+	for y := range 3 {
+		for x := range 3 {
+			i := (y*3 + x) * 4
+			px := got3[i : i+4]
+			if x == 1 && y == 1 {
+				if !bytes.Equal(px, []byte{0, 0, 0, 255}) {
+					t.Errorf("center (%d,%d) = %v, want opaque black", x, y, px)
+				}
+			} else if !bytes.Equal(px, []byte{255, 255, 255, 255}) {
+				t.Errorf("outline (%d,%d) = %v, want opaque white", x, y, px)
+			}
+		}
+	}
+
+	// 1px outline does not bleed past distance 1 and preserves existing opaque black pixels.
+	and5 := make([]byte, 5*5*4)
+	xor5 := make([]byte, 5*5*4)
+	for i := 0; i < len(and5); i += 4 {
+		copy(and5[i:i+4], white)
+	}
+	// Put an opaque black pixel (!a && !x) at (1, 2) and XOR-invert (a && x) at (2, 2).
+	copy(and5[(2*5+1)*4:], black)
+	copy(xor5[(2*5+2)*4:], white)
+	got5 := monoToRGBA(and5, xor5, 5, 5)
+	if px := got5[(2*5+1)*4 : (2*5+1)*4+4]; !bytes.Equal(px, []byte{0, 0, 0, 255}) {
+		t.Errorf("existing opaque black at (1,2) = %v, want opaque black", px)
+	}
+	if px := got5[(2*5+3)*4 : (2*5+3)*4+4]; !bytes.Equal(px, []byte{255, 255, 255, 255}) {
+		t.Errorf("adjacent transparent at (3,2) = %v, want white outline", px)
+	}
+	if px := got5[(2*5+4)*4 : (2*5+4)*4+4]; !bytes.Equal(px, []byte{0, 0, 0, 0}) {
+		t.Errorf("distance-2 pixel at (4,2) = %v, want transparent", px)
+	}
+}
+
+func TestWinCursorSample(t *testing.T) {
+	arrow := uintptr(100)
+	ibeam := uintptr(200)
+	arrowShape := &server.CursorShape{Width: 1, Height: 1, Pixels: []byte{255, 255, 255, 255}}
+	ibeamShape := &server.CursorShape{Width: 1, Height: 1, Pixels: []byte{0, 0, 0, 255}}
+
+	t.Run("suppressed_and_null_handle_fallback", func(t *testing.T) {
+		cur := &winCursor{
+			screenSizeFn: func() (int, int) { return 1920, 1080 },
+			loadArrowFn:  func() uintptr { return arrow },
+			readShapeFn: func(h uintptr) *server.CursorShape {
+				if h == arrow {
+					return arrowShape
+				}
+				return nil
+			},
+			cursorInfoFn: func() (cursorInfo, bool) {
+				return cursorInfo{flags: cursorSuppressed, cursor: 0, x: 50, y: 60}, true
+			},
+		}
+		st, ok := cur.sample()
+		if !ok || !st.Visible || st.X != 50 || st.Y != 60 || st.Shape != arrowShape {
+			t.Fatalf("sample = (%+v, %v), want visible arrow at (50,60)", st, ok)
+		}
+	})
+
+	t.Run("first_send_readShape_failure_falls_back_and_retries", func(t *testing.T) {
+		allowIbeam := false
+		cur := &winCursor{
+			screenSizeFn: func() (int, int) { return 1920, 1080 },
+			loadArrowFn:  func() uintptr { return arrow },
+			readShapeFn: func(h uintptr) *server.CursorShape {
+				if h == arrow {
+					return arrowShape
+				}
+				if h == ibeam && allowIbeam {
+					return ibeamShape
+				}
+				return nil
+			},
+			cursorInfoFn: func() (cursorInfo, bool) {
+				return cursorInfo{flags: cursorShowing, cursor: ibeam, x: 10, y: 20}, true
+			},
+		}
+		// First send: ibeam read fails -> falls back to arrow, handle records arrow so ibeam is retried.
+		st, ok := cur.sample()
+		if !ok || !st.Visible || st.Shape != arrowShape {
+			t.Fatalf("first sample = (%+v, %v), want fallback arrowShape", st, ok)
+		}
+		if cur.handle != arrow {
+			t.Fatalf("handle = %d, want %d", cur.handle, arrow)
+		}
+		// Still failing and position unchanged -> no redundant update.
+		if _, ok := cur.sample(); ok {
+			t.Fatal("expected no update while shape read keeps failing at same position")
+		}
+		// Transient failure clears -> ibeam shape is retried and sent.
+		allowIbeam = true
+		st, ok = cur.sample()
+		if !ok || st.Shape != ibeamShape {
+			t.Fatalf("retry sample = (%+v, %v), want ibeamShape", st, ok)
+		}
+		if cur.handle != ibeam {
+			t.Fatalf("handle = %d, want %d", cur.handle, ibeam)
+		}
+	})
+
+	t.Run("later_readShape_failure_keeps_previous_handle", func(t *testing.T) {
+		curHandle := arrow
+		allowIbeam := false
+		cur := &winCursor{
+			screenSizeFn: func() (int, int) { return 1920, 1080 },
+			loadArrowFn:  func() uintptr { return arrow },
+			readShapeFn: func(h uintptr) *server.CursorShape {
+				if h == arrow {
+					return arrowShape
+				}
+				if h == ibeam && allowIbeam {
+					return ibeamShape
+				}
+				return nil
+			},
+			cursorInfoFn: func() (cursorInfo, bool) {
+				return cursorInfo{flags: cursorShowing, cursor: curHandle, x: 10, y: 20}, true
+			},
+		}
+		if st, ok := cur.sample(); !ok || st.Shape != arrowShape {
+			t.Fatalf("initial sample = (%+v, %v), want arrowShape", st, ok)
+		}
+		curHandle = ibeam
+		if _, ok := cur.sample(); ok {
+			t.Fatal("expected no update when later shape read fails at same position")
+		}
+		if cur.handle != arrow {
+			t.Fatalf("handle updated to %d on nil readShape, want %d", cur.handle, arrow)
+		}
+		allowIbeam = true
+		if st, ok := cur.sample(); !ok || st.Shape != ibeamShape {
+			t.Fatalf("retry sample = (%+v, %v), want ibeamShape", st, ok)
+		}
+	})
 }
 
 func TestWindowsCursor(t *testing.T) {

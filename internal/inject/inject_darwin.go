@@ -17,17 +17,20 @@ var ErrPermission = errors.New("inject: macOS drops the input until NSGo Remote,
 	"is allowed in System Settings > Privacy & Security > Accessibility; allow it and start it again")
 
 var (
-	cgPreflightPostEventAccess  func() bool
-	cgRequestPostEventAccess    func() bool
-	cgEventSourceCreate         func(state int32) uintptr
-	cgEventCreateKeyboardEvent  func(source uintptr, key uint16, down bool) uintptr
-	cgEventKeyboardSetUnicode   func(event uintptr, n uint, s *uint16)
-	cgEventCreateMouseEvent     func(source uintptr, kind uint32, at macos.Point, button uint32) uintptr
-	cgEventCreateScrollWheel    func(source uintptr, units, count uint32, wheel1, wheel2, wheel3 int32) uintptr
-	cgEventGetFlags             func(event uintptr) uint64
-	cgEventSetFlags             func(event uintptr, flags uint64)
-	cgEventSetIntegerValueField func(event uintptr, field uint32, value int64)
-	cgEventPost                 func(tap uint32, event uintptr)
+	cgPreflightPostEventAccess                     func() bool
+	cgRequestPostEventAccess                       func() bool
+	cgEventSourceCreate                            func(state int32) uintptr
+	cgEventSourceSetLocalEventsSuppressionInterval func(source uintptr, seconds float64)
+	cgEventCreateKeyboardEvent                     func(source uintptr, key uint16, down bool) uintptr
+	cgEventKeyboardSetUnicode                      func(event uintptr, n uint, s *uint16)
+	cgEventCreateMouseEvent                        func(source uintptr, kind uint32, at macos.Point, button uint32) uintptr
+	cgEventCreateScrollWheel                       func(source uintptr, units, count uint32, wheel1, wheel2, wheel3 int32) uintptr
+	cgEventGetFlags                                func(event uintptr) uint64
+	cgEventSetFlags                                func(event uintptr, flags uint64)
+	cgEventSetIntegerValueField                    func(event uintptr, field uint32, value int64)
+	cgEventPost                                    func(tap uint32, event uintptr)
+	cgAssociateMouseAndMouseCursorPosition         func(connected bool) int32
+	cgWarpMouseCursorPosition                      func(at macos.Point) int32
 
 	loadOnce sync.Once
 	loadErr  error
@@ -39,17 +42,20 @@ func load() error {
 			return
 		}
 		loadErr = macos.Bind(macos.CoreGraphics, map[string]any{
-			"CGPreflightPostEventAccess":      &cgPreflightPostEventAccess,
-			"CGRequestPostEventAccess":        &cgRequestPostEventAccess,
-			"CGEventSourceCreate":             &cgEventSourceCreate,
-			"CGEventCreateKeyboardEvent":      &cgEventCreateKeyboardEvent,
-			"CGEventKeyboardSetUnicodeString": &cgEventKeyboardSetUnicode,
-			"CGEventCreateMouseEvent":         &cgEventCreateMouseEvent,
-			"CGEventCreateScrollWheelEvent2":  &cgEventCreateScrollWheel,
-			"CGEventGetFlags":                 &cgEventGetFlags,
-			"CGEventSetFlags":                 &cgEventSetFlags,
-			"CGEventSetIntegerValueField":     &cgEventSetIntegerValueField,
-			"CGEventPost":                     &cgEventPost,
+			"CGPreflightPostEventAccess":                     &cgPreflightPostEventAccess,
+			"CGRequestPostEventAccess":                       &cgRequestPostEventAccess,
+			"CGEventSourceCreate":                            &cgEventSourceCreate,
+			"CGEventSourceSetLocalEventsSuppressionInterval": &cgEventSourceSetLocalEventsSuppressionInterval,
+			"CGEventCreateKeyboardEvent":                     &cgEventCreateKeyboardEvent,
+			"CGEventKeyboardSetUnicodeString":                &cgEventKeyboardSetUnicode,
+			"CGEventCreateMouseEvent":                        &cgEventCreateMouseEvent,
+			"CGEventCreateScrollWheelEvent2":                 &cgEventCreateScrollWheel,
+			"CGEventGetFlags":                                &cgEventGetFlags,
+			"CGEventSetFlags":                                &cgEventSetFlags,
+			"CGEventSetIntegerValueField":                    &cgEventSetIntegerValueField,
+			"CGEventPost":                                    &cgEventPost,
+			"CGAssociateMouseAndMouseCursorPosition":         &cgAssociateMouseAndMouseCursorPosition,
+			"CGWarpMouseCursorPosition":                      &cgWarpMouseCursorPosition,
 		}, nil)
 	})
 	return loadErr
@@ -63,6 +69,8 @@ const (
 
 	fieldClickState   = 1
 	fieldButtonNumber = 3
+	fieldDeltaX       = 4 // kCGMouseEventDeltaX
+	fieldDeltaY       = 5 // kCGMouseEventDeltaY
 
 	flagShift, flagControl, flagOption, flagCommand   = 0x20000, 0x40000, 0x80000, 0x100000
 	flagNumericPad, flagSecondaryFn, flagNonCoalesced = 0x200000, 0x800000, 0x100
@@ -89,6 +97,7 @@ type macInjector struct {
 	mods    Modifiers
 	buttons server.Buttons
 	at      macos.Point
+	hasAt   bool
 	clicks  clicks
 	// wheel keeps the wheel's fractions of a point, in 120ths.
 	wheelX, wheelY int
@@ -104,8 +113,12 @@ func New() (server.Injector, error) {
 		return nil, ErrPermission
 	}
 	interval := macos.Preference("com.apple.mouse.doubleClickThreshold", 0.5)
+	source := cgEventSourceCreate(hidSystemState)
+	if source != 0 {
+		cgEventSourceSetLocalEventsSuppressionInterval(source, 0)
+	}
 	return &macInjector{
-		source: cgEventSourceCreate(hidSystemState),
+		source: source,
 		clicks: clicks{interval: time.Duration(interval * float64(time.Second))},
 	}, nil
 }
@@ -184,11 +197,18 @@ func (in *macInjector) Text(text string) {
 // Pointer moves the pointer to a pixel of the main display, the picture,
 // and presses and releases the buttons that changed there.
 func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
-	in.at = point(x, y)
+	next := point(x, y)
+	dx, dy := pointerDelta(in.at, next, in.hasAt)
+	moved := !in.hasAt || next != in.at
+	in.at, in.hasAt = next, true
 	changed := pressed ^ in.buttons
 	if changed == 0 {
-		in.move()
+		in.warp()
+		in.move(dx, dy)
 		return
+	}
+	if moved {
+		in.warp()
 	}
 	for i, b := range buttons {
 		if changed&b == 0 {
@@ -222,8 +242,20 @@ func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 	}
 }
 
+func (in *macInjector) warp() {
+	cgAssociateMouseAndMouseCursorPosition(true)
+	cgWarpMouseCursorPosition(in.at)
+}
+
+func pointerDelta(prev, next macos.Point, hasPrev bool) (dx, dy int64) {
+	if !hasPrev {
+		return 0, 0
+	}
+	return int64(math.Round(next.X - prev.X)), int64(math.Round(next.Y - prev.Y))
+}
+
 // move posts a move, or a drag of the first button held.
-func (in *macInjector) move() {
+func (in *macInjector) move(dx, dy int64) {
 	kind, button := uint32(mouseMoved), 0
 	for i, b := range buttons {
 		if in.buttons&b != 0 {
@@ -241,6 +273,8 @@ func (in *macInjector) move() {
 	if ev == 0 {
 		return
 	}
+	cgEventSetIntegerValueField(ev, fieldDeltaX, dx)
+	cgEventSetIntegerValueField(ev, fieldDeltaY, dy)
 	if kind != mouseMoved {
 		cgEventSetIntegerValueField(ev, fieldButtonNumber, int64(button))
 	}

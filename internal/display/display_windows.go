@@ -66,7 +66,8 @@ type devMode struct {
 //
 // Windows' modes have no scale: its own setting per monitor picks the scale
 // of each resolution, and setting a scale writes the registry, so the server
-// matches the view's size alone and reports the scale Windows gives.
+// scales the client's requested physical size by winScale/clientScale to match
+// logical UI size against the monitor's existing DPI.
 type winDisplays struct{}
 
 // New returns the backend of this system's displays.
@@ -166,7 +167,7 @@ func (winDisplays) Modes() (map[string]Mode, error) {
 }
 
 // Follow sets the primary display's mode, the display sessions show.
-func (winDisplays) Follow(width, height int, _ float64) error {
+func (winDisplays) Follow(width, height int, clientScale float64) error {
 	for _, a := range adapters() {
 		if !a.primary {
 			continue
@@ -175,14 +176,27 @@ func (winDisplays) Follow(width, height int, _ float64) error {
 		if !ok {
 			return fmt.Errorf("display: %s has no mode", a.id)
 		}
+		targetW, targetH := scaledTarget(width, height, clientScale, scale(cur))
 		modes, dms := a.modes(cur)
-		i := Closest(modes, modeOf(cur), width, height, 0)
+		i := Closest(modes, modeOf(cur), targetW, targetH, 0)
 		if i < 0 || modes[i] == modeOf(cur) {
 			return nil
 		}
 		return set(a, dms[i])
 	}
 	return fmt.Errorf("display: no primary display")
+}
+
+// scaledTarget adjusts a client's requested physical pixel size (at
+// clientScale) to the resolution that preserves logical UI size on a Windows
+// monitor whose own DPI scale is winScale.
+func scaledTarget(width, height int, clientScale, winScale float64) (int, int) {
+	if width <= 0 || height <= 0 || clientScale <= 0 || winScale <= 0 {
+		return width, height
+	}
+	targetW := max(1, int(math.Round(float64(width)*winScale/clientScale)))
+	targetH := max(1, int(math.Round(float64(height)*winScale/clientScale)))
+	return targetW, targetH
 }
 
 // Set sets display id's size and refresh rate, leaving its scale to

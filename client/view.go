@@ -25,11 +25,15 @@ const maxZoom = 5.0
 // drag holds the left button, two fingers scroll and a pinch zooms the
 // picture, which a pinch back out and a new view size restore.
 type View struct {
-	Session  *Session
-	Style    core.Style
-	Class    string
-	Children []core.Node
-	TestID   string
+	Session *Session
+	// PictureScale, when set, scales the picture's size relative to the view
+	// by requesting a correspondingly smaller or larger server resolution.
+	// Values <= 0 or nil default to 1.
+	PictureScale func() float64
+	Style        core.Style
+	Class        string
+	Children     []core.Node
+	TestID       string
 }
 
 type frameRef struct {
@@ -43,6 +47,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 	box := core.NewSignal(cx, core.Size{})
 	frame := core.NewSignal(cx, frameRef{})
 	cursor := core.NewSignal(cx, cursorSnapshot{})
+	hideLocalCursor := core.NewSignal(cx, false)
 	// zoom is how far a pinch zoomed the picture in, placed at origin.
 	zoom := core.NewSignal(cx, zoomed{scale: 1})
 	var ref core.Ref
@@ -70,13 +75,25 @@ func (v View) Render(cx *core.Scope) core.Node {
 		if s == nil {
 			return
 		}
+		curFrame := frame.GetUntracked()
 		if img, changed := s.frames.present(); changed {
-			ver := frame.GetUntracked().version + 1
-			frame.Set(frameRef{img: img, version: ver})
+			curFrame = frameRef{img: img, version: curFrame.version + 1}
+			frame.Set(curFrame)
 		}
+		curCursor := cursor.GetUntracked()
 		if c := s.frames.cursor(); c.seq != lastCursorSq {
 			lastCursorSq = c.seq
+			curCursor = c
 			cursor.Set(c)
+		}
+		pw, ph := 0, 0
+		if curFrame.img != nil {
+			b := curFrame.img.Rect
+			pw, ph = b.Dx(), b.Dy()
+		}
+		wantHide := curCursor.visible && curCursor.img != nil && pw > 0 && ph > 0
+		if hideLocalCursor.GetUntracked() != wantHide {
+			hideLocalCursor.Set(wantHide)
 		}
 	}
 
@@ -99,23 +116,37 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 		stopFrame = cx.RequestAnimationFrame(loop)
 
+		var (
+			lastBox      core.Size
+			hasBox       bool
+			lastPicScale float64
+		)
 		cx.Effect(func() {
 			sz := box.Get()
-			scale := float64(cx.Env().PixelRatio())
-			if scale <= 0 {
-				scale = 1
-			}
-			w := int(math.Round(float64(sz.Width) * scale))
-			h := int(math.Round(float64(sz.Height) * scale))
+			pixelRatio := float64(cx.Env().PixelRatio())
+			picScale := effectivePictureScale(v.PictureScale)
+			w, h, scale := requestedViewSize(sz, pixelRatio, picScale)
 			if w <= 0 || h <= 0 {
 				return
 			}
+			boxChanged := !hasBox || sz != lastBox
+			picScaleChanged := hasBox && picScale != lastPicScale
+			lastBox, hasBox, lastPicScale = sz, true, picScale
+
 			zoom.Set(zoomed{scale: 1})
 			if stopResize != nil {
 				stopResize()
 				stopResize = nil
 			}
 			if w == lastW && h == lastH && scale == lastScale {
+				return
+			}
+			if picScaleChanged && !boxChanged {
+				if stopped {
+					return
+				}
+				lastW, lastH, lastScale = w, h, scale
+				_ = s.Resize(w, h, scale)
 				return
 			}
 			targetW, targetH, targetScale := w, h, scale
@@ -308,7 +339,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		StyleFunc: func() core.Style {
 			c := cursor.Get()
 			pw, ph := picSize(true)
-			if !c.visible || pw <= 0 || ph <= 0 {
+			if !c.visible || c.img == nil || pw <= 0 || ph <= 0 {
 				return core.Style{Position: core.Absolute, Width: core.Pt(0), Height: core.Pt(0)}
 			}
 			cb := cursorBounds(placed(true), pw, ph, c)
@@ -366,7 +397,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		Class: v.Class,
 		StyleFunc: func() core.Style {
 			st := baseStyle
-			if cursor.Get().hasImg {
+			if hideLocalCursor.Get() {
 				st.Cursor = core.CursorNone
 			}
 			return st
@@ -431,6 +462,34 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		OnBlur: releaseAll,
 	}
+}
+
+// effectivePictureScale returns fn() when positive and finite, otherwise 1.
+func effectivePictureScale(fn func() float64) float64 {
+	if fn == nil {
+		return 1
+	}
+	if s := fn(); s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {
+		return s
+	}
+	return 1
+}
+
+// requestedViewSize converts a view's logical size, pixel ratio and picture
+// scale into the wire.View dimensions and scale.
+func requestedViewSize(sz core.Size, pixelRatio, picScale float64) (w, h int, scale float64) {
+	if pixelRatio <= 0 {
+		pixelRatio = 1
+	}
+	if picScale <= 0 || math.IsNaN(picScale) || math.IsInf(picScale, 0) {
+		picScale = 1
+	}
+	if sz.Width <= 0 || sz.Height <= 0 {
+		return 0, 0, pixelRatio
+	}
+	w = max(1, int(math.Round(float64(sz.Width)*pixelRatio/picScale)))
+	h = max(1, int(math.Round(float64(sz.Height)*pixelRatio/picScale)))
+	return w, h, pixelRatio
 }
 
 // fitRect fits a picture of picW×picH pixels into box preserving its aspect
