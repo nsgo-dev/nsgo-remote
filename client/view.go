@@ -81,6 +81,14 @@ func (v View) Render(cx *core.Scope) core.Node {
 	}
 
 	if s != nil {
+		if isDesktopOS(cx.Env().OS()) {
+			cx.Post(func() {
+				if !stopped {
+					ref.Focus()
+				}
+			})
+		}
+
 		var loop func(time.Time)
 		loop = func(time.Time) {
 			if stopped {
@@ -176,6 +184,45 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 		lastPX, lastPY, hasLastPos = px, py, true
 		_ = s.Pointer(px, py, buttons)
+	}
+
+	syncModifiers := func(mods core.Modifiers, skipUsage uint16) {
+		if s == nil {
+			return
+		}
+		families := [4]struct {
+			left, right uint16
+			active      bool
+		}{
+			{0xe0, 0xe4, mods.Control},
+			{0xe1, 0xe5, mods.Shift},
+			{0xe2, 0xe6, mods.Alt},
+			{0xe3, 0xe7, mods.Platform},
+		}
+		for _, f := range families {
+			if skipUsage == f.left || skipUsage == f.right || f.active {
+				continue
+			}
+			if _, ok := heldKeys[f.left]; ok {
+				delete(heldKeys, f.left)
+				_ = s.Key(f.left, false)
+			}
+			if _, ok := heldKeys[f.right]; ok {
+				delete(heldKeys, f.right)
+				_ = s.Key(f.right, false)
+			}
+		}
+		for _, f := range families {
+			if skipUsage == f.left || skipUsage == f.right || !f.active {
+				continue
+			}
+			_, leftHeld := heldKeys[f.left]
+			_, rightHeld := heldKeys[f.right]
+			if !leftHeld && !rightHeld {
+				heldKeys[f.left] = struct{}{}
+				_ = s.Key(f.left, true)
+			}
+		}
 	}
 
 	releaseAll := func() {
@@ -292,6 +339,28 @@ func (v View) Render(cx *core.Scope) core.Node {
 	children = append(children, surface)
 	children = append(children, v.Children...)
 
+	var onTouch func(core.TouchEvent)
+	if cx.Env().OS() != core.OSMacOS {
+		onTouch = func(e core.TouchEvent) {
+			if s == nil {
+				return
+			}
+			os := cx.Env().OS()
+			if os == core.OSWindows || os == core.OSLinux {
+				var ok bool
+				if e, ok = filterDesktopTouches(e); !ok {
+					return
+				}
+			}
+			// iPhones and iPads give views no keys, so a touch leaves the
+			// focus, and the software keyboard, where they are.
+			if e.Phase == core.TouchStart && os != core.OSIOS {
+				ref.Focus()
+			}
+			touches.handle(e)
+		}
+	}
+
 	return core.View{
 		Ref:   &ref,
 		Class: v.Class,
@@ -310,41 +379,36 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		OnMouseDown: func(e core.MouseButtonEvent) {
 			ref.Focus()
+			syncModifiers(e.Modifiers, 0)
 			buttons |= mouseButton(e.Button)
 			sendPointer(e.Position)
 		},
 		OnMouseUp: func(e core.MouseButtonEvent) {
+			syncModifiers(e.Modifiers, 0)
 			buttons &^= mouseButton(e.Button)
 			sendPointer(e.Position)
 		},
 		OnMouseMove: func(e core.MouseEvent) {
+			syncModifiers(e.Modifiers, 0)
 			sendPointer(e.Position)
 		},
 		OnWheel: func(e core.WheelEvent) {
 			if s == nil {
 				return
 			}
+			syncModifiers(e.Modifiers, 0)
 			dx, dy := wheelDelta(e.Delta)
 			if dx != 0 || dy != 0 {
 				_ = s.Wheel(dx, dy)
 			}
 		},
-		OnTouch: func(e core.TouchEvent) {
-			if s == nil {
-				return
-			}
-			// iPhones and iPads give views no keys, so a touch leaves the
-			// focus, and the software keyboard, where they are.
-			if e.Phase == core.TouchStart && cx.Env().OS() != core.OSIOS {
-				ref.Focus()
-			}
-			touches.handle(e)
-		},
+		OnTouch: onTouch,
 		OnKeyDown: func(e core.KeyEvent) bool {
 			if s == nil {
 				return false
 			}
 			if usage := hidUsage(e); usage != 0 {
+				syncModifiers(e.Modifiers, usage)
 				heldKeys[usage] = struct{}{}
 				_ = s.Key(usage, true)
 				return true
@@ -363,6 +427,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				delete(heldKeys, usage)
 				_ = s.Key(usage, false)
 			}
+			syncModifiers(e.Modifiers, 0)
 		},
 		OnBlur: releaseAll,
 	}
@@ -482,4 +547,40 @@ func wheelDelta(delta core.Point) (dx, dy int) {
 	dx = int(math.Round(float64(delta.X) * 120.0 / wheelNotchPoints))
 	dy = int(math.Round(-float64(delta.Y) * 120.0 / wheelNotchPoints))
 	return dx, dy
+}
+
+func isDesktopOS(os core.OS) bool {
+	return os == core.OSMacOS || os == core.OSWindows || os == core.OSLinux
+}
+
+// filterDesktopTouches removes the mouse-synthesized finger (ID 0) that
+// NSGo's desktop backends report alongside real touchscreen fingers (ID >= 1),
+// returning false when no real touch changed in e.
+func filterDesktopTouches(e core.TouchEvent) (core.TouchEvent, bool) {
+	hasMouse := false
+	for _, t := range e.Touches {
+		if t.ID == 0 {
+			hasMouse = true
+			break
+		}
+	}
+	if !hasMouse {
+		return e, len(e.Touches) > 0
+	}
+	kept := make([]core.Touch, 0, len(e.Touches)-1)
+	anyChanged := false
+	for _, t := range e.Touches {
+		if t.ID == 0 {
+			continue
+		}
+		if t.Changed {
+			anyChanged = true
+		}
+		kept = append(kept, t)
+	}
+	if len(kept) == 0 || !anyChanged {
+		return core.TouchEvent{}, false
+	}
+	e.Touches = kept
+	return e, true
 }
