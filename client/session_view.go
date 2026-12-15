@@ -72,6 +72,9 @@ type SessionView struct {
 	// by requesting a correspondingly smaller or larger server resolution.
 	// Values <= 0 or nil default to 1.
 	PictureScale func() float64
+	// InvertScroll, when set and returning true, negates mouse wheel deltas
+	// sent to the server.
+	InvertScroll func() bool
 	Style        core.Style
 	Class        string
 	TestID       string
@@ -244,6 +247,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 					view := View{
 						Session:      s,
 						PictureScale: v.PictureScale,
+						InvertScroll: v.InvertScroll,
 						TestID:       "session",
 						Style:        core.Style{FlexGrow: 1},
 					}
