@@ -958,3 +958,52 @@ func TestViewPictureScale(t *testing.T) {
 		t.Errorf("settled box resize with PictureScale=1.5 = %+v, want 800x400@2", v)
 	}
 }
+
+func TestViewInvertScroll(t *testing.T) {
+	t.Run("nil_keeps_default_direction", func(t *testing.T) {
+		app, _, peer := startViewWithPicture(t, core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop})
+
+		app.Wheel("id:remote", core.Point{X: 50, Y: 100}, core.Modifiers{})
+		expectWheel(t, peer.received, 60, -120)
+
+		app.Wheel("id:remote", core.Point{X: -25, Y: -50}, core.Modifiers{})
+		expectWheel(t, peer.received, -30, 60)
+	})
+
+	t.Run("dynamic_signal_toggle", func(t *testing.T) {
+		dec := &fakeDecoders{codecs: []string{"h264"}}
+		s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+		var invert *core.Signal[bool]
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			invert = core.NewSignal(cx, false)
+			return View{
+				Session:      s,
+				InvertScroll: invert.Get,
+				TestID:       "remote",
+				Style:        core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+			}
+		}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+		// InvertScroll returning false keeps default wheel direction.
+		app.Wheel("id:remote", core.Point{X: 50, Y: 100}, core.Modifiers{})
+		expectWheel(t, peer.received, 60, -120)
+
+		// Toggle to true: both horizontal (dx) and vertical (dy) deltas are negated.
+		app.Post(func() { invert.Set(true) })
+		app.Settle()
+
+		app.Wheel("id:remote", core.Point{X: 50, Y: 100}, core.Modifiers{})
+		expectWheel(t, peer.received, -60, 120)
+
+		app.Wheel("id:remote", core.Point{X: -25, Y: -50}, core.Modifiers{})
+		expectWheel(t, peer.received, 30, -60)
+
+		// Toggle back to false: restores default wheel direction.
+		app.Post(func() { invert.Set(false) })
+		app.Settle()
+
+		app.Wheel("id:remote", core.Point{X: 50, Y: 100}, core.Modifiers{})
+		expectWheel(t, peer.received, 60, -120)
+	})
+}

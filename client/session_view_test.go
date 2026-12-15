@@ -384,3 +384,47 @@ func TestSessionViewPictureScale(t *testing.T) {
 		t.Errorf("reactive PictureScale=1.25 resize = %+v, want 640x320@2", v)
 	}
 }
+
+func TestSessionViewInvertScroll(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	received := make(chan wire.Message, 16)
+
+	var invert *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		invert = core.NewSignal(cx, true)
+		return SessionView{
+			TestID:       "remote",
+			Decoders:     dec,
+			InvertScroll: invert.Get,
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				cli, srv := net.Pipe()
+				go func() {
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					for {
+						m, err := conn.Receive()
+						if err != nil {
+							return
+						}
+						received <- m
+					}
+				}()
+				return cli, nil
+			},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+	app.WaitFor("id:session", sessionWait)
+
+	// InvertScroll=true negates both dx and dy on the inner View.
+	app.Wheel("id:session", core.Point{X: 50, Y: 100}, core.Modifiers{})
+	expectWheel(t, received, -60, 120)
+
+	// Toggling InvertScroll to false restores default wheel direction.
+	app.Post(func() { invert.Set(false) })
+	app.Settle()
+	app.Wheel("id:session", core.Point{X: 50, Y: 100}, core.Modifiers{})
+	expectWheel(t, received, 60, -120)
+}

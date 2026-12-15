@@ -30,6 +30,9 @@ type View struct {
 	// by requesting a correspondingly smaller or larger server resolution.
 	// Values <= 0 or nil default to 1.
 	PictureScale func() float64
+	// InvertScroll, when set and returning true, negates mouse wheel deltas
+	// sent to the server.
+	InvertScroll func() bool
 	Style        core.Style
 	Class        string
 	Children     []core.Node
@@ -429,6 +432,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			syncModifiers(e.Modifiers, 0)
 			dx, dy := wheelDelta(e.Delta)
+			if v.InvertScroll != nil && core.Untracked(cx, v.InvertScroll) {
+				dx, dy = -dx, -dy
+			}
 			if dx != 0 || dy != 0 {
 				_ = s.Wheel(dx, dy)
 			}
