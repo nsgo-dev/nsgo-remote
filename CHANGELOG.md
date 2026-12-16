@@ -17,3 +17,4 @@
 - Public headless `host` package with `Host.Serve` for caller-provided streams and reusable `client.SessionView` component (#51 by @oneo-me).
 - Reliable remote cursor visibility and hardware pointer movement on macOS and Windows, plus Windows DPI-aware resolution following and reactive `PictureScale` on `client.View` and `client.SessionView` (#53 by @oneo-me).
 - Optional `InvertScroll` callback on `client.View` and `client.SessionView` to negate mouse wheel deltas (#54 by @oneo-me).
+- Windows secure-desktop following, GDI fallback, display wake and Ctrl+Alt+Del (SAS), plus macOS sleeping-display wake and locked-screen loopback Screen Sharing with in-band unlock authentication (#55 by @oneo-me).
