@@ -44,6 +44,13 @@ const (
 	uoiName        = 2          // UOI_NAME
 	maximumAllowed = 0x02000000 // MAXIMUM_ALLOWED
 
+	// desktopFallbackAccess is used if OpenInputDesktop rejects MAXIMUM_ALLOWED.
+	desktopReadObjects    = 0x0001
+	desktopWriteObjects   = 0x0080
+	desktopSwitchDesktop  = 0x0100
+	genericRead           = 0x80000000
+	desktopFallbackAccess = desktopReadObjects | desktopWriteObjects | desktopSwitchDesktop | genericRead
+
 	esSystemRequired  = 0x00000001 // ES_SYSTEM_REQUIRED
 	esDisplayRequired = 0x00000002 // ES_DISPLAY_REQUIRED
 )
@@ -172,6 +179,21 @@ func attachInputDesktop(ops desktopOps) (name string, changed bool, err error) {
 	return inputName, true, nil
 }
 
+func openInputDesktopWithFallback(open func(access uintptr) (uintptr, error)) (uintptr, error) {
+	h, err := open(maximumAllowed)
+	if h != 0 {
+		return h, nil
+	}
+	h2, err2 := open(desktopFallbackAccess)
+	if h2 != 0 {
+		return h2, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return 0, err2
+}
+
 // AttachInputDesktop attaches the calling OS thread to the active input
 // desktop (such as Default, Winlogon, or Screen-saver). The caller must stay
 // locked to its OS thread (runtime.LockOSThread). When the thread is already
@@ -179,11 +201,13 @@ func attachInputDesktop(ops desktopOps) (name string, changed bool, err error) {
 func AttachInputDesktop() (name string, changed bool, err error) {
 	return attachInputDesktop(desktopOps{
 		openInput: func() (uintptr, error) {
-			h, _, err := openInputDesktop.Call(0, 0, maximumAllowed)
-			if h == 0 {
-				return 0, err
-			}
-			return h, nil
+			return openInputDesktopWithFallback(func(access uintptr) (uintptr, error) {
+				h, _, err := openInputDesktop.Call(0, 0, access)
+				if h == 0 {
+					return 0, err
+				}
+				return h, nil
+			})
 		},
 		current: CurrentThreadDesktop,
 		name:    desktopName,
