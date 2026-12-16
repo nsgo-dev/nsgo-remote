@@ -270,13 +270,15 @@ type macCapturer struct {
 	streamEr error
 	ready    chan struct{}
 
-	bridge   *rfb.Bridge
-	lockPoll time.Duration // 0 uses modePollInterval
+	bridge      *rfb.Bridge
+	lockPoll    time.Duration // 0 uses modePollInterval
+	permChecked bool
 
 	// Hooks for unit tests; nil uses ScreenCaptureKit.
-	nativeStartFn func(ctx context.Context) error
-	nativeNextFn  func(ctx context.Context) (*Frame, error)
-	nativeStopFn  func()
+	checkPermissionFn func() bool
+	nativeStartFn     func(ctx context.Context) error
+	nativeNextFn      func(ctx context.Context) (*Frame, error)
+	nativeStopFn      func()
 }
 
 var _ server.AuthAware = (*macCapturer)(nil)
@@ -288,15 +290,50 @@ func New() (server.Capturer, error) {
 }
 
 // NewWithBridge returns the macOS ScreenCaptureKit capturer paired with a
-// shared loopback RFB bridge used while the macOS screen is locked.
+// shared loopback RFB bridge used while the macOS screen is locked. When the
+// screen is already locked (or at the Login Window), the Screen Recording TCC
+// check is deferred until the first unlocked native capture.
 func NewWithBridge(bridge *rfb.Bridge) (server.Capturer, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
-	if !cgPreflightScreenCaptureAccess() && !cgRequestScreenCaptureAccess() {
-		return nil, ErrPermission
+	return newCapturerWithBridge(bridge, nil)
+}
+
+func newCapturerWithBridge(bridge *rfb.Bridge, checkPerm func() bool) (*macCapturer, error) {
+	c := &macCapturer{
+		ready:             make(chan struct{}, 1),
+		bridge:            bridge,
+		checkPermissionFn: checkPerm,
 	}
-	return &macCapturer{ready: make(chan struct{}, 1), bridge: bridge}, nil
+	if bridge == nil || !bridge.IsLocked() {
+		if err := c.ensurePermission(); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+func (c *macCapturer) ensurePermission() error {
+	c.mu.Lock()
+	checked := c.permChecked
+	c.mu.Unlock()
+	if checked {
+		return nil
+	}
+	var ok bool
+	if c.checkPermissionFn != nil {
+		ok = c.checkPermissionFn()
+	} else {
+		ok = cgPreflightScreenCaptureAccess() || cgRequestScreenCaptureAccess()
+	}
+	if !ok {
+		return ErrPermission
+	}
+	c.mu.Lock()
+	c.permChecked = true
+	c.mu.Unlock()
+	return nil
 }
 
 // SetAuthRequester forwards the session's credential requester to the lock
@@ -343,6 +380,15 @@ func (c *macCapturer) Next(ctx context.Context) (server.Frame, error) {
 		}
 
 		if c.nativeNextFn != nil {
+			if c.checkPermissionFn != nil {
+				if err := c.ensurePermission(); err != nil {
+					if c.bridge != nil && c.bridge.IsLocked() {
+						continue
+					}
+					c.stop()
+					return nil, err
+				}
+			}
 			if c.nativeStartFn != nil {
 				if err := c.nativeStartFn(ctx); err != nil {
 					if c.bridge != nil && c.bridge.IsLocked() {
@@ -503,6 +549,10 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 		return nil
 	}
 	c.mu.Unlock()
+
+	if err := c.ensurePermission(); err != nil {
+		return err
+	}
 
 	_ = macos.WakeDisplay()
 

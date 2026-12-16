@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"sync/atomic"
@@ -178,5 +179,65 @@ func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for RFB PointerEvent")
+	}
+}
+
+func TestMacInjectorDeferredTCCPreflightWhenLocked(t *testing.T) {
+	// 1. Unlocked at init: preflight runs eagerly and fails with ErrPermission if denied.
+	var eagerChecks atomic.Int32
+	unlockedBridge := rfb.NewBridge(rfb.BridgeConfig{IsLocked: func() bool { return false }})
+	if _, err := newInjectorWithBridge(unlockedBridge, func() bool {
+		eagerChecks.Add(1)
+		return false
+	}, func() {}); !errors.Is(err, ErrPermission) {
+		t.Fatalf("unlocked newInjectorWithBridge err = %v, want ErrPermission", err)
+	}
+	if eagerChecks.Load() != 1 {
+		t.Fatalf("eagerChecks = %d, want 1", eagerChecks.Load())
+	}
+
+	// 2. Locked at init: preflight & native source init are deferred.
+	var locked atomic.Bool
+	locked.Store(true)
+	var allowPerm atomic.Bool
+	var checks, inits atomic.Int32
+	bridge := rfb.NewBridge(rfb.BridgeConfig{IsLocked: locked.Load})
+
+	in, err := newInjectorWithBridge(bridge, func() bool {
+		checks.Add(1)
+		return allowPerm.Load()
+	}, func() {
+		inits.Add(1)
+	})
+	if err != nil {
+		t.Fatalf("locked newInjectorWithBridge failed: %v", err)
+	}
+	if checks.Load() != 0 || inits.Load() != 0 {
+		t.Fatalf("expected deferred TCC while locked, got checks=%d inits=%d", checks.Load(), inits.Load())
+	}
+
+	// Input while locked (before RFB connects) does not trigger native TCC.
+	in.Key(KeyA, true)
+	in.Text("hi")
+	in.Pointer(10, 20, server.ButtonLeft)
+	in.Wheel(0, 120)
+	if checks.Load() != 0 || inits.Load() != 0 {
+		t.Fatalf("locked input triggered native TCC: checks=%d inits=%d", checks.Load(), inits.Load())
+	}
+
+	// 3. Unlock with permission denied -> checks TCC, skips native init.
+	locked.Store(false)
+	in.Key(KeyA, true)
+	if checks.Load() != 1 || inits.Load() != 0 || in.nativeReady {
+		t.Fatalf("denied unlock state: checks=%d inits=%d ready=%v", checks.Load(), inits.Load(), in.nativeReady)
+	}
+
+	// 4. Grant permission -> lazily initializes native state once.
+	allowPerm.Store(true)
+	if !in.ensureNative() || !in.ensureNative() {
+		t.Fatal("ensureNative failed after granting permission")
+	}
+	if checks.Load() != 2 || inits.Load() != 1 || !in.nativeReady {
+		t.Fatalf("granted unlock state: checks=%d inits=%d ready=%v", checks.Load(), inits.Load(), in.nativeReady)
 	}
 }
