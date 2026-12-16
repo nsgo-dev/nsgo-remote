@@ -33,6 +33,9 @@ type Host struct {
 	OnChange func()
 	// OnError, when set, hears a session that ended with an error.
 	OnError func(err error)
+	// SendSAS, when set, handles a client's Secure Attention Sequence
+	// (Ctrl+Alt+Del) request instead of the platform injector.
+	SendSAS func()
 
 	initMu   sync.Mutex
 	srv      *server.Server
@@ -159,6 +162,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 			cfg.Display = j
 		} else if cfg.Display == nil {
 			cfg.Display = noopDisplay{}
+		}
+		if h.SendSAS != nil {
+			cfg.SendSAS = h.SendSAS
 		}
 		h.srv = server.New(cfg)
 	}

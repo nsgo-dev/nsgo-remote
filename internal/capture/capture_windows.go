@@ -40,19 +40,54 @@ const (
 	// minFrameInterval is just under a 60 Hz display's frame, so each of
 	// its frames passes while faster displays are held near 60 fps.
 	minFrameInterval = 15 * time.Millisecond
+	// gdiFrameInterval caps GDI fallback capture on secure desktops at ~30 fps.
+	gdiFrameInterval = 33 * time.Millisecond
 	// retryInterval is how long Next waits to duplicate the desktop again
 	// after Windows took it away, as for a mode change or the secure desktop.
 	retryInterval = 100 * time.Millisecond
+	// desktopCheckInterval bounds how often capture polls for desktop switches
+	// (Default <-> Winlogon <-> Screen-saver) during idle timeouts or GDI fallback.
+	desktopCheckInterval = 250 * time.Millisecond
+	// dxgiRetryInterval is how often GDI fallback retries DXGI Desktop
+	// Duplication so returning to Default restores hardware capture seamlessly.
+	dxgiRetryInterval = 500 * time.Millisecond
 )
+
+// frameSource is an active DXGI duplication; mocked in unit tests.
+type frameSource interface {
+	frame(mu *sync.Mutex) (*Frame, error)
+	close()
+}
 
 // winCapturer duplicates the primary monitor's desktop with DXGI Desktop
 // Duplication, which leaves the cursor out of the picture, and converts it
-// to NV12 on the GPU with a compute shader.
+// to NV12 on the GPU with a compute shader. On secure desktops where DXGI
+// DuplicateOutput is unavailable, it falls back to GDI capture on the active
+// input desktop while periodically retrying DXGI.
 type winCapturer struct {
 	// mu serializes the immediate context between Next and frames' Done.
 	mu   sync.Mutex
-	dup  *duplication
+	dup  frameSource
 	last time.Time
+
+	worker        *windows.DesktopThread
+	started       bool
+	gdiFallback   bool
+	lastDeskCheck time.Time
+	nextDXGIRetry time.Time
+
+	// Hooks for unit tests; nil uses the Win32 and DXGI calls.
+	attachDesktopFn func() (string, bool, error)
+	wakeDisplayFn   func()
+	duplicateFn     func() (frameSource, error)
+	screenSizeFn    func() (int, int)
+	gdiFrameFn      func(w, h int) (*Frame, error)
+	nowFn           func() time.Time
+	minInterval     time.Duration
+	gdiInterval     time.Duration
+	retryDelay      time.Duration
+	deskCheckDelay  time.Duration
+	dxgiRetryDelay  time.Duration
 }
 
 // New returns the Windows capturer. It fails in session 0, which has no
@@ -67,69 +102,282 @@ func New() (server.Capturer, error) {
 	return &winCapturer{}, nil
 }
 
-// Next returns the desktop once it changes, at most about 60 times a
-// second, waiting until ctx is done. It duplicates the desktop on the first
-// call of a session and again whenever Windows takes the duplication away,
-// as a display mode change does, and lets it go when ctx is done.
-func (c *winCapturer) Next(ctx context.Context) (server.Frame, error) {
-	if wait := time.Until(c.last.Add(minFrameInterval)); wait > 0 {
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
+func (c *winCapturer) now() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
+func (c *winCapturer) frameInterval() time.Duration {
+	if c.gdiFallback {
+		if c.gdiInterval > 0 {
+			return c.gdiInterval
 		}
+		return gdiFrameInterval
+	}
+	if c.minInterval > 0 {
+		return c.minInterval
+	}
+	return minFrameInterval
+}
+
+func (c *winCapturer) retryInterval() time.Duration {
+	if c.retryDelay > 0 {
+		return c.retryDelay
+	}
+	return retryInterval
+}
+
+func (c *winCapturer) desktopCheckInterval() time.Duration {
+	if c.deskCheckDelay > 0 {
+		return c.deskCheckDelay
+	}
+	return desktopCheckInterval
+}
+
+func (c *winCapturer) dxgiRetryInterval() time.Duration {
+	if c.dxgiRetryDelay > 0 {
+		return c.dxgiRetryDelay
+	}
+	return dxgiRetryInterval
+}
+
+func (c *winCapturer) attachDesktop() (string, bool, error) {
+	if c.attachDesktopFn != nil {
+		return c.attachDesktopFn()
+	}
+	return windows.AttachInputDesktop()
+}
+
+func (c *winCapturer) wakeDisplay() {
+	if c.wakeDisplayFn != nil {
+		c.wakeDisplayFn()
+		return
+	}
+	windows.WakeDisplay()
+}
+
+func (c *winCapturer) openDuplicate() (frameSource, error) {
+	if c.duplicateFn != nil {
+		return c.duplicateFn()
+	}
+	return duplicate()
+}
+
+func (c *winCapturer) screenSize() (int, int) {
+	if c.screenSizeFn != nil {
+		return c.screenSizeFn()
+	}
+	return windows.ScreenSize()
+}
+
+func (c *winCapturer) gdiFrame(w, h int) (*Frame, error) {
+	if c.gdiFrameFn != nil {
+		return c.gdiFrameFn(w, h)
+	}
+	return screenFrame(w, h)
+}
+
+// Next returns the desktop once it changes, at most about 60 times a
+// second (or ~30 fps in GDI fallback), waiting until ctx is done. It
+// duplicates the desktop on the first call of a session, follows active
+// desktop switches (Default, Winlogon, Screen-saver) on a dedicated OS
+// thread, and releases the duplication and thread when ctx is done.
+func (c *winCapturer) Next(ctx context.Context) (server.Frame, error) {
+	if err := ctx.Err(); err != nil {
+		c.stop()
+		return nil, err
+	}
+	if !c.last.IsZero() {
+		if wait := c.frameInterval() - c.now().Sub(c.last); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				c.stop()
+				return nil, ctx.Err()
+			}
+		}
+	}
+	if !c.started {
+		c.worker = windows.NewDesktopThread()
+		c.worker.Do(func() {
+			c.wakeDisplay()
+			_, _, _ = c.attachDesktop()
+			c.lastDeskCheck = c.now()
+		})
+		c.started = true
 	}
 	for {
 		if err := ctx.Err(); err != nil {
 			c.stop()
 			return nil, err
 		}
-		c.mu.Lock()
-		f, err := c.next()
-		c.mu.Unlock()
+		var (
+			f     *Frame
+			delay time.Duration
+			err   error
+		)
+		c.worker.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			f, delay, err = c.step()
+		})
 		if f != nil {
-			c.last = f.CapturedAt
+			if c.nowFn != nil {
+				c.last = c.now()
+			} else {
+				c.last = f.CapturedAt
+			}
 			return f, nil
 		}
 		if err != nil {
-			if !lost(err) {
-				c.stop()
-				return nil, err
-			}
+			c.stop()
+			return nil, err
+		}
+		if delay > 0 {
+			t := time.NewTimer(delay)
 			select {
-			case <-time.After(retryInterval):
+			case <-t.C:
 			case <-ctx.Done():
+				t.Stop()
+				c.stop()
+				return nil, ctx.Err()
 			}
 		}
 	}
 }
 
-// next returns the desktop if it changed within acquireTimeout, opening the
-// duplication first if there is none. Errors that lose the duplication
-// close it.
-func (c *winCapturer) next() (*Frame, error) {
-	if c.dup == nil {
-		d, err := duplicate()
-		if err != nil {
-			return nil, err
+// step runs one capture iteration on the locked OS thread with c.mu held.
+func (c *winCapturer) step() (*Frame, time.Duration, error) {
+	if c.dup != nil {
+		f, err := c.dup.frame(&c.mu)
+		if f != nil {
+			return f, 0, nil
 		}
-		c.dup = d
-	}
-	f, err := c.dup.frame(&c.mu)
-	if err != nil && err != errWaitTimeout {
+		if err == nil || err == errWaitTimeout {
+			now := c.now()
+			if now.Sub(c.lastDeskCheck) >= c.desktopCheckInterval() {
+				c.lastDeskCheck = now
+				if _, changed, _ := c.attachDesktop(); changed {
+					c.dup.close()
+					c.dup = nil
+				}
+			}
+			return nil, 0, nil
+		}
 		c.dup.close()
 		c.dup = nil
-		return nil, err
+		if !lost(err) {
+			return nil, 0, err
+		}
+		c.lastDeskCheck = c.now()
+		if _, changed, _ := c.attachDesktop(); changed {
+			// Desktop switched: recreate immediately without waiting.
+			return nil, 0, nil
+		}
+		return nil, c.retryInterval(), nil
 	}
-	return f, nil
+
+	now := c.now()
+	deskChanged := false
+	if !c.gdiFallback || now.Sub(c.lastDeskCheck) >= c.desktopCheckInterval() {
+		c.lastDeskCheck = now
+		_, deskChanged, _ = c.attachDesktop()
+	}
+
+	if !c.gdiFallback || deskChanged || !now.Before(c.nextDXGIRetry) {
+		f, delay, err, fellBack := c.tryDXGI(deskChanged)
+		if !fellBack {
+			return f, delay, err
+		}
+	}
+
+	// GDI fallback on the attached input desktop.
+	w, h := c.screenSize()
+	w, h = w&^1, h&^1
+	if w > 0 && h > 0 {
+		if f, err := c.gdiFrame(w, h); err == nil && f != nil {
+			return f, 0, nil
+		}
+	}
+	return nil, c.retryInterval(), nil
+}
+
+// tryDXGI attempts to open a DXGI duplication and acquire its first frame.
+// When DuplicateOutput fails with a recoverable error (such as E_ACCESSDENIED
+// or DXGI_ERROR_UNSUPPORTED on a secure desktop), it enables GDI fallback and
+// returns fellBack == true.
+func (c *winCapturer) tryDXGI(deskChanged bool) (f *Frame, delay time.Duration, err error, fellBack bool) {
+	d, derr := c.openDuplicate()
+	if derr != nil {
+		if !lost(derr) {
+			return nil, 0, derr, false
+		}
+		if !deskChanged {
+			c.lastDeskCheck = c.now()
+			if _, changed, _ := c.attachDesktop(); changed {
+				if d2, derr2 := c.openDuplicate(); derr2 == nil {
+					d, derr = d2, nil
+				} else if !lost(derr2) {
+					return nil, 0, derr2, false
+				}
+			}
+		}
+		if derr != nil {
+			c.gdiFallback = true
+			c.nextDXGIRetry = c.now().Add(c.dxgiRetryInterval())
+			return nil, 0, nil, true
+		}
+	}
+	c.dup = d
+	c.gdiFallback = false
+	f, ferr := c.dup.frame(&c.mu)
+	if f != nil {
+		return f, 0, nil, false
+	}
+	if ferr == nil || ferr == errWaitTimeout {
+		return nil, 0, nil, false
+	}
+	c.dup.close()
+	c.dup = nil
+	if !lost(ferr) {
+		return nil, 0, ferr, false
+	}
+	c.lastDeskCheck = c.now()
+	if _, changed, _ := c.attachDesktop(); changed {
+		return nil, 0, nil, false
+	}
+	return nil, c.retryInterval(), nil, false
 }
 
 func (c *winCapturer) stop() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.dup != nil {
-		c.dup.close()
-		c.dup = nil
+	if c.worker != nil {
+		c.worker.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.dup != nil {
+				c.dup.close()
+				c.dup = nil
+			}
+		})
+		c.worker.Stop()
+		c.worker = nil
+	} else {
+		c.mu.Lock()
+		if c.dup != nil {
+			c.dup.close()
+			c.dup = nil
+		}
+		c.mu.Unlock()
 	}
+	c.started = false
+	c.gdiFallback = false
+	c.last = time.Time{}
+	c.lastDeskCheck = time.Time{}
+	c.nextDXGIRetry = time.Time{}
 }
 
 // lost reports errors after which duplicating the desktop again can work:
@@ -140,7 +388,7 @@ func lost(err error) bool {
 		return false
 	}
 	switch hr {
-	case errAccessLost, errAccessDenied, errNotAvailable, errSessionDisconnect, errDeviceRemoved, errDeviceReset:
+	case errAccessLost, errAccessDenied, errUnsupported, errNotAvailable, errSessionDisconnect, errDeviceRemoved, errDeviceReset:
 		return true
 	}
 	return false

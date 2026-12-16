@@ -23,9 +23,14 @@ var (
 	deleteObject  = gdi32.NewProc("DeleteObject")
 )
 
-// pollInterval is how often the cursor is sampled while a session runs,
-// about 60 times a second; Windows tells no one else when it moves.
-const pollInterval = 16 * time.Millisecond
+const (
+	// pollInterval is how often the cursor is sampled while a session runs,
+	// about 60 times a second; Windows tells no one else when it moves.
+	pollInterval = 16 * time.Millisecond
+	// desktopCheckInterval is how often the cursor worker checks for active
+	// desktop switches even while GetCursorInfo continues to succeed.
+	desktopCheckInterval = 250 * time.Millisecond
+)
 
 const (
 	cursorShowing    = 0x1 // CURSOR_SHOWING
@@ -67,11 +72,16 @@ type winCursor struct {
 	x, y    int
 	visible bool
 
+	worker        *windows.DesktopThread
+	lastDeskCheck time.Time
+
 	// Hooks for unit tests; nil uses the Win32 calls.
-	cursorInfoFn func() (cursorInfo, bool)
-	screenSizeFn func() (int, int)
-	loadArrowFn  func() uintptr
-	readShapeFn  func(uintptr) *server.CursorShape
+	cursorInfoFn    func() (cursorInfo, bool)
+	screenSizeFn    func() (int, int)
+	loadArrowFn     func() uintptr
+	readShapeFn     func(uintptr) *server.CursorShape
+	attachDesktopFn func() (string, bool, error)
+	nowFn           func() time.Time
 }
 
 // New returns the Windows cursor backend, which samples the cursor's handle
@@ -89,7 +99,18 @@ func New() (server.Cursor, error) {
 // Next returns the cursor's state once its position, visibility or shape
 // changes, or when ctx is done.
 func (c *winCursor) Next(ctx context.Context) (server.CursorState, error) {
-	if st, ok := c.sample(); ok {
+	if err := ctx.Err(); err != nil {
+		c.stop()
+		return server.CursorState{}, err
+	}
+	if c.worker == nil {
+		c.worker = windows.NewDesktopThread()
+		c.worker.Do(func() {
+			_, _, _ = c.attachDesktop()
+			c.lastDeskCheck = c.now()
+		})
+	}
+	if st, ok := c.sampleOnWorker(); ok {
 		return st, nil
 	}
 	ticker := time.NewTicker(pollInterval)
@@ -97,15 +118,53 @@ func (c *winCursor) Next(ctx context.Context) (server.CursorState, error) {
 	for {
 		select {
 		case <-ctx.Done():
-			// The next session gets the shape and position at once.
-			c.sent = false
+			c.stop()
 			return server.CursorState{}, ctx.Err()
 		case <-ticker.C:
-			if st, ok := c.sample(); ok {
+			if st, ok := c.sampleOnWorker(); ok {
 				return st, nil
 			}
 		}
 	}
+}
+
+func (c *winCursor) sampleOnWorker() (server.CursorState, bool) {
+	var (
+		st server.CursorState
+		ok bool
+	)
+	c.worker.Do(func() {
+		st, ok = c.sample()
+	})
+	return st, ok
+}
+
+func (c *winCursor) stop() {
+	if c.worker != nil {
+		c.worker.Stop()
+		c.worker = nil
+	}
+	// The next session gets the shape and position at once.
+	c.sent = false
+	c.lastDeskCheck = time.Time{}
+}
+
+func (c *winCursor) now() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
+func (c *winCursor) attachDesktop() (string, bool, error) {
+	if c.attachDesktopFn != nil {
+		return c.attachDesktopFn()
+	}
+	// Unit tests mocking cursorInfoFn without attachDesktopFn stay off Win32 desktops.
+	if c.cursorInfoFn != nil {
+		return "", false, nil
+	}
+	return windows.AttachInputDesktop()
 }
 
 func (c *winCursor) getInfo() (cursorInfo, bool) {
@@ -140,11 +199,29 @@ func (c *winCursor) shapeOf(h uintptr) *server.CursorShape {
 }
 
 func (c *winCursor) sample() (server.CursorState, bool) {
+	now := c.now()
+	if !c.lastDeskCheck.IsZero() && now.Sub(c.lastDeskCheck) >= desktopCheckInterval {
+		c.lastDeskCheck = now
+		if _, changed, _ := c.attachDesktop(); changed {
+			c.handle = 0
+		}
+	}
 	var x, y int
 	visible := false
 	handle := c.handle
-	// It fails on the secure desktop, where the cursor is not the session's.
-	if info, ok := c.getInfo(); ok {
+	info, ok := c.getInfo()
+	if !ok {
+		// Re-attach to the active input desktop (such as Winlogon) and retry.
+		c.lastDeskCheck = now
+		if _, changed, err := c.attachDesktop(); err == nil || changed {
+			if changed {
+				c.handle = 0
+				handle = 0
+			}
+			info, ok = c.getInfo()
+		}
+	}
+	if ok {
 		w, h := c.screenSize()
 		x, y = int(info.x), int(info.y)
 		flagVisible := info.flags&(cursorShowing|cursorSuppressed) != 0

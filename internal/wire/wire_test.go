@@ -54,6 +54,7 @@ func everyMessage() []Message {
 		&Text{Text: "你好"},
 		&Pointer{X: 10, Y: -20, Buttons: ButtonLeft | ButtonForward},
 		&Wheel{DX: -60, DY: 240},
+		&SAS{},
 	}
 }
 
@@ -92,6 +93,22 @@ func TestDecodeLaterAndShortMessages(t *testing.T) {
 	}
 	if _, err := unmarshal(200, nil); err != errUnknownType {
 		t.Errorf("an unknown type: %v", err)
+	}
+}
+
+func TestSASTypeBackwardCompatible(t *testing.T) {
+	if TypeWheel != 12 || TypeSAS != 13 {
+		t.Fatalf("TypeWheel=%d TypeSAS=%d, want 12 and 13", TypeWheel, TypeSAS)
+	}
+	if payload := marshal(&SAS{}); len(payload) != 0 {
+		t.Errorf("marshal(SAS) = %x, want empty payload", payload)
+	}
+	m, err := unmarshal(TypeSAS, nil)
+	if err != nil {
+		t.Fatalf("unmarshal(TypeSAS): %v", err)
+	}
+	if _, ok := m.(*SAS); !ok {
+		t.Fatalf("unmarshal(TypeSAS) = %T, want *SAS", m)
 	}
 }
 

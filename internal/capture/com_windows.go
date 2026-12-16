@@ -49,6 +49,7 @@ const (
 	errWaitTimeout       hresult = -0x7785FFD9 // DXGI_ERROR_WAIT_TIMEOUT 0x887A0027
 	errAccessLost        hresult = -0x7785FFDA // DXGI_ERROR_ACCESS_LOST 0x887A0026
 	errNotFound          hresult = -0x7785FFFE // DXGI_ERROR_NOT_FOUND 0x887A0002
+	errUnsupported       hresult = -0x7785FFFC // DXGI_ERROR_UNSUPPORTED 0x887A0004
 	errDeviceRemoved     hresult = -0x7785FFFB // DXGI_ERROR_DEVICE_REMOVED 0x887A0005
 	errDeviceReset       hresult = -0x7785FFF9 // DXGI_ERROR_DEVICE_RESET 0x887A0007
 	errNotAvailable      hresult = -0x7785FFDE // DXGI_ERROR_NOT_CURRENTLY_AVAILABLE 0x887A0022
