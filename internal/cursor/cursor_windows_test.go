@@ -3,10 +3,13 @@ package cursor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/oneo-me/nsgo-remote/internal/windows"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -179,6 +182,91 @@ func TestWinCursorSample(t *testing.T) {
 		allowIbeam = true
 		if st, ok := cur.sample(); !ok || st.Shape != ibeamShape {
 			t.Fatalf("retry sample = (%+v, %v), want ibeamShape", st, ok)
+		}
+	})
+
+	t.Run("reattaches_when_GetCursorInfo_fails_on_Winlogon", func(t *testing.T) {
+		attached := false
+		attachCalls := 0
+		cur := &winCursor{
+			screenSizeFn: func() (int, int) { return 1920, 1080 },
+			loadArrowFn:  func() uintptr { return arrow },
+			readShapeFn: func(h uintptr) *server.CursorShape {
+				if h == arrow {
+					return arrowShape
+				}
+				return nil
+			},
+			attachDesktopFn: func() (string, bool, error) {
+				attachCalls++
+				if !attached {
+					attached = true
+					return "Winlogon", true, nil
+				}
+				return "Winlogon", false, nil
+			},
+			cursorInfoFn: func() (cursorInfo, bool) {
+				if !attached {
+					return cursorInfo{}, false
+				}
+				return cursorInfo{flags: cursorShowing, cursor: arrow, x: 300, y: 400}, true
+			},
+		}
+		st, ok := cur.sample()
+		if !ok || !st.Visible || st.X != 300 || st.Y != 400 || st.Shape != arrowShape {
+			t.Fatalf("sample after Winlogon attach = (%+v, %v), want visible arrow at (300,400)", st, ok)
+		}
+		if attachCalls != 1 {
+			t.Errorf("attachCalls = %d, want 1", attachCalls)
+		}
+	})
+
+	t.Run("next_runs_on_locked_thread_and_cleans_up", func(t *testing.T) {
+		getCurrentTID := windows.Kernel32.NewProc("GetCurrentThreadId")
+		var (
+			mu   sync.Mutex
+			tids = map[uintptr]bool{}
+			pos  int32
+		)
+		recordTID := func() {
+			r, _, _ := getCurrentTID.Call()
+			mu.Lock()
+			tids[r] = true
+			mu.Unlock()
+		}
+		cur := &winCursor{
+			screenSizeFn: func() (int, int) { recordTID(); return 1920, 1080 },
+			loadArrowFn:  func() uintptr { recordTID(); return arrow },
+			readShapeFn:  func(uintptr) *server.CursorShape { recordTID(); return arrowShape },
+			attachDesktopFn: func() (string, bool, error) {
+				recordTID()
+				return "Default", false, nil
+			},
+			cursorInfoFn: func() (cursorInfo, bool) {
+				recordTID()
+				pos += 10
+				return cursorInfo{flags: cursorShowing, cursor: arrow, x: pos, y: 20}, true
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		st1, err := cur.Next(ctx)
+		if err != nil || !st1.Visible || st1.X != 10 {
+			t.Fatalf("first Next = (%+v, %v), want visible at x=10", st1, err)
+		}
+		st2, err := cur.Next(ctx)
+		if err != nil || !st2.Visible || st2.X != 20 {
+			t.Fatalf("second Next = (%+v, %v), want visible at x=20", st2, err)
+		}
+		cancel()
+		if _, err := cur.Next(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Next after cancel = %v, want context.Canceled", err)
+		}
+		if cur.worker != nil {
+			t.Error("cursor worker was not stopped on context cancel")
+		}
+		if len(tids) != 1 {
+			t.Errorf("cursor polling ran on %d OS threads, want 1 dedicated thread", len(tids))
 		}
 	})
 }

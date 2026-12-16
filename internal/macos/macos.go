@@ -5,6 +5,7 @@
 package macos
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"unsafe"
@@ -38,6 +39,8 @@ var (
 	CGDisplayCopyDisplayMode    func(display uint32) uintptr
 	CGDisplayModeGetPixelWidth  func(mode uintptr) uintptr
 	CGDisplayModeGetPixelHeight func(mode uintptr) uintptr
+
+	ioPMAssertionDeclareUserActivity func(assertionName uintptr, userType uint32, assertionID *uint32) int32
 )
 
 // CoreFoundation constants, read by Load.
@@ -48,7 +51,10 @@ var (
 	KCFPreferencesAnyApp    uintptr
 )
 
-const utf8 = 0x08000100 // kCFStringEncodingUTF8
+const (
+	utf8                = 0x08000100 // kCFStringEncodingUTF8
+	ioPMUserActiveLocal = 0          // kIOPMUserActiveLocal
+)
 
 var (
 	// CoreGraphics is the CoreGraphics framework, for the backends' own
@@ -56,6 +62,9 @@ var (
 	CoreGraphics uintptr
 	once         sync.Once
 	loadErr      error
+
+	wakeMu          sync.Mutex
+	wakeAssertionID uint32
 )
 
 // Load opens the frameworks and binds the shared functions once.
@@ -91,12 +100,21 @@ func load() error {
 	if err != nil {
 		return err
 	}
-	return Bind(CoreGraphics, map[string]any{
+	if err = Bind(CoreGraphics, map[string]any{
 		"CGMainDisplayID":             &CGMainDisplayID,
 		"CGDisplayBounds":             &CGDisplayBounds,
 		"CGDisplayCopyDisplayMode":    &CGDisplayCopyDisplayMode,
 		"CGDisplayModeGetPixelWidth":  &CGDisplayModeGetPixelWidth,
 		"CGDisplayModeGetPixelHeight": &CGDisplayModeGetPixelHeight,
+	}, nil); err != nil {
+		return err
+	}
+	iokit, err := Open("IOKit")
+	if err != nil {
+		return err
+	}
+	return Bind(iokit, map[string]any{
+		"IOPMAssertionDeclareUserActivity": &ioPMAssertionDeclareUserActivity,
 	}, nil)
 }
 
@@ -200,4 +218,24 @@ func PixelSize(display uint32) (width, height int) {
 	}
 	defer CFRelease(m)
 	return int(CGDisplayModeGetPixelWidth(m)), int(CGDisplayModeGetPixelHeight(m))
+}
+
+// WakeDisplay declares local user activity via IOKit so a sleeping (unlocked)
+// display wakes promptly.
+func WakeDisplay() error {
+	if err := Load(); err != nil {
+		return err
+	}
+	name := CFString("NSGo Remote capture")
+	if name == 0 {
+		return errors.New("macos: CFStringCreateWithCString returned nil")
+	}
+	defer CFRelease(name)
+
+	wakeMu.Lock()
+	defer wakeMu.Unlock()
+	if ret := ioPMAssertionDeclareUserActivity(name, ioPMUserActiveLocal, &wakeAssertionID); ret != 0 {
+		return fmt.Errorf("macos: IOPMAssertionDeclareUserActivity failed (0x%08x)", uint32(ret))
+	}
+	return nil
 }

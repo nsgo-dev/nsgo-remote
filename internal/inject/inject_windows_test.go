@@ -2,8 +2,10 @@ package inject
 
 import (
 	"testing"
+	"time"
 	"unsafe"
 
+	"github.com/oneo-me/nsgo-remote/internal/windows"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -100,5 +102,90 @@ func TestPointerInputs(t *testing.T) {
 	}
 	if got[2].mi.flags != leftUp {
 		t.Errorf("button = %+v, want leftUp", got[2].mi)
+	}
+}
+
+func TestWinInjectorDesktopFollowAndSAS(t *testing.T) {
+	getCurrentTID := windows.Kernel32.NewProc("GetCurrentThreadId")
+	curTID := func() uintptr {
+		r, _, _ := getCurrentTID.Call()
+		return r
+	}
+
+	var (
+		tids        = map[uintptr]bool{}
+		wakeCalls   int
+		attachCalls int
+		sasCalls    int
+		sendCalls   int
+		failFirst   = true
+		switched    bool
+	)
+	in := &winInjector{
+		nowFn: func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+		wakeDisplayFn: func() {
+			tids[curTID()] = true
+			wakeCalls++
+		},
+		attachDesktopFn: func() (string, bool, error) {
+			tids[curTID()] = true
+			attachCalls++
+			if !switched && sendCalls > 0 {
+				switched = true
+				return "Winlogon", true, nil
+			}
+			return "Default", false, nil
+		},
+		sendInputFn: func(inputs ...input) uint32 {
+			tids[curTID()] = true
+			sendCalls++
+			if failFirst {
+				failFirst = false
+				return 0 // trigger re-attach + retry
+			}
+			return uint32(len(inputs))
+		},
+		cursorHiddenFn: func() bool {
+			tids[curTID()] = true
+			return false
+		},
+		screenSizeFn: func() (int, int) {
+			tids[curTID()] = true
+			return 1920, 1080
+		},
+		setCursorPosFn: func(int, int) {
+			tids[curTID()] = true
+		},
+		sendSASFn: func() error {
+			tids[curTID()] = true
+			sasCalls++
+			return nil
+		},
+	}
+	defer in.close()
+
+	var _ server.SASInjector = in
+
+	// First Key triggers SendInput failure -> re-attach returns changed=true -> retries SendInput.
+	in.Key(KeyA, true)
+	if sendCalls != 2 {
+		t.Errorf("sendCalls = %d, want 2 (initial + retry after desktop switch)", sendCalls)
+	}
+	in.Text("hi")
+	in.Pointer(100, 200, server.ButtonLeft)
+	in.Wheel(0, 120)
+	in.SendSAS()
+
+	if wakeCalls != 1 {
+		t.Errorf("wakeCalls = %d, want 1 (throttled within wakeDisplayInterval)", wakeCalls)
+	}
+	if attachCalls < 5 {
+		t.Errorf("attachCalls = %d, want at least 5", attachCalls)
+	}
+	if sasCalls != 1 {
+		t.Errorf("sasCalls = %d, want 1", sasCalls)
+	}
+	if len(tids) != 1 {
+		t.Errorf("injector ran on %d OS threads, want 1 dedicated thread", len(tids))
 	}
 }

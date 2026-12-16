@@ -159,6 +159,11 @@ func (s *Session) Wheel(dx, dy int) error {
 	return s.conn.Send(&wire.Wheel{DX: int32(dx), DY: int32(dy)})
 }
 
+// SendSAS asks the server to send the Secure Attention Sequence (Ctrl+Alt+Del).
+func (s *Session) SendSAS() error {
+	return s.conn.Send(&wire.SAS{})
+}
+
 // receive decodes and presents what the server sends until the session ends.
 func (s *Session) receive() {
 	var dec Decoder

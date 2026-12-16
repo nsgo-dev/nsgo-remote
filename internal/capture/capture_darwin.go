@@ -334,6 +334,8 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 	}
 	c.mu.Unlock()
 
+	_ = macos.WakeDisplay()
+
 	dispID := macos.CGMainDisplayID()
 	scDisp, err := findSCDisplay(ctx, dispID)
 	if err != nil {

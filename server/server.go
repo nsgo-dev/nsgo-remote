@@ -68,6 +68,12 @@ type Injector interface {
 	Wheel(dx, dy int)
 }
 
+// SASInjector is an optional interface an Injector may implement to send the
+// Secure Attention Sequence (Ctrl+Alt+Del).
+type SASInjector interface {
+	SendSAS()
+}
+
 // Display follows the client's view with the display's modes.
 type Display interface {
 	// Follow sets the mode closest to a view of width × height physical
@@ -106,6 +112,9 @@ type Config struct {
 	Injector Injector
 	Display  Display
 	Cursor   Cursor
+	// SendSAS, when set, handles a client's Secure Attention Sequence
+	// (Ctrl+Alt+Del) request instead of Injector's SASInjector method.
+	SendSAS func()
 }
 
 type (
@@ -236,6 +245,12 @@ func (s *session) receive(view wire.View) {
 			inj.Pointer(int(m.X), int(m.Y), Buttons(m.Buttons))
 		case *wire.Wheel:
 			inj.Wheel(int(m.DX), int(m.DY))
+		case *wire.SAS:
+			if s.cfg.SendSAS != nil {
+				s.cfg.SendSAS()
+			} else if sas, ok := inj.(SASInjector); ok {
+				sas.SendSAS()
+			}
 		}
 	}
 }

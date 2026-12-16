@@ -24,6 +24,7 @@ const (
 	TypeText
 	TypePointer
 	TypeWheel
+	TypeSAS
 )
 
 // A Message is one of the protocol's messages. Decoding ignores bytes after
@@ -106,6 +107,9 @@ type Pointer struct {
 // scrolling keeps its fractions: a positive DY up and a positive DX right.
 type Wheel struct{ DX, DY int32 }
 
+// SAS asks the server to send the Secure Attention Sequence (Ctrl+Alt+Del).
+type SAS struct{}
+
 func (*Hello) Type() Type           { return TypeHello }
 func (*Bye) Type() Type             { return TypeBye }
 func (*Heartbeat) Type() Type       { return TypeHeartbeat }
@@ -118,6 +122,7 @@ func (*Key) Type() Type             { return TypeKey }
 func (*Text) Type() Type            { return TypeText }
 func (*Pointer) Type() Type         { return TypePointer }
 func (*Wheel) Type() Type           { return TypeWheel }
+func (*SAS) Type() Type             { return TypeSAS }
 
 // newMessage returns an empty message of type t, or nil for a type this
 // version does not know.
@@ -147,6 +152,8 @@ func newMessage(t Type) Message {
 		return new(Pointer)
 	case TypeWheel:
 		return new(Wheel)
+	case TypeSAS:
+		return new(SAS)
 	}
 	return nil
 }
@@ -256,6 +263,9 @@ func (m *Wheel) appendTo(b []byte) []byte {
 }
 
 func (m *Wheel) decode(d *decoder) { m.DX, m.DY = int32(d.uint32()), int32(d.uint32()) }
+
+func (*SAS) appendTo(b []byte) []byte { return b }
+func (*SAS) decode(*decoder)          {}
 
 func appendBool(b []byte, v bool) []byte {
 	if v {

@@ -681,3 +681,81 @@ func TestServeEndSession(t *testing.T) {
 	}
 	restored(t, d, journal)
 }
+
+type sasTestInjector struct {
+	injector
+	sas chan struct{}
+}
+
+func (s *sasTestInjector) SendSAS() { s.sas <- struct{}{} }
+
+func TestHostSendSAS(t *testing.T) {
+	t.Run("host_hook_overrides_injector", func(t *testing.T) {
+		d, journal := setup(t)
+		inj := &sasTestInjector{sas: make(chan struct{}, 1)}
+		hookCh := make(chan struct{}, 1)
+		h := &Host{
+			Platform: func() (server.Config, DisplayBackend, error) {
+				return server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: inj}, d, nil
+			},
+			SendSAS: func() { hookCh <- struct{}{} },
+		}
+		t.Cleanup(h.Stop)
+
+		cli, srv := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- h.Serve(context.Background(), srv, "peer") }()
+
+		s := connect(t, cli)
+		followed(t, d, journal)
+		if err := s.SendSAS(); err != nil {
+			t.Fatalf("SendSAS: %v", err)
+		}
+		select {
+		case <-hookCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for Host.SendSAS")
+		}
+		select {
+		case <-inj.sas:
+			t.Error("injector SendSAS called when Host.SendSAS was set")
+		default:
+		}
+		s.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		restored(t, d, journal)
+	})
+
+	t.Run("falls_back_to_SASInjector", func(t *testing.T) {
+		d, journal := setup(t)
+		inj := &sasTestInjector{sas: make(chan struct{}, 1)}
+		h := &Host{
+			Platform: func() (server.Config, DisplayBackend, error) {
+				return server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: inj}, d, nil
+			},
+		}
+		t.Cleanup(h.Stop)
+
+		cli, srv := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- h.Serve(context.Background(), srv, "peer") }()
+
+		s := connect(t, cli)
+		followed(t, d, journal)
+		if err := s.SendSAS(); err != nil {
+			t.Fatalf("SendSAS: %v", err)
+		}
+		select {
+		case <-inj.sas:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for SASInjector.SendSAS")
+		}
+		s.Close()
+		if err := <-done; err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		restored(t, d, journal)
+	})
+}

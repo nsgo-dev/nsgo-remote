@@ -347,6 +347,76 @@ func TestSession(t *testing.T) {
 	}
 }
 
+type sasInjector struct {
+	*injector
+	sas chan struct{}
+}
+
+func (s *sasInjector) SendSAS() { s.sas <- struct{}{} }
+
+func TestSendSAS(t *testing.T) {
+	t.Run("plain_injector_ignores_SAS", func(t *testing.T) {
+		f := newFixture()
+		s := f.connect(t, f.serve())
+		if err := s.SendSAS(); err != nil {
+			t.Fatalf("SendSAS: %v", err)
+		}
+		if err := s.Text("ok"); err != nil {
+			t.Fatalf("Text after SendSAS: %v", err)
+		}
+		if got := receive(t, f.injector.events); got != "text ok" {
+			t.Errorf("got %q, want %q", got, "text ok")
+		}
+		s.Close()
+		if err := f.ended(t); err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+
+	t.Run("fallback_to_SASInjector", func(t *testing.T) {
+		f := newFixture()
+		si := &sasInjector{injector: f.injector, sas: make(chan struct{}, 4)}
+		f.server = server.New(server.Config{
+			Capturer: f.capture, Encoders: f.encoders, Injector: si,
+			Display: f.display, Cursor: f.cursor,
+		})
+		s := f.connect(t, f.serve())
+		if err := s.SendSAS(); err != nil {
+			t.Fatalf("SendSAS: %v", err)
+		}
+		receive(t, si.sas)
+		s.Close()
+		if err := f.ended(t); err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+
+	t.Run("config_hook_overrides_SASInjector", func(t *testing.T) {
+		f := newFixture()
+		si := &sasInjector{injector: f.injector, sas: make(chan struct{}, 4)}
+		hookCh := make(chan struct{}, 4)
+		f.server = server.New(server.Config{
+			Capturer: f.capture, Encoders: f.encoders, Injector: si,
+			Display: f.display, Cursor: f.cursor,
+			SendSAS: func() { hookCh <- struct{}{} },
+		})
+		s := f.connect(t, f.serve())
+		if err := s.SendSAS(); err != nil {
+			t.Fatalf("SendSAS: %v", err)
+		}
+		receive(t, hookCh)
+		select {
+		case <-si.sas:
+			t.Error("SASInjector was called despite Config.SendSAS hook")
+		default:
+		}
+		s.Close()
+		if err := f.ended(t); err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+}
+
 func TestRoundTrip(t *testing.T) {
 	useHeartbeats(t, fast)
 	f := newFixture()

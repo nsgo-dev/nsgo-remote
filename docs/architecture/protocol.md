@@ -8,7 +8,7 @@ Each message is a frame with its type and length, so a reader can skip types it 
 
 | Direction | Messages |
 | --- | --- |
-| Client to server | View size and scale, input events, keyframe requests, heartbeats |
+| Client to server | View size and scale, input events, Secure Attention Sequence requests, keyframe requests, heartbeats |
 | Server to client | Encoded access units with their picture size and capture time, cursor shape and position, heartbeats, the reason a session ends |
 
 Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.

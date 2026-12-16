@@ -2,6 +2,8 @@ package inject
 
 import (
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -81,13 +83,37 @@ var buttonFlags = [...]struct {
 	{server.ButtonForward, mouseXDown, mouseXUp, xButton2},
 }
 
-// winInjector injects through SendInput. Windows keeps the state of the
-// keys and buttons it injects, and counts double clicks, as it does a real
-// keyboard's and mouse's. The session calls it from one goroutine, in
-// order.
+const (
+	desktopCheckInterval = 100 * time.Millisecond
+	wakeDisplayInterval  = time.Second
+)
+
+// winInjector injects through SendInput on a dedicated locked OS thread so
+// SetThreadDesktop keeps input targeting the active desktop (Default or
+// Winlogon). Windows keeps the state of the keys and buttons it injects, and
+// counts double clicks, as it does a real keyboard's and mouse's. The session
+// calls it from one goroutine, in order.
 type winInjector struct {
 	buttons server.Buttons
+
+	workerOnce sync.Once
+	worker     *windows.DesktopThread
+
+	lastDeskCheck time.Time
+	lastWake      time.Time
+
+	// Hooks for unit tests; nil uses the Win32 calls.
+	attachDesktopFn func() (string, bool, error)
+	wakeDisplayFn   func()
+	sendSASFn       func() error
+	sendInputFn     func(...input) uint32
+	cursorHiddenFn  func() bool
+	screenSizeFn    func() (int, int)
+	setCursorPosFn  func(x, y int)
+	nowFn           func() time.Time
 }
+
+var _ server.SASInjector = (*winInjector)(nil)
 
 // New returns the injector into this session, which must have the signed-in
 // user's desktop.
@@ -99,6 +125,100 @@ func New() (server.Injector, error) {
 		return nil, err
 	}
 	return &winInjector{}, nil
+}
+
+func (in *winInjector) do(fn func()) {
+	in.workerOnce.Do(func() {
+		in.worker = windows.NewDesktopThread()
+	})
+	in.worker.Do(fn)
+}
+
+func (in *winInjector) close() {
+	if in.worker != nil {
+		in.worker.Stop()
+	}
+}
+
+func (in *winInjector) now() time.Time {
+	if in.nowFn != nil {
+		return in.nowFn()
+	}
+	return time.Now()
+}
+
+func (in *winInjector) attachDesktop() (string, bool, error) {
+	if in.attachDesktopFn != nil {
+		return in.attachDesktopFn()
+	}
+	return windows.AttachInputDesktop()
+}
+
+func (in *winInjector) wakeDisplay() {
+	if in.wakeDisplayFn != nil {
+		in.wakeDisplayFn()
+		return
+	}
+	windows.WakeDisplay()
+}
+
+func (in *winInjector) sendSAS() error {
+	if in.sendSASFn != nil {
+		return in.sendSASFn()
+	}
+	return windows.SendSAS()
+}
+
+func (in *winInjector) send(inputs ...input) uint32 {
+	if in.sendInputFn != nil {
+		return in.sendInputFn(inputs...)
+	}
+	return send(inputs...)
+}
+
+func (in *winInjector) cursorHidden() bool {
+	if in.cursorHiddenFn != nil {
+		return in.cursorHiddenFn()
+	}
+	return cursorHidden()
+}
+
+func (in *winInjector) screenSize() (int, int) {
+	if in.screenSizeFn != nil {
+		return in.screenSizeFn()
+	}
+	return windows.ScreenSize()
+}
+
+func (in *winInjector) setCursorPos(x, y int) {
+	if in.setCursorPosFn != nil {
+		in.setCursorPosFn(x, y)
+		return
+	}
+	setCursorPos.Call(uintptr(x), uintptr(y))
+}
+
+func (in *winInjector) prepare(forceDesktop bool) {
+	now := in.now()
+	if in.lastWake.IsZero() || now.Sub(in.lastWake) >= wakeDisplayInterval {
+		in.lastWake = now
+		in.wakeDisplay()
+	}
+	if forceDesktop || in.lastDeskCheck.IsZero() || now.Sub(in.lastDeskCheck) >= desktopCheckInterval {
+		in.lastDeskCheck = now
+		_, _, _ = in.attachDesktop()
+	}
+}
+
+func (in *winInjector) sendWithRetry(inputs ...input) uint32 {
+	if n := in.send(inputs...); n != 0 || len(inputs) == 0 {
+		return n
+	}
+	in.lastDeskCheck = in.now()
+	if _, changed, _ := in.attachDesktop(); changed {
+		return in.send(inputs...)
+	}
+	return 0
 }
 
 func send(inputs ...input) uint32 {
@@ -122,22 +242,27 @@ func (in *winInjector) Key(usage Usage, down bool) {
 	if !down {
 		flags = keyUp
 	}
+	var ev input
 	if vk, ok := winVirtualKeys[usage]; ok {
 		if usage == KeyNumLock {
 			flags |= keyExtended
 		}
-		send(key(vk, 0, flags))
-		return
+		ev = key(vk, 0, flags)
+	} else {
+		scan, ok := winKeys[usage]
+		if !ok {
+			return
+		}
+		flags |= keyScanCode
+		if scan&extended != 0 {
+			flags |= keyExtended
+		}
+		ev = key(0, scan&0xFF, flags)
 	}
-	scan, ok := winKeys[usage]
-	if !ok {
-		return
-	}
-	flags |= keyScanCode
-	if scan&extended != 0 {
-		flags |= keyExtended
-	}
-	send(key(0, scan&0xFF, flags))
+	in.do(func() {
+		in.prepare(true)
+		in.sendWithRetry(ev)
+	})
 }
 
 // Text sends text as UTF-16 units, which Windows hands apps as characters
@@ -150,25 +275,31 @@ func (in *winInjector) Text(text string) {
 	for _, u := range units {
 		inputs = append(inputs, key(0, u, keyUnicode), key(0, u, keyUnicode|keyUp))
 	}
-	send(inputs...)
+	in.do(func() {
+		in.prepare(true)
+		in.sendWithRetry(inputs...)
+	})
 }
 
 // Pointer moves the pointer to a pixel of the primary monitor, the picture,
 // and presses and releases the buttons that changed there, in one batch so
 // nothing comes between the move and the clicks.
 func (in *winInjector) Pointer(x, y int, pressed server.Buttons) {
-	w, h := windows.ScreenSize()
-	inputs := pointerInputs(x, y, w, h, in.buttons, pressed, cursorHidden())
-	in.buttons = pressed
-	if send(inputs...) == 0 {
-		if w > 0 {
-			x = max(0, min(x, w-1))
+	in.do(func() {
+		in.prepare(pressed != in.buttons)
+		w, h := in.screenSize()
+		inputs := pointerInputs(x, y, w, h, in.buttons, pressed, in.cursorHidden())
+		in.buttons = pressed
+		if in.sendWithRetry(inputs...) == 0 {
+			if w > 0 {
+				x = max(0, min(x, w-1))
+			}
+			if h > 0 {
+				y = max(0, min(y, h-1))
+			}
+			in.setCursorPos(x, y)
 		}
-		if h > 0 {
-			y = max(0, min(y, h-1))
-		}
-		setCursorPos.Call(uintptr(x), uintptr(y))
-	}
+	})
 }
 
 // pointerInputs builds the SendInput batch for moving to (x, y) on a w×h
@@ -217,5 +348,16 @@ func (in *winInjector) Wheel(dx, dy int) {
 	if dx != 0 {
 		inputs = append(inputs, mouse(mouseInput{data: uint32(int32(dx)), flags: mouseHWheel}))
 	}
-	send(inputs...)
+	in.do(func() {
+		in.prepare(true)
+		in.sendWithRetry(inputs...)
+	})
+}
+
+// SendSAS triggers the Secure Attention Sequence (Ctrl+Alt+Del).
+func (in *winInjector) SendSAS() {
+	in.do(func() {
+		in.prepare(true)
+		_ = in.sendSAS()
+	})
 }
