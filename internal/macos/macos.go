@@ -252,22 +252,37 @@ func WakeDisplay() error {
 	return nil
 }
 
-// ScreenLocked reports whether the current macOS GUI session is locked or off
-// console (such as at the login window or lock screen).
+// ScreenLocked reports whether the current macOS GUI session is locked, off
+// console, or has no active Aqua session (such as at the Login Window after
+// reboot or when launched over SSH).
 func ScreenLocked() bool {
 	if err := Load(); err != nil {
-		return false
+		return true
 	}
 	dict := CGSessionCopyCurrentDictionary()
 	if dict == 0 {
-		return false
-	}
-	defer CFRelease(dict)
-
-	if locked, ok := dictBool(dict, "CGSSessionScreenIsLocked"); ok && locked {
 		return true
 	}
-	if onConsole, ok := dictBool(dict, "kCGSSessionOnConsoleKey"); ok && !onConsole {
+	defer CFRelease(dict)
+	return screenLockedFromDict(true, func(key string) (bool, bool) {
+		return dictBool(dict, key)
+	})
+}
+
+func screenLockedFromDict(hasDict bool, lookup func(key string) (bool, bool)) bool {
+	if !hasDict {
+		return true
+	}
+	if locked, ok := lookup("CGSSessionScreenIsLocked"); ok && locked {
+		return true
+	}
+	if onConsole, ok := lookup("kCGSSessionOnConsoleKey"); ok && !onConsole {
+		return true
+	}
+	if done, ok := lookup("kCGSessionLoginDoneKey"); ok && !done {
+		return true
+	}
+	if done, ok := lookup("kCGSessionLoginDone"); ok && !done {
 		return true
 	}
 	return false

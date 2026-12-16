@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -159,6 +160,96 @@ func TestMacOSLockUnlockBridgeSwitch(t *testing.T) {
 		t.Error("expected bridge RFB client closed after unlock")
 	}
 
+	cancel()
+	_, _ = cap.Next(ctx)
+}
+
+func TestMacOSDeferredTCCPreflightWhenLocked(t *testing.T) {
+	addr := startStubRFB(t, 8, 6, [4]byte{1, 2, 3, 255})
+
+	// 1. Unlocked at init: preflight runs eagerly and returns ErrPermission if denied.
+	unlockedBridge := rfb.NewBridge(rfb.BridgeConfig{
+		Address:  addr,
+		IsLocked: func() bool { return false },
+	})
+	var eagerChecks atomic.Int32
+	if _, err := newCapturerWithBridge(unlockedBridge, func() bool {
+		eagerChecks.Add(1)
+		return false
+	}); !errors.Is(err, ErrPermission) {
+		t.Fatalf("unlocked newCapturerWithBridge err = %v, want ErrPermission", err)
+	}
+	if eagerChecks.Load() != 1 {
+		t.Fatalf("unlocked eagerChecks = %d, want 1", eagerChecks.Load())
+	}
+
+	// 2. Locked at init: preflight is deferred, RFB capture works without TCC.
+	var locked atomic.Bool
+	locked.Store(true)
+	var allowPerm atomic.Bool
+	var deferredChecks atomic.Int32
+	bridge := rfb.NewBridge(rfb.BridgeConfig{
+		Address:      addr,
+		IsLocked:     locked.Load,
+		PollInterval: 10 * time.Millisecond,
+	})
+	cap, err := newCapturerWithBridge(bridge, func() bool {
+		deferredChecks.Add(1)
+		return allowPerm.Load()
+	})
+	if err != nil {
+		t.Fatalf("locked newCapturerWithBridge failed: %v", err)
+	}
+	if deferredChecks.Load() != 0 {
+		t.Fatalf("TCC checked eagerly while locked: checks=%d", deferredChecks.Load())
+	}
+	cap.lockPoll = 10 * time.Millisecond
+	cap.nativeNextFn = func(ctx context.Context) (*Frame, error) {
+		return NewFrame(codec.Frame{
+			Format: codec.NV12, Width: 16, Height: 12,
+			Data: make([]byte, 16*12), Stride: 16,
+			UV: make([]byte, 16*6), UVStride: 16,
+		}, time.Now(), nil), nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	f1, err := cap.Next(ctx)
+	if err != nil {
+		t.Fatalf("locked Next: %v", err)
+	}
+	if cf := f1.(*Frame); cf.Format != codec.BGRA {
+		t.Fatalf("locked format = %v, want BGRA", cf.Format)
+	}
+	if deferredChecks.Load() != 0 {
+		t.Fatalf("TCC checked during locked RFB capture: checks=%d", deferredChecks.Load())
+	}
+
+	// 3. Unlock with permission denied -> checks TCC and returns ErrPermission.
+	locked.Store(false)
+	if _, err := cap.Next(ctx); !errors.Is(err, ErrPermission) {
+		t.Fatalf("unlocked Next with denied TCC = %v, want ErrPermission", err)
+	}
+	if deferredChecks.Load() != 1 {
+		t.Fatalf("deferredChecks after denied unlock = %d, want 1", deferredChecks.Load())
+	}
+
+	// 4. Grant permission -> native capture succeeds and caches check.
+	allowPerm.Store(true)
+	f2, err := cap.Next(ctx)
+	if err != nil {
+		t.Fatalf("unlocked Next with granted TCC: %v", err)
+	}
+	if cf := f2.(*Frame); cf.Format != codec.NV12 {
+		t.Fatalf("unlocked format = %v, want NV12", cf.Format)
+	}
+	if _, err := cap.Next(ctx); err != nil {
+		t.Fatalf("second unlocked Next: %v", err)
+	}
+	if deferredChecks.Load() != 2 {
+		t.Fatalf("deferredChecks = %d, want 2 (1 denied + 1 cached grant)", deferredChecks.Load())
+	}
 	cancel()
 	_, _ = cap.Next(ctx)
 }

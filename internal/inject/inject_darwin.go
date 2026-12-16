@@ -103,6 +103,11 @@ type macInjector struct {
 	// wheel keeps the wheel's fractions of a point, in 120ths.
 	wheelX, wheelY int
 	bridge         *rfb.Bridge
+	nativeReady    bool
+
+	// Hooks for unit tests; nil uses CoreGraphics / Accessibility APIs.
+	checkPermissionFn func() bool
+	initNativeFn      func()
 }
 
 // New returns the injector into this session, asking for the Accessibility
@@ -112,24 +117,56 @@ func New() (server.Injector, error) {
 }
 
 // NewWithBridge returns the macOS injector paired with a shared loopback RFB
-// bridge used while the screen is locked.
+// bridge used while the screen is locked. When the screen is already locked
+// (or at the Login Window), the Accessibility TCC check and CGEvent source
+// initialization are deferred until the first unlocked native injection.
 func NewWithBridge(bridge *rfb.Bridge) (server.Injector, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
-	if !cgPreflightPostEventAccess() && !cgRequestPostEventAccess() {
-		return nil, ErrPermission
+	return newInjectorWithBridge(bridge, nil, nil)
+}
+
+func newInjectorWithBridge(bridge *rfb.Bridge, checkPerm func() bool, initNative func()) (*macInjector, error) {
+	in := &macInjector{
+		bridge:            bridge,
+		checkPermissionFn: checkPerm,
+		initNativeFn:      initNative,
 	}
-	interval := macos.Preference("com.apple.mouse.doubleClickThreshold", 0.5)
-	source := cgEventSourceCreate(hidSystemState)
-	if source != 0 {
-		cgEventSourceSetLocalEventsSuppressionInterval(source, 0)
+	if bridge == nil || !bridge.IsLocked() {
+		if !in.ensureNative() {
+			return nil, ErrPermission
+		}
 	}
-	return &macInjector{
-		source: source,
-		clicks: clicks{interval: time.Duration(interval * float64(time.Second))},
-		bridge: bridge,
-	}, nil
+	return in, nil
+}
+
+func (in *macInjector) ensureNative() bool {
+	if in.nativeReady {
+		return true
+	}
+	var ok bool
+	if in.checkPermissionFn != nil {
+		ok = in.checkPermissionFn()
+	} else {
+		ok = cgPreflightPostEventAccess() || cgRequestPostEventAccess()
+	}
+	if !ok {
+		return false
+	}
+	if in.initNativeFn != nil {
+		in.initNativeFn()
+	} else {
+		interval := macos.Preference("com.apple.mouse.doubleClickThreshold", 0.5)
+		source := cgEventSourceCreate(hidSystemState)
+		if source != 0 {
+			cgEventSourceSetLocalEventsSuppressionInterval(source, 0)
+		}
+		in.source = source
+		in.clicks = clicks{interval: time.Duration(interval * float64(time.Second))}
+	}
+	in.nativeReady = true
+	return true
 }
 
 func (in *macInjector) lockedClient() (*rfb.Client, bool) {
@@ -181,6 +218,9 @@ func (in *macInjector) Key(usage Usage, down bool) {
 		}
 		return
 	}
+	if !in.ensureNative() {
+		return
+	}
 	in.mods.Update(usage, down)
 	code, ok := macKeys[usage]
 	if !ok {
@@ -204,6 +244,9 @@ func (in *macInjector) Text(text string) {
 		if cli != nil {
 			cli.Text(text)
 		}
+		return
+	}
+	if !in.ensureNative() {
 		return
 	}
 	units := utf16.Encode([]rune(text))
@@ -232,6 +275,9 @@ func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 		if cli != nil {
 			cli.Pointer(x, y, pressed)
 		}
+		return
+	}
+	if !in.ensureNative() {
 		return
 	}
 	next := point(x, y)
@@ -343,6 +389,9 @@ func (in *macInjector) Wheel(dx, dy int) {
 		if cli != nil {
 			cli.Wheel(dx, dy)
 		}
+		return
+	}
+	if !in.ensureNative() {
 		return
 	}
 	in.wheelX += dx * notchPoints
