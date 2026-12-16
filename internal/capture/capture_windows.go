@@ -73,6 +73,7 @@ type winCapturer struct {
 	worker        *windows.DesktopThread
 	started       bool
 	gdiFallback   bool
+	dupDelivered  bool
 	lastDeskCheck time.Time
 	nextDXGIRetry time.Time
 
@@ -255,6 +256,7 @@ func (c *winCapturer) step() (*Frame, time.Duration, error) {
 	if c.dup != nil {
 		f, err := c.dup.frame(&c.mu)
 		if f != nil {
+			c.dupDelivered = true
 			return f, 0, nil
 		}
 		if err == nil || err == errWaitTimeout {
@@ -264,17 +266,28 @@ func (c *winCapturer) step() (*Frame, time.Duration, error) {
 				if _, changed, _ := c.attachDesktop(); changed {
 					c.dup.close()
 					c.dup = nil
+					c.dupDelivered = false
 				}
 			}
 			return nil, 0, nil
 		}
 		c.dup.close()
 		c.dup = nil
+		delivered := c.dupDelivered
+		c.dupDelivered = false
 		if !lost(err) {
 			return nil, 0, err
 		}
 		c.lastDeskCheck = c.now()
-		if _, changed, _ := c.attachDesktop(); changed {
+		_, changed, _ := c.attachDesktop()
+		if !delivered {
+			// This duplication lost access before producing any frame; fall
+			// back to GDI on the attached desktop instead of looping on DXGI.
+			c.gdiFallback = true
+			c.nextDXGIRetry = c.now().Add(c.dxgiRetryInterval())
+			return c.stepGDI()
+		}
+		if changed {
 			// Desktop switched: recreate immediately without waiting.
 			return nil, 0, nil
 		}
@@ -295,7 +308,11 @@ func (c *winCapturer) step() (*Frame, time.Duration, error) {
 		}
 	}
 
-	// GDI fallback on the attached input desktop.
+	return c.stepGDI()
+}
+
+// stepGDI captures a frame with GDI on the attached input desktop.
+func (c *winCapturer) stepGDI() (*Frame, time.Duration, error) {
 	w, h := c.screenSize()
 	w, h = w&^1, h&^1
 	if w > 0 && h > 0 {
@@ -303,13 +320,21 @@ func (c *winCapturer) step() (*Frame, time.Duration, error) {
 			return f, 0, nil
 		}
 	}
+	// BitBlt can fail transiently mid desktop switch (e.g. ERROR_INVALID_HANDLE);
+	// re-attach so the next step immediately follows the new desktop.
+	c.lastDeskCheck = c.now()
+	if _, changed, _ := c.attachDesktop(); changed {
+		c.nextDXGIRetry = time.Time{}
+		return nil, 0, nil
+	}
 	return nil, c.retryInterval(), nil
 }
 
 // tryDXGI attempts to open a DXGI duplication and acquire its first frame.
-// When DuplicateOutput fails with a recoverable error (such as E_ACCESSDENIED
-// or DXGI_ERROR_UNSUPPORTED on a secure desktop), it enables GDI fallback and
-// returns fellBack == true.
+// When DuplicateOutput or its first AcquireNextFrame fails with a recoverable
+// error (such as E_ACCESSDENIED, DXGI_ERROR_UNSUPPORTED, DXGI_ERROR_INVALID_CALL
+// or DXGI_ERROR_ACCESS_LOST on a secure desktop), it re-attaches the active
+// desktop, enables GDI fallback and returns fellBack == true.
 func (c *winCapturer) tryDXGI(deskChanged bool) (f *Frame, delay time.Duration, err error, fellBack bool) {
 	d, derr := c.openDuplicate()
 	if derr != nil {
@@ -333,9 +358,11 @@ func (c *winCapturer) tryDXGI(deskChanged bool) (f *Frame, delay time.Duration, 
 		}
 	}
 	c.dup = d
+	c.dupDelivered = false
 	c.gdiFallback = false
 	f, ferr := c.dup.frame(&c.mu)
 	if f != nil {
+		c.dupDelivered = true
 		return f, 0, nil, false
 	}
 	if ferr == nil || ferr == errWaitTimeout {
@@ -347,10 +374,10 @@ func (c *winCapturer) tryDXGI(deskChanged bool) (f *Frame, delay time.Duration, 
 		return nil, 0, ferr, false
 	}
 	c.lastDeskCheck = c.now()
-	if _, changed, _ := c.attachDesktop(); changed {
-		return nil, 0, nil, false
-	}
-	return nil, c.retryInterval(), nil, false
+	_, _, _ = c.attachDesktop()
+	c.gdiFallback = true
+	c.nextDXGIRetry = c.now().Add(c.dxgiRetryInterval())
+	return nil, 0, nil, true
 }
 
 func (c *winCapturer) stop() {
@@ -375,20 +402,21 @@ func (c *winCapturer) stop() {
 	}
 	c.started = false
 	c.gdiFallback = false
+	c.dupDelivered = false
 	c.last = time.Time{}
 	c.lastDeskCheck = time.Time{}
 	c.nextDXGIRetry = time.Time{}
 }
 
 // lost reports errors after which duplicating the desktop again can work:
-// a mode change, the secure desktop, a lost or reset GPU.
+// a mode change, the secure desktop, a desktop transition, or a lost or reset GPU.
 func lost(err error) bool {
 	var hr hresult
 	if !errors.As(err, &hr) {
 		return false
 	}
 	switch hr {
-	case errAccessLost, errAccessDenied, errUnsupported, errNotAvailable, errSessionDisconnect, errDeviceRemoved, errDeviceReset:
+	case errInvalidCall, errAccessLost, errAccessDenied, errUnsupported, errNotAvailable, errSessionDisconnect, errDeviceRemoved, errDeviceReset:
 		return true
 	}
 	return false
@@ -405,6 +433,8 @@ type duplication struct {
 	rotation      uint32
 	scale         float32
 	fresh         bool
+	// screenFn overrides screenFrame in unit tests.
+	screenFn func(w, h int) (*Frame, error)
 	// conv converts the desktop into NV12, made for the first one. Without
 	// the shader the frames are the desktop itself, in BGRA.
 	conv    *converter
@@ -465,11 +495,15 @@ func duplicate() (_ *duplication, err error) {
 			}
 		}
 		formats := [...]uint32{formatFP16, formatBGRA}
-		if hr := o5.call(output5DuplicateOutput, uintptr(unsafe.Pointer(d.device)), 0, uintptr(len(formats)),
-			uintptr(unsafe.Pointer(&formats[0])), uintptr(unsafe.Pointer(&d.dupl))); hr.failed() {
+		hr := o5.call(output5DuplicateOutput, uintptr(unsafe.Pointer(d.device)), 0, uintptr(len(formats)),
+			uintptr(unsafe.Pointer(&formats[0])), uintptr(unsafe.Pointer(&d.dupl)))
+		if !hr.failed() {
+			return d, nil
+		}
+		if hr != errUnsupported && hr != errInvalidCall && hr != errInvalidArg {
 			return nil, fmt.Errorf("capture: DuplicateOutput1: %w", hr)
 		}
-		return d, nil
+		d.scale = 0
 	}
 	output1, err := output.query(&iidDXGIOutput1)
 	if err != nil {
@@ -572,10 +606,20 @@ func (d *duplication) frame(mu *sync.Mutex) (*Frame, error) {
 
 // screen returns GDI's copy of the screen for a new duplication: it may
 // send nothing until the desktop changes, and sends nothing while the
-// display sleeps, yet a session starts with a picture.
+// display sleeps, yet a session starts with a picture. Transient GDI errors
+// mid desktop switch are treated as a timeout so the capture loop can
+// re-attach the active desktop and retry instead of ending the session.
 func (d *duplication) screen() (*Frame, error) {
+	fn := d.screenFn
+	if fn == nil {
+		fn = screenFrame
+	}
+	f, err := fn(d.width, d.height)
+	if err != nil {
+		return nil, errWaitTimeout
+	}
 	d.fresh = false
-	return screenFrame(d.width, d.height)
+	return f, nil
 }
 
 // copyFrame queues the conversion of the acquired desktop into a staging

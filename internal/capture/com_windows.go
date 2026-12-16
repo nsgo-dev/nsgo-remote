@@ -46,6 +46,7 @@ func (hr hresult) Error() string { return fmt.Sprintf("HRESULT 0x%08X", uint32(h
 
 // The DXGI and Win32 errors capture tells apart.
 const (
+	errInvalidCall       hresult = -0x7785FFFF // DXGI_ERROR_INVALID_CALL 0x887A0001
 	errWaitTimeout       hresult = -0x7785FFD9 // DXGI_ERROR_WAIT_TIMEOUT 0x887A0027
 	errAccessLost        hresult = -0x7785FFDA // DXGI_ERROR_ACCESS_LOST 0x887A0026
 	errNotFound          hresult = -0x7785FFFE // DXGI_ERROR_NOT_FOUND 0x887A0002
@@ -55,6 +56,7 @@ const (
 	errNotAvailable      hresult = -0x7785FFDE // DXGI_ERROR_NOT_CURRENTLY_AVAILABLE 0x887A0022
 	errSessionDisconnect hresult = -0x7785FFD8 // DXGI_ERROR_SESSION_DISCONNECTED 0x887A0028
 	errAccessDenied      hresult = -0x7FF8FFFB // E_ACCESSDENIED 0x80070005
+	errInvalidArg        hresult = -0x7FF8FFA9 // E_INVALIDARG 0x80070057
 )
 
 var (

@@ -107,6 +107,49 @@ func TestAttachInputDesktopLogic(t *testing.T) {
 	})
 }
 
+func TestOpenInputDesktopWithFallback(t *testing.T) {
+	t.Run("maximum_allowed_succeeds", func(t *testing.T) {
+		var masks []uintptr
+		h, err := openInputDesktopWithFallback(func(access uintptr) (uintptr, error) {
+			masks = append(masks, access)
+			return 123, nil
+		})
+		if err != nil || h != 123 {
+			t.Fatalf("got (%d, %v), want (123, nil)", h, err)
+		}
+		if len(masks) != 1 || masks[0] != maximumAllowed {
+			t.Errorf("masks = %#x, want [%#x]", masks, maximumAllowed)
+		}
+	})
+
+	t.Run("falls_back_to_explicit_mask", func(t *testing.T) {
+		var masks []uintptr
+		h, err := openInputDesktopWithFallback(func(access uintptr) (uintptr, error) {
+			masks = append(masks, access)
+			if access == maximumAllowed {
+				return 0, syscall.Errno(5)
+			}
+			return 456, nil
+		})
+		if err != nil || h != 456 {
+			t.Fatalf("got (%d, %v), want (456, nil)", h, err)
+		}
+		if len(masks) != 2 || masks[0] != maximumAllowed || masks[1] != desktopFallbackAccess {
+			t.Errorf("masks = %#x, want [%#x, %#x]", masks, maximumAllowed, desktopFallbackAccess)
+		}
+	})
+
+	t.Run("both_fail_returns_error", func(t *testing.T) {
+		denied := syscall.Errno(5)
+		h, err := openInputDesktopWithFallback(func(uintptr) (uintptr, error) {
+			return 0, denied
+		})
+		if h != 0 || !errors.Is(err, denied) {
+			t.Fatalf("got (%d, %v), want (0, ERROR_ACCESS_DENIED)", h, err)
+		}
+	})
+}
+
 func TestDesktopThreadAndWin32Helpers(t *testing.T) {
 	WakeDisplay()
 
