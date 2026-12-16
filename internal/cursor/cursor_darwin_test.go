@@ -3,11 +3,17 @@ package cursor
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"io"
+	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/internal/rfb"
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 func TestPremulBGRAToStraightRGBA(t *testing.T) {
@@ -67,4 +73,98 @@ func TestMacOSCursor(t *testing.T) {
 	}
 	t.Logf("cursor at (%d,%d) visible=%v shape=%dx%d hot=(%d,%d)",
 		st.X, st.Y, st.Visible, st.Shape.Width, st.Shape.Height, st.Shape.HotX, st.Shape.HotY)
+}
+
+func TestMacCursorForwardsRFBCursorAndResumesNative(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("RFB 003.889\n"))
+		_, _ = io.CopyN(io.Discard, conn, 12)
+		_, _ = conn.Write([]byte{1, rfb.SecNone})
+		_, _ = io.CopyN(io.Discard, conn, 1)
+		_ = binary.Write(conn, binary.BigEndian, uint32(0))
+		_, _ = io.CopyN(io.Discard, conn, 1)
+		var init bytes.Buffer
+		_ = binary.Write(&init, binary.BigEndian, uint16(800))
+		_ = binary.Write(&init, binary.BigEndian, uint16(600))
+		init.Write(make([]byte, 20))
+		_, _ = conn.Write(init.Bytes())
+		for {
+			var b [1]byte
+			if _, err := io.ReadFull(conn, b[:]); err != nil {
+				return
+			}
+			switch b[0] {
+			case 0:
+				_, _ = io.CopyN(io.Discard, conn, 19)
+			case 2:
+				var h [3]byte
+				_, _ = io.ReadFull(conn, h[:])
+				_, _ = io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(h[1:3]))*4)
+			case 3:
+				_, _ = io.CopyN(io.Discard, conn, 9)
+				// Send a 1x1 opaque red cursor via EncodingCursor.
+				var msg bytes.Buffer
+				msg.Write([]byte{0, 0, 0, 1})
+				_ = binary.Write(&msg, binary.BigEndian, uint16(0))
+				_ = binary.Write(&msg, binary.BigEndian, uint16(0))
+				_ = binary.Write(&msg, binary.BigEndian, uint16(1))
+				_ = binary.Write(&msg, binary.BigEndian, uint16(1))
+				_ = binary.Write(&msg, binary.BigEndian, int32(rfb.EncodingCursor))
+				msg.Write([]byte{0, 0, 255, 0}) // BGRA red
+				msg.WriteByte(0x80)             // opaque mask
+				_, _ = conn.Write(msg.Bytes())
+			}
+		}
+	}()
+
+	var locked atomic.Bool
+	locked.Store(true)
+	bridge := rfb.NewBridge(rfb.BridgeConfig{Address: l.Addr().String(), IsLocked: locked.Load})
+	defer bridge.Deactivate()
+	if _, err := bridge.EnsureConnected(context.Background()); err != nil {
+		t.Fatalf("EnsureConnected: %v", err)
+	}
+
+	nativeCount := 0
+	cur := &macCursor{
+		bridge: bridge,
+		sampleFn: func() (server.CursorState, bool) {
+			nativeCount++
+			return server.CursorState{X: 42, Y: 84, Visible: true}, true
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// Locked: receives RFB cursor shape.
+	st, err := cur.Next(ctx)
+	if err != nil {
+		t.Fatalf("locked Next: %v", err)
+	}
+	if st.Shape == nil || !bytes.Equal(st.Shape.Pixels, []byte{255, 0, 0, 255}) {
+		t.Fatalf("RFB cursor = %+v, want 1x1 opaque red RGBA", st)
+	}
+
+	// Unlock: deactivating bridge wakes cursor and resumes native sampling.
+	locked.Store(false)
+	bridge.Deactivate()
+	st2, err := cur.Next(ctx)
+	if err != nil {
+		t.Fatalf("unlocked Next: %v", err)
+	}
+	if st2.X != 42 || st2.Y != 84 || !st2.Visible || nativeCount == 0 {
+		t.Fatalf("resumed native cursor = %+v (nativeCount=%d), want (42,84,true)", st2, nativeCount)
+	}
 }

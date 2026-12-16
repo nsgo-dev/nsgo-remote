@@ -1,10 +1,18 @@
 package inject
 
 import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/internal/rfb"
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // TestMacKeys checks that a Mac takes every key of a full PC or Mac
@@ -86,5 +94,89 @@ func TestPointerDelta(t *testing.T) {
 		if dx != tc.wantDX || dy != tc.wantDY {
 			t.Errorf("%s: pointerDelta = (%d,%d), want (%d,%d)", tc.name, dx, dy, tc.wantDX, tc.wantDY)
 		}
+	}
+}
+
+func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	gotKey := make(chan uint32, 4)
+	gotPtr := make(chan [3]uint16, 4)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("RFB 003.889\n"))
+		_, _ = io.CopyN(io.Discard, conn, 12)
+		_, _ = conn.Write([]byte{1, rfb.SecNone})
+		_, _ = io.CopyN(io.Discard, conn, 1)
+		_ = binary.Write(conn, binary.BigEndian, uint32(0))
+		_, _ = io.CopyN(io.Discard, conn, 1)
+		var init bytes.Buffer
+		_ = binary.Write(&init, binary.BigEndian, uint16(800))
+		_ = binary.Write(&init, binary.BigEndian, uint16(600))
+		init.Write(make([]byte, 20))
+		_, _ = conn.Write(init.Bytes())
+		for {
+			var b [1]byte
+			if _, err := io.ReadFull(conn, b[:]); err != nil {
+				return
+			}
+			switch b[0] {
+			case 0:
+				_, _ = io.CopyN(io.Discard, conn, 19)
+			case 2:
+				var h [3]byte
+				_, _ = io.ReadFull(conn, h[:])
+				_, _ = io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(h[1:3]))*4)
+			case 3:
+				_, _ = io.CopyN(io.Discard, conn, 9)
+			case 4:
+				var k [7]byte
+				_, _ = io.ReadFull(conn, k[:])
+				if k[0] != 0 {
+					gotKey <- binary.BigEndian.Uint32(k[3:7])
+				}
+			case 5:
+				var p [5]byte
+				_, _ = io.ReadFull(conn, p[:])
+				gotPtr <- [3]uint16{uint16(p[0]), binary.BigEndian.Uint16(p[1:3]), binary.BigEndian.Uint16(p[3:5])}
+			}
+		}
+	}()
+
+	var locked atomic.Bool
+	locked.Store(true)
+	bridge := rfb.NewBridge(rfb.BridgeConfig{Address: l.Addr().String(), IsLocked: locked.Load})
+	defer bridge.Deactivate()
+	if _, err := bridge.EnsureConnected(context.Background()); err != nil {
+		t.Fatalf("EnsureConnected: %v", err)
+	}
+
+	in := &macInjector{bridge: bridge}
+	in.Key(KeyA, true)
+	in.Pointer(120, 240, server.ButtonLeft)
+
+	select {
+	case sym := <-gotKey:
+		if sym != 'a' {
+			t.Errorf("RFB key sym = %#x, want 'a'", sym)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RFB KeyEvent")
+	}
+	select {
+	case p := <-gotPtr:
+		if p != [3]uint16{1, 120, 240} {
+			t.Errorf("RFB pointer = %v, want [1 120 240]", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for RFB PointerEvent")
 	}
 }

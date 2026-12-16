@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -101,11 +102,18 @@ type macInjector struct {
 	clicks  clicks
 	// wheel keeps the wheel's fractions of a point, in 120ths.
 	wheelX, wheelY int
+	bridge         *rfb.Bridge
 }
 
 // New returns the injector into this session, asking for the Accessibility
 // permission when the server lacks it.
 func New() (server.Injector, error) {
+	return NewWithBridge(nil)
+}
+
+// NewWithBridge returns the macOS injector paired with a shared loopback RFB
+// bridge used while the screen is locked.
+func NewWithBridge(bridge *rfb.Bridge) (server.Injector, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
@@ -120,7 +128,18 @@ func New() (server.Injector, error) {
 	return &macInjector{
 		source: source,
 		clicks: clicks{interval: time.Duration(interval * float64(time.Second))},
+		bridge: bridge,
 	}, nil
+}
+
+func (in *macInjector) lockedClient() (*rfb.Client, bool) {
+	if in.bridge == nil {
+		return nil, false
+	}
+	if cli := in.bridge.Client(); cli != nil {
+		return cli, true
+	}
+	return nil, in.bridge.IsLocked()
 }
 
 func (in *macInjector) flags() uint64 {
@@ -156,6 +175,12 @@ func (in *macInjector) post(event uintptr) {
 // Key posts the key with the modifiers the client holds, keeping the flags
 // macOS gives arrow and function keys.
 func (in *macInjector) Key(usage Usage, down bool) {
+	if cli, locked := in.lockedClient(); locked {
+		if cli != nil {
+			cli.Key(usage, down)
+		}
+		return
+	}
 	in.mods.Update(usage, down)
 	code, ok := macKeys[usage]
 	if !ok {
@@ -175,6 +200,12 @@ const maxUnicode = 20
 // Text posts text as key events of no key carrying its characters, without
 // modifiers so a held shortcut key never turns them into commands.
 func (in *macInjector) Text(text string) {
+	if cli, locked := in.lockedClient(); locked {
+		if cli != nil {
+			cli.Text(text)
+		}
+		return
+	}
 	units := utf16.Encode([]rune(text))
 	for len(units) > 0 {
 		n := min(len(units), maxUnicode)
@@ -197,6 +228,12 @@ func (in *macInjector) Text(text string) {
 // Pointer moves the pointer to a pixel of the main display, the picture,
 // and presses and releases the buttons that changed there.
 func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
+	if cli, locked := in.lockedClient(); locked {
+		if cli != nil {
+			cli.Pointer(x, y, pressed)
+		}
+		return
+	}
 	next := point(x, y)
 	dx, dy := pointerDelta(in.at, next, in.hasAt)
 	moved := !in.hasAt || next != in.at
@@ -302,6 +339,12 @@ func point(x, y int) macos.Point {
 // positive dy scrolls up, a wheel turned away from the user, and a positive
 // dx right, which macOS's wheel 2 takes as negative.
 func (in *macInjector) Wheel(dx, dy int) {
+	if cli, locked := in.lockedClient(); locked {
+		if cli != nil {
+			cli.Wheel(dx, dy)
+		}
+		return
+	}
 	in.wheelX += dx * notchPoints
 	in.wheelY += dy * notchPoints
 	px, py := in.wheelX/120, in.wheelY/120

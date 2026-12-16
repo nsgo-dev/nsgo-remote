@@ -428,3 +428,100 @@ func TestSessionViewInvertScroll(t *testing.T) {
 	app.Wheel("id:session", core.Point{X: 50, Y: 100}, core.Modifiers{})
 	expectWheel(t, received, 60, -120)
 }
+
+func TestSessionViewAuth(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+
+	t.Run("custom_OnAuth_handles_immediate_request", func(t *testing.T) {
+		gotResp := make(chan *wire.AuthResponse, 1)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return SessionView{
+				TestID:   "remote",
+				Decoders: dec,
+				OnAuth: func(s *Session, req AuthRequest) {
+					if req.NeedUsername {
+						_ = s.Authenticate("bob", "hunter2")
+					}
+				},
+				Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+					cli, srv := net.Pipe()
+					go func() {
+						conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+						if err != nil {
+							return
+						}
+						// Send AuthRequest immediately after handshake.
+						_ = conn.Send(&wire.AuthRequest{NeedUsername: true, Message: "Locked"})
+						for {
+							m, err := conn.Receive()
+							if err != nil {
+								return
+							}
+							if resp, ok := m.(*wire.AuthResponse); ok {
+								gotResp <- resp
+							}
+						}
+					}()
+					return cli, nil
+				},
+			}
+		}, nsgotest.Size(400, 200))
+
+		app.WaitFor("id:session", sessionWait)
+		select {
+		case resp := <-gotResp:
+			if resp.Username != "bob" || resp.Password != "hunter2" {
+				t.Fatalf("AuthResponse = %+v, want bob/hunter2", resp)
+			}
+		case <-time.After(sessionWait):
+			t.Fatal("timed out waiting for AuthResponse")
+		}
+	})
+
+	t.Run("default_inline_prompt_submits_credentials", func(t *testing.T) {
+		gotResp := make(chan *wire.AuthResponse, 1)
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return SessionView{
+				TestID:   "remote",
+				Decoders: dec,
+				Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+					cli, srv := net.Pipe()
+					go func() {
+						conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+						if err != nil {
+							return
+						}
+						_ = conn.Send(&wire.AuthRequest{NeedUsername: true, Message: "Enter macOS login"})
+						for {
+							m, err := conn.Receive()
+							if err != nil {
+								return
+							}
+							if resp, ok := m.(*wire.AuthResponse); ok {
+								gotResp <- resp
+							}
+						}
+					}()
+					return cli, nil
+				},
+			}
+		}, nsgotest.Size(500, 400))
+
+		app.WaitFor("id:auth-overlay", sessionWait)
+		if got := app.Find("id:auth-message").Text; got != "Enter macOS login" {
+			t.Errorf("auth-message = %q, want %q", got, "Enter macOS login")
+		}
+		app.Type("id:auth-username", "alice")
+		app.Type("id:auth-password", "s3cr3t")
+		app.Press("id:auth-submit")
+
+		select {
+		case resp := <-gotResp:
+			if resp.Username != "alice" || resp.Password != "s3cr3t" {
+				t.Fatalf("AuthResponse = %+v, want alice/s3cr3t", resp)
+			}
+		case <-time.After(sessionWait):
+			t.Fatal("timed out waiting for inline prompt AuthResponse")
+		}
+	})
+}

@@ -51,11 +51,21 @@ const (
 	ButtonForward
 )
 
+// AuthRequest tells the client that a locked desktop requires credentials.
+type AuthRequest struct {
+	NeedUsername bool
+	Message      string
+}
+
 // Config is what a session decodes and presents through, and its view's
 // size in physical pixels and scale as it connects.
 type Config struct {
-	Decoders      Decoders
-	Presenter     Presenter
+	Decoders  Decoders
+	Presenter Presenter
+	// OnAuth, when set, hears the server's credential requests for a locked
+	// desktop from the session's receive worker; it must not block. Respond
+	// through Session.Authenticate.
+	OnAuth        func(AuthRequest)
 	Width, Height int
 	Scale         float64
 }
@@ -164,6 +174,12 @@ func (s *Session) SendSAS() error {
 	return s.conn.Send(&wire.SAS{})
 }
 
+// Authenticate replies to the server's AuthRequest with credentials. Passing
+// empty username and password cancels authentication.
+func (s *Session) Authenticate(username, password string) error {
+	return s.conn.Send(&wire.AuthResponse{Username: username, Password: password})
+}
+
 // receive decodes and presents what the server sends until the session ends.
 func (s *Session) receive() {
 	var dec Decoder
@@ -242,6 +258,10 @@ func (s *Session) receive() {
 			s.frames.pushCursorPosition(int(m.X), int(m.Y), m.Visible)
 			if p != nil {
 				p.CursorPosition(int(m.X), int(m.Y), m.Visible)
+			}
+		case *wire.AuthRequest:
+			if s.cfg.OnAuth != nil {
+				s.cfg.OnAuth(AuthRequest{NeedUsername: m.NeedUsername, Message: m.Message})
 			}
 		}
 	}

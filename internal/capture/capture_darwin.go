@@ -12,6 +12,7 @@ import (
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -268,60 +269,229 @@ type macCapturer struct {
 	latest   *Frame
 	streamEr error
 	ready    chan struct{}
+
+	bridge   *rfb.Bridge
+	lockPoll time.Duration // 0 uses modePollInterval
+
+	// Hooks for unit tests; nil uses ScreenCaptureKit.
+	nativeStartFn func(ctx context.Context) error
+	nativeNextFn  func(ctx context.Context) (*Frame, error)
+	nativeStopFn  func()
 }
+
+var _ server.AuthAware = (*macCapturer)(nil)
 
 // New returns the macOS ScreenCaptureKit capturer, asking for Screen
 // Recording permission when the process lacks it.
 func New() (server.Capturer, error) {
+	return NewWithBridge(nil)
+}
+
+// NewWithBridge returns the macOS ScreenCaptureKit capturer paired with a
+// shared loopback RFB bridge used while the macOS screen is locked.
+func NewWithBridge(bridge *rfb.Bridge) (server.Capturer, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
 	if !cgPreflightScreenCaptureAccess() && !cgRequestScreenCaptureAccess() {
 		return nil, ErrPermission
 	}
-	return &macCapturer{ready: make(chan struct{}, 1)}, nil
+	return &macCapturer{ready: make(chan struct{}, 1), bridge: bridge}, nil
+}
+
+// SetAuthRequester forwards the session's credential requester to the lock
+// bridge so locked-screen RFB authentication can prompt the connected client.
+func (c *macCapturer) SetAuthRequester(fn server.AuthRequester) {
+	if c.bridge != nil {
+		c.bridge.SetAuthRequester(fn)
+	}
+}
+
+func (c *macCapturer) pollInterval() time.Duration {
+	if c.lockPoll > 0 {
+		return c.lockPoll
+	}
+	return modePollInterval
 }
 
 // Next returns the newest captured frame since the previous call, waiting
-// until the display changes or ctx is done. It starts ScreenCaptureKit on
-// the first call of a session and stops it when ctx is done.
+// until the display changes or ctx is done. It starts ScreenCaptureKit when
+// unlocked, switches seamlessly to the loopback RFB bridge while locked, and
+// stops both when ctx is done.
 func (c *macCapturer) Next(ctx context.Context) (server.Frame, error) {
-	if err := ctx.Err(); err != nil {
-		c.stop()
-		return nil, err
-	}
-	if err := c.ensureStarted(ctx); err != nil {
-		return nil, err
-	}
+	for {
+		if err := ctx.Err(); err != nil {
+			c.stop()
+			return nil, err
+		}
 
-	ticker := time.NewTicker(modePollInterval)
+		if c.bridge != nil && c.bridge.IsLocked() {
+			c.stopSCStream()
+			f, unlocked, err := c.nextLocked(ctx)
+			if unlocked {
+				continue
+			}
+			if err != nil {
+				c.stop()
+				return nil, err
+			}
+			return f, nil
+		}
+
+		if c.bridge != nil && c.bridge.Client() != nil {
+			c.bridge.Deactivate()
+		}
+
+		if c.nativeNextFn != nil {
+			if c.nativeStartFn != nil {
+				if err := c.nativeStartFn(ctx); err != nil {
+					if c.bridge != nil && c.bridge.IsLocked() {
+						continue
+					}
+					c.stop()
+					return nil, err
+				}
+			}
+			f, err := c.nativeNextFn(ctx)
+			if err != nil {
+				if c.bridge != nil && c.bridge.IsLocked() {
+					c.stopSCStream()
+					continue
+				}
+				c.stop()
+				return nil, err
+			}
+			return f, nil
+		}
+
+		if err := c.ensureStarted(ctx); err != nil {
+			if c.bridge != nil && c.bridge.IsLocked() {
+				continue
+			}
+			return nil, err
+		}
+
+		f, locked, err := c.waitNativeFrame(ctx)
+		if locked {
+			c.stopSCStream()
+			continue
+		}
+		if err != nil {
+			c.stop()
+			return nil, err
+		}
+		return f, nil
+	}
+}
+
+func (c *macCapturer) waitNativeFrame(ctx context.Context) (f *Frame, locked bool, err error) {
+	ticker := time.NewTicker(c.pollInterval())
 	defer ticker.Stop()
 
 	for {
 		c.mu.Lock()
-		f := c.latest
+		f = c.latest
 		c.latest = nil
-		err := c.streamEr
+		err = c.streamEr
 		c.mu.Unlock()
 
 		if f != nil {
 			if time.Since(c.lastModeCheck) >= modePollInterval {
 				c.maybeReconfigure(ctx)
 			}
-			return f, nil
+			return f, false, nil
 		}
 		if err != nil {
-			c.stop()
-			return nil, err
+			if c.bridge != nil && c.bridge.IsLocked() {
+				return nil, true, nil
+			}
+			return nil, false, err
 		}
 
 		select {
 		case <-c.ready:
 		case <-ticker.C:
+			if c.bridge != nil && c.bridge.IsLocked() {
+				return nil, true, nil
+			}
 			c.maybeReconfigure(ctx)
 		case <-ctx.Done():
-			c.stop()
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
+		}
+	}
+}
+
+func (c *macCapturer) nextLocked(ctx context.Context) (f *Frame, unlocked bool, err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		if !c.bridge.IsLocked() {
+			c.bridge.Deactivate()
+			return nil, true, nil
+		}
+
+		cli, err := c.bridge.EnsureConnected(ctx)
+		if err != nil {
+			if errors.Is(err, rfb.ErrUnlocked) {
+				c.bridge.Deactivate()
+				return nil, true, nil
+			}
+			return nil, false, err
+		}
+
+		frameCtx, cancelFrame := context.WithCancel(ctx)
+		unlockedCh := make(chan struct{})
+		go func() {
+			t := time.NewTicker(c.pollInterval())
+			defer t.Stop()
+			for {
+				select {
+				case <-frameCtx.Done():
+					return
+				case <-t.C:
+					if !c.bridge.IsLocked() {
+						close(unlockedCh)
+						cancelFrame()
+						return
+					}
+				}
+			}
+		}()
+
+		rf, ferr := cli.NextFrame(frameCtx)
+		cancelFrame()
+		if ferr == nil && rf != nil {
+			return NewFrame(codec.Frame{
+				Format: codec.BGRA,
+				Width:  rf.Width,
+				Height: rf.Height,
+				Data:   rf.Data,
+				Stride: rf.Stride,
+			}, rf.At, nil), false, nil
+		}
+
+		select {
+		case <-unlockedCh:
+			c.bridge.Deactivate()
+			return nil, true, nil
+		default:
+		}
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		if !c.bridge.IsLocked() {
+			c.bridge.Deactivate()
+			return nil, true, nil
+		}
+		// RFB connection dropped while still locked; reconnect cleanly.
+		c.bridge.DisconnectClient()
+		t := time.NewTimer(c.pollInterval())
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return nil, false, ctx.Err()
 		}
 	}
 }
@@ -412,6 +582,16 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 }
 
 func (c *macCapturer) stop() {
+	c.stopSCStream()
+	if c.bridge != nil {
+		c.bridge.Deactivate()
+	}
+}
+
+func (c *macCapturer) stopSCStream() {
+	if c.nativeStopFn != nil {
+		c.nativeStopFn()
+	}
 	c.mu.Lock()
 	if !c.running {
 		if c.latest != nil {

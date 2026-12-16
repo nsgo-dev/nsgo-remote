@@ -417,6 +417,82 @@ func TestSendSAS(t *testing.T) {
 	})
 }
 
+type authCapturer struct {
+	*capturer
+	mu  sync.Mutex
+	req server.AuthRequester
+	set chan bool
+}
+
+func (a *authCapturer) SetAuthRequester(fn server.AuthRequester) {
+	a.mu.Lock()
+	a.req = fn
+	a.mu.Unlock()
+	a.set <- (fn != nil)
+}
+
+func (a *authCapturer) requester() server.AuthRequester {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.req
+}
+
+func TestAuthRequestResponse(t *testing.T) {
+	f := newFixture()
+	ac := &authCapturer{capturer: f.capture, set: make(chan bool, 4)}
+	f.server = server.New(server.Config{
+		Capturer: ac, Encoders: f.encoders, Injector: f.injector,
+		Display: f.display, Cursor: f.cursor,
+	})
+
+	reqs := make(chan client.AuthRequest, 4)
+	stream := f.serve()
+	s, err := client.Connect(stream, client.Config{
+		Decoders:  f.decoders,
+		Presenter: f.present,
+		OnAuth:    func(req client.AuthRequest) { reqs <- req },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	if got := receive(t, ac.set); !got {
+		t.Fatal("expected SetAuthRequester(non-nil) at session start")
+	}
+
+	// First request (wrong password) and retry with error message.
+	type reply struct {
+		u, p string
+		err  error
+	}
+	resCh := make(chan reply, 1)
+	go func() {
+		u, p, err := ac.requester()(context.Background(), server.AuthRequest{NeedUsername: true, Message: "macOS is locked"})
+		resCh <- reply{u, p, err}
+	}()
+
+	gotReq := receive(t, reqs)
+	if !gotReq.NeedUsername || gotReq.Message != "macOS is locked" {
+		t.Fatalf("OnAuth got %+v, want NeedUsername=true Message=%q", gotReq, "macOS is locked")
+	}
+	if err := s.Authenticate("alice", "pw123"); err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	gotReply := receive(t, resCh)
+	if gotReply.err != nil || gotReply.u != "alice" || gotReply.p != "pw123" {
+		t.Fatalf("requester returned %+v, want (alice, pw123, nil)", gotReply)
+	}
+
+	s.Close()
+	if err := f.ended(t); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if got := receive(t, ac.set); got {
+		t.Fatal("expected SetAuthRequester(nil) at session end")
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	useHeartbeats(t, fast)
 	f := newFixture()

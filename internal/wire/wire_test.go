@@ -55,6 +55,8 @@ func everyMessage() []Message {
 		&Pointer{X: 10, Y: -20, Buttons: ButtonLeft | ButtonForward},
 		&Wheel{DX: -60, DY: 240},
 		&SAS{},
+		&AuthRequest{NeedUsername: true, Message: "Authentication failed"},
+		&AuthResponse{Username: "alice", Password: "secret"},
 	}
 }
 
@@ -97,8 +99,9 @@ func TestDecodeLaterAndShortMessages(t *testing.T) {
 }
 
 func TestSASTypeBackwardCompatible(t *testing.T) {
-	if TypeWheel != 12 || TypeSAS != 13 {
-		t.Fatalf("TypeWheel=%d TypeSAS=%d, want 12 and 13", TypeWheel, TypeSAS)
+	if TypeWheel != 12 || TypeSAS != 13 || TypeAuthRequest != 14 || TypeAuthResponse != 15 {
+		t.Fatalf("types Wheel=%d SAS=%d AuthRequest=%d AuthResponse=%d, want 12, 13, 14, 15",
+			TypeWheel, TypeSAS, TypeAuthRequest, TypeAuthResponse)
 	}
 	if payload := marshal(&SAS{}); len(payload) != 0 {
 		t.Errorf("marshal(SAS) = %x, want empty payload", payload)

@@ -28,17 +28,23 @@ var (
 	CFArrayGetCount        func(array uintptr) int
 	CFArrayGetValueAtIndex func(array uintptr, i int) uintptr
 	CFDictionaryCreate     func(alloc uintptr, keys, values *uintptr, n int, keyCallbacks, valueCallbacks uintptr) uintptr
+	CFDictionaryGetValue   func(dict, key uintptr) uintptr
+	CFGetTypeID            func(cf uintptr) uintptr
+	CFBooleanGetTypeID     func() uintptr
+	CFBooleanGetValue      func(b uintptr) bool
+	CFNumberGetTypeID      func() uintptr
 	CFStringGetLength      func(s uintptr) int
 	CFStringGetCString     func(s uintptr, buf *byte, size int, encoding uint32) bool
 	CFNumberGetValue       func(n uintptr, kind int, value unsafe.Pointer) bool
 	CFPreferencesCopyApp   func(key, app uintptr) uintptr
 	CFStringCreateWithC    func(alloc uintptr, s *byte, encoding uint32) uintptr
 
-	CGMainDisplayID             func() uint32
-	CGDisplayBounds             func(display uint32) Rect
-	CGDisplayCopyDisplayMode    func(display uint32) uintptr
-	CGDisplayModeGetPixelWidth  func(mode uintptr) uintptr
-	CGDisplayModeGetPixelHeight func(mode uintptr) uintptr
+	CGMainDisplayID                func() uint32
+	CGDisplayBounds                func(display uint32) Rect
+	CGDisplayCopyDisplayMode       func(display uint32) uintptr
+	CGDisplayModeGetPixelWidth     func(mode uintptr) uintptr
+	CGDisplayModeGetPixelHeight    func(mode uintptr) uintptr
+	CGSessionCopyCurrentDictionary func() uintptr
 
 	ioPMAssertionDeclareUserActivity func(assertionName uintptr, userType uint32, assertionID *uint32) int32
 )
@@ -86,6 +92,11 @@ func load() error {
 		"CFArrayGetCount":           &CFArrayGetCount,
 		"CFArrayGetValueAtIndex":    &CFArrayGetValueAtIndex,
 		"CFDictionaryCreate":        &CFDictionaryCreate,
+		"CFDictionaryGetValue":      &CFDictionaryGetValue,
+		"CFGetTypeID":               &CFGetTypeID,
+		"CFBooleanGetTypeID":        &CFBooleanGetTypeID,
+		"CFBooleanGetValue":         &CFBooleanGetValue,
+		"CFNumberGetTypeID":         &CFNumberGetTypeID,
 		"CFStringGetLength":         &CFStringGetLength,
 		"CFStringGetCString":        &CFStringGetCString,
 		"CFNumberGetValue":          &CFNumberGetValue,
@@ -101,11 +112,12 @@ func load() error {
 		return err
 	}
 	if err = Bind(CoreGraphics, map[string]any{
-		"CGMainDisplayID":             &CGMainDisplayID,
-		"CGDisplayBounds":             &CGDisplayBounds,
-		"CGDisplayCopyDisplayMode":    &CGDisplayCopyDisplayMode,
-		"CGDisplayModeGetPixelWidth":  &CGDisplayModeGetPixelWidth,
-		"CGDisplayModeGetPixelHeight": &CGDisplayModeGetPixelHeight,
+		"CGMainDisplayID":                &CGMainDisplayID,
+		"CGDisplayBounds":                &CGDisplayBounds,
+		"CGDisplayCopyDisplayMode":       &CGDisplayCopyDisplayMode,
+		"CGDisplayModeGetPixelWidth":     &CGDisplayModeGetPixelWidth,
+		"CGDisplayModeGetPixelHeight":    &CGDisplayModeGetPixelHeight,
+		"CGSessionCopyCurrentDictionary": &CGSessionCopyCurrentDictionary,
 	}, nil); err != nil {
 		return err
 	}
@@ -238,4 +250,47 @@ func WakeDisplay() error {
 		return fmt.Errorf("macos: IOPMAssertionDeclareUserActivity failed (0x%08x)", uint32(ret))
 	}
 	return nil
+}
+
+// ScreenLocked reports whether the current macOS GUI session is locked or off
+// console (such as at the login window or lock screen).
+func ScreenLocked() bool {
+	if err := Load(); err != nil {
+		return false
+	}
+	dict := CGSessionCopyCurrentDictionary()
+	if dict == 0 {
+		return false
+	}
+	defer CFRelease(dict)
+
+	if locked, ok := dictBool(dict, "CGSSessionScreenIsLocked"); ok && locked {
+		return true
+	}
+	if onConsole, ok := dictBool(dict, "kCGSSessionOnConsoleKey"); ok && !onConsole {
+		return true
+	}
+	return false
+}
+
+func dictBool(dict uintptr, key string) (bool, bool) {
+	k := CFString(key)
+	if k == 0 {
+		return false, false
+	}
+	defer CFRelease(k)
+	v := CFDictionaryGetValue(dict, k)
+	if v == 0 {
+		return false, false
+	}
+	switch CFGetTypeID(v) {
+	case CFBooleanGetTypeID():
+		return CFBooleanGetValue(v), true
+	case CFNumberGetTypeID():
+		var n int32
+		if CFNumberGetValue(v, 3, unsafe.Pointer(&n)) { // kCFNumberSInt32Type
+			return n != 0, true
+		}
+	}
+	return false, false
 }
