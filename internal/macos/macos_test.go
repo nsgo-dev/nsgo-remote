@@ -19,3 +19,9 @@ func TestWakeDisplay(t *testing.T) {
 		t.Fatalf("second WakeDisplay: %v", err)
 	}
 }
+
+func TestScreenLocked(t *testing.T) {
+	// Must execute cleanly on macOS without error or panic.
+	locked := ScreenLocked()
+	t.Logf("ScreenLocked() = %v", locked)
+}

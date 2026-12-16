@@ -8,12 +8,17 @@ import (
 	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
+	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // backends returns the macOS backends.
 func backends() (server.Config, display.Backend, error) {
-	cap, err := capture.New()
+	bridge := rfb.NewBridge(rfb.BridgeConfig{
+		IsLocked: macos.ScreenLocked,
+	})
+	cap, err := capture.NewWithBridge(bridge)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -21,11 +26,11 @@ func backends() (server.Config, display.Backend, error) {
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	inj, err := inject.New()
+	inj, err := inject.NewWithBridge(bridge)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	cur, err := cursor.New()
+	cur, err := cursor.NewWithBridge(bridge)
 	if err != nil {
 		return server.Config{}, nil, err
 	}

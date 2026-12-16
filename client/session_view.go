@@ -64,6 +64,10 @@ type SessionView struct {
 	// OnState, when set, is called on the UI goroutine when the session state
 	// changes.
 	OnState func(state SessionState, s *Session)
+	// OnAuth, when set, is called on the UI goroutine when the server requests
+	// credentials for a locked desktop; respond through s.Authenticate. When
+	// nil, SessionView shows an inline credential prompt overlay.
+	OnAuth func(s *Session, req AuthRequest)
 	// OnClose, when set, adds a Close button to the error view.
 	OnClose func()
 	// Overlay, when set, renders above View while connected.
@@ -83,10 +87,11 @@ type SessionView struct {
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
 // or closes the established session without racing Connect.
 type sessionAttempt struct {
-	mu      sync.Mutex
-	gone    bool
-	session *Session
-	cancel  context.CancelFunc
+	mu          sync.Mutex
+	gone        bool
+	session     *Session
+	pendingAuth *AuthRequest
+	cancel      context.CancelFunc
 }
 
 func (a *sessionAttempt) isGone() bool {
@@ -95,16 +100,36 @@ func (a *sessionAttempt) isGone() bool {
 	return a.gone
 }
 
-// keep hands s to the attempt, or closes it when the attempt has ended.
-func (a *sessionAttempt) keep(s *Session) bool {
+// keep hands s to the attempt, or closes it when the attempt has ended. It
+// also returns any AuthRequest that arrived before keep ran.
+func (a *sessionAttempt) keep(s *Session) (bool, *AuthRequest) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.gone {
 		go s.Close()
-		return false
+		return false, nil
 	}
 	a.session = s
-	return true
+	pending := a.pendingAuth
+	a.pendingAuth = nil
+	return true, pending
+}
+
+func (a *sessionAttempt) onAuth(req AuthRequest, deliver func(s *Session, req AuthRequest)) {
+	a.mu.Lock()
+	if a.gone {
+		a.mu.Unlock()
+		return
+	}
+	if a.session == nil {
+		r := req
+		a.pendingAuth = &r
+		a.mu.Unlock()
+		return
+	}
+	s := a.session
+	a.mu.Unlock()
+	deliver(s, req)
 }
 
 func (a *sessionAttempt) end() {
@@ -160,6 +185,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 
 	state := core.NewSignal(cx, SessionWaiting)
 	session := core.NewSignal[*Session](cx, nil)
+	authReq := core.NewSignal[*AuthRequest](cx, nil)
 	why := core.NewSignal(cx, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &sessionAttempt{cancel: cancel}
@@ -171,8 +197,23 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 		}
 	}
 
+	deliverAuth := func(s *Session, req AuthRequest) {
+		cx.Post(func() {
+			if a.isGone() {
+				return
+			}
+			if v.OnAuth != nil {
+				v.OnAuth(s, req)
+				return
+			}
+			r := req
+			authReq.Set(&r)
+		})
+	}
+
 	end := func(msg string) {
 		cx.Batch(func() {
+			authReq.Set(nil)
 			why.Set(msg)
 			state.Set(SessionEnded)
 		})
@@ -183,9 +224,12 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 		w, h, scale := requestedViewSize(size, float64(cx.Env().PixelRatio()), effectivePictureScale(v.PictureScale))
 		cfg := Config{
 			Decoders: v.Decoders,
-			Scale:    scale,
-			Width:    w,
-			Height:   h,
+			OnAuth: func(req AuthRequest) {
+				a.onAuth(req, deliverAuth)
+			},
+			Scale:  scale,
+			Width:  w,
+			Height: h,
 		}
 		state.Set(SessionConnecting)
 		notify(SessionConnecting, nil)
@@ -207,7 +251,8 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				}
 				return
 			}
-			if !a.keep(s) {
+			kept, pendingAuth := a.keep(s)
+			if !kept {
 				return
 			}
 			cx.Post(func() {
@@ -219,6 +264,14 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 					state.Set(SessionConnected)
 				})
 				notify(SessionConnected, s)
+				if pendingAuth != nil {
+					if v.OnAuth != nil {
+						v.OnAuth(s, *pendingAuth)
+					} else {
+						r := *pendingAuth
+						authReq.Set(&r)
+					}
+				}
 			})
 			<-s.Done()
 			if !a.isGone() {
@@ -251,10 +304,18 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						TestID:       "session",
 						Style:        core.Style{FlexGrow: 1},
 					}
-					if v.Overlay == nil {
-						return view
+					nodes := core.Group{view}
+					if v.Overlay != nil {
+						nodes = append(nodes, v.Overlay(cx, s))
 					}
-					return core.Group{view, v.Overlay(cx, s)}
+					nodes = append(nodes, core.Dynamic(func(cx *core.Scope) core.Node {
+						req := authReq.Get()
+						if req == nil {
+							return nil
+						}
+						return sessionAuthOverlay(cx, s, *req, func() { authReq.Set(nil) })
+					}))
+					return nodes
 				},
 			},
 			core.Show{
@@ -340,6 +401,96 @@ func sessionCentered(children ...core.Node) core.Node {
 			Padding:        core.All(24),
 		},
 		Children: children,
+	}
+}
+
+func sessionAuthOverlay(cx *core.Scope, s *Session, req AuthRequest, dismiss func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	username := core.NewSignal(cx, "")
+	password := core.NewSignal(cx, "")
+
+	submit := func() {
+		u, p := username.GetUntracked(), password.GetUntracked()
+		dismiss()
+		_ = s.Authenticate(u, p)
+	}
+	cancel := func() {
+		dismiss()
+		_ = s.Authenticate("", "")
+	}
+
+	var fields []core.Node
+	fields = append(fields, ui.Text("Unlock Remote Screen", 15, ui.Semibold, colors.Text))
+	if req.Message != "" {
+		fields = append(fields, core.Text{
+			Content: req.Message,
+			TestID:  "auth-message",
+			Style:   core.Style{FontSize: 13},
+			StyleFunc: func() core.Style {
+				return core.Style{Color: colors.Muted()}
+			},
+		})
+	}
+	if req.NeedUsername {
+		fields = append(fields, ui.Input{
+			TestID:        "auth-username",
+			Placeholder:   "Username",
+			AutoFocus:     true,
+			NoAutoCorrect: true,
+			Value:         username.Get,
+			OnChange:      username.Set,
+			OnSubmit:      func(string) { submit() },
+		})
+	}
+	fields = append(fields, ui.Input{
+		TestID:        "auth-password",
+		Placeholder:   "Password",
+		Masked:        true,
+		AutoFocus:     !req.NeedUsername,
+		NoAutoCorrect: true,
+		Value:         password.Get,
+		OnChange:      password.Set,
+		OnSubmit:      func(string) { submit() },
+	})
+	fields = append(fields, core.View{
+		Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 8, Margin: core.Edges{Top: 4}},
+		Children: []core.Node{
+			ui.Button{Variant: ui.ButtonSecondary, Text: "Cancel", TestID: "auth-cancel", OnPress: cancel},
+			ui.Button{Variant: ui.ButtonPrimary, Text: "Unlock", TestID: "auth-submit", OnPress: submit},
+		},
+	})
+
+	return core.View{
+		TestID: "auth-overlay",
+		Style: core.Style{
+			Position:       core.Absolute,
+			Top:            core.Pt(0),
+			Right:          core.Pt(0),
+			Bottom:         core.Pt(0),
+			Left:           core.Pt(0),
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			Background:     core.RGBA(0x000000, 0.6),
+			Padding:        core.All(24),
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Width:        core.Pt(320),
+					Gap:          10,
+					Padding:      core.All(16),
+					CornerRadius: ui.RadiusDialog,
+					BorderWidth:  1,
+				},
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Background:  colors.Surface(),
+						BorderColor: colors.Line(),
+					}
+				},
+				Children: fields,
+			},
+		},
 	}
 }
 

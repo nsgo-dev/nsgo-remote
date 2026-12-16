@@ -8,8 +8,8 @@ Each message is a frame with its type and length, so a reader can skip types it 
 
 | Direction | Messages |
 | --- | --- |
-| Client to server | View size and scale, input events, Secure Attention Sequence requests, keyframe requests, heartbeats |
-| Server to client | Encoded access units with their picture size and capture time, cursor shape and position, heartbeats, the reason a session ends |
+| Client to server | View size and scale, input events, Secure Attention Sequence (`TypeSAS`), unlock credentials (`TypeAuthResponse`), keyframe requests, heartbeats |
+| Server to client | Encoded access units with their picture size and capture time, cursor shape and position, unlock credential requests (`TypeAuthRequest`), heartbeats, the reason a session ends |
 
 Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.
 
@@ -32,3 +32,7 @@ Both ends send heartbeats that carry the sender's clock and echo the other end's
 ## Input
 
 Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view.
+
+## Locked screens
+
+On Windows, a `TypeSAS` request triggers Ctrl+Alt+Del so the client can reach the secure desktop. On macOS, when the screen is locked, the server requests credentials via `TypeAuthRequest`, receives `TypeAuthResponse`, and bridges local Screen Sharing (`127.0.0.1:5900`) over the same stream until unlock.

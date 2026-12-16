@@ -74,6 +74,24 @@ type SASInjector interface {
 	SendSAS()
 }
 
+// AuthRequest asks the connected client for credentials to access a locked
+// desktop.
+type AuthRequest struct {
+	NeedUsername bool
+	Message      string
+}
+
+// AuthRequester asks the connected client for credentials and waits for the
+// reply or ctx cancellation.
+type AuthRequester func(ctx context.Context, req AuthRequest) (username, password string, err error)
+
+// AuthAware is an optional interface a Capturer, Injector or Cursor may
+// implement to receive the running session's AuthRequester. Passing nil
+// signals that the session has ended.
+type AuthAware interface {
+	SetAuthRequester(AuthRequester)
+}
+
 // Display follows the client's view with the display's modes.
 type Display interface {
 	// Follow sets the mode closest to a view of width × height physical
@@ -183,6 +201,10 @@ type session struct {
 	endOnce sync.Once
 	err     error
 	cancel  context.CancelFunc
+
+	authCallMu sync.Mutex
+	authMu     sync.Mutex
+	authWait   chan wire.AuthResponse
 }
 
 // end ends the session with err, unless it has already ended.
@@ -193,9 +215,52 @@ func (s *session) end(err error) {
 	})
 }
 
+func (s *session) setAuthRequester(fn AuthRequester) {
+	if a, ok := s.cfg.Capturer.(AuthAware); ok {
+		a.SetAuthRequester(fn)
+	}
+	if a, ok := s.cfg.Injector.(AuthAware); ok {
+		a.SetAuthRequester(fn)
+	}
+	if a, ok := s.cfg.Cursor.(AuthAware); ok {
+		a.SetAuthRequester(fn)
+	}
+}
+
+func (s *session) requestAuth(ctx context.Context, req AuthRequest) (string, string, error) {
+	s.authCallMu.Lock()
+	defer s.authCallMu.Unlock()
+
+	ch := make(chan wire.AuthResponse, 1)
+	s.authMu.Lock()
+	s.authWait = ch
+	s.authMu.Unlock()
+	defer func() {
+		s.authMu.Lock()
+		if s.authWait == ch {
+			s.authWait = nil
+		}
+		s.authMu.Unlock()
+	}()
+
+	if err := s.conn.Send(&wire.AuthRequest{NeedUsername: req.NeedUsername, Message: req.Message}); err != nil {
+		return "", "", err
+	}
+	select {
+	case resp := <-ch:
+		return resp.Username, resp.Password, nil
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	case <-s.conn.Done():
+		return "", "", s.conn.Err()
+	}
+}
+
 func (s *session) run(parent context.Context, view wire.View) error {
 	ctx, cancel := context.WithCancel(parent)
 	s.cancel = cancel
+	s.setAuthRequester(s.requestAuth)
+	defer s.setAuthRequester(nil)
 	var workers sync.WaitGroup
 	workers.Go(func() { s.receive(view) })
 	workers.Go(func() { s.stream(ctx) })
@@ -250,6 +315,14 @@ func (s *session) receive(view wire.View) {
 				s.cfg.SendSAS()
 			} else if sas, ok := inj.(SASInjector); ok {
 				sas.SendSAS()
+			}
+		case *wire.AuthResponse:
+			s.authMu.Lock()
+			ch := s.authWait
+			s.authWait = nil
+			s.authMu.Unlock()
+			if ch != nil {
+				ch <- *m
 			}
 		}
 	}

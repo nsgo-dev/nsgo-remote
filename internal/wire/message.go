@@ -25,6 +25,8 @@ const (
 	TypePointer
 	TypeWheel
 	TypeSAS
+	TypeAuthRequest
+	TypeAuthResponse
 )
 
 // A Message is one of the protocol's messages. Decoding ignores bytes after
@@ -110,6 +112,21 @@ type Wheel struct{ DX, DY int32 }
 // SAS asks the server to send the Secure Attention Sequence (Ctrl+Alt+Del).
 type SAS struct{}
 
+// AuthRequest tells the client the locked desktop requires credentials (for
+// example macOS Screen Sharing username and password or a VNC password), along
+// with an optional error or prompt message.
+type AuthRequest struct {
+	NeedUsername bool
+	Message      string
+}
+
+// AuthResponse supplies the credentials requested by AuthRequest. Leaving both
+// fields empty cancels the authentication attempt.
+type AuthResponse struct {
+	Username string
+	Password string
+}
+
 func (*Hello) Type() Type           { return TypeHello }
 func (*Bye) Type() Type             { return TypeBye }
 func (*Heartbeat) Type() Type       { return TypeHeartbeat }
@@ -123,6 +140,8 @@ func (*Text) Type() Type            { return TypeText }
 func (*Pointer) Type() Type         { return TypePointer }
 func (*Wheel) Type() Type           { return TypeWheel }
 func (*SAS) Type() Type             { return TypeSAS }
+func (*AuthRequest) Type() Type     { return TypeAuthRequest }
+func (*AuthResponse) Type() Type    { return TypeAuthResponse }
 
 // newMessage returns an empty message of type t, or nil for a type this
 // version does not know.
@@ -154,6 +173,10 @@ func newMessage(t Type) Message {
 		return new(Wheel)
 	case TypeSAS:
 		return new(SAS)
+	case TypeAuthRequest:
+		return new(AuthRequest)
+	case TypeAuthResponse:
+		return new(AuthResponse)
 	}
 	return nil
 }
@@ -266,6 +289,22 @@ func (m *Wheel) decode(d *decoder) { m.DX, m.DY = int32(d.uint32()), int32(d.uin
 
 func (*SAS) appendTo(b []byte) []byte { return b }
 func (*SAS) decode(*decoder)          {}
+
+func (m *AuthRequest) appendTo(b []byte) []byte {
+	return appendString(appendBool(b, m.NeedUsername), m.Message)
+}
+
+func (m *AuthRequest) decode(d *decoder) {
+	m.NeedUsername, m.Message = d.bool(), d.string()
+}
+
+func (m *AuthResponse) appendTo(b []byte) []byte {
+	return appendString(appendString(b, m.Username), m.Password)
+}
+
+func (m *AuthResponse) decode(d *decoder) {
+	m.Username, m.Password = d.string(), d.string()
+}
 
 func appendBool(b []byte, v bool) []byte {
 	if v {

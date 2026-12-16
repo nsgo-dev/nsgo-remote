@@ -17,7 +17,8 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system |
-| `internal/macos` | The CoreFoundation and CoreGraphics calls the macOS backends share, through purego |
+| `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
+| `internal/rfb` | A pure-Go RFB 3.8 loopback client and bridge used by macOS backends while the screen is locked |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
 | `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
 | `app` | NSGo Remote, a Go module of its own: saved connections and the session window, the server behind a setting on desktops, and the tray that keeps it running with the window closed |
@@ -28,7 +29,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 - Import only NSGo's and NSGo Media's public packages, so the module works with their releases and never forks them.
 - Never use cgo or write C; reach systems through purego or `syscall`.
-- Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts.
+- Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts. The sole loopback exception is macOS locked-screen capture, which connects only to local Screen Sharing on `127.0.0.1:5900` while the session is locked and closes it as soon as the screen unlocks.
 - Keep one desktop app: the server is code in the app, never a program or system service of its own, so it always runs in the signed-in user's desktop session.
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
 - Send input, cursor and control before picture data, so a large frame never delays a click.

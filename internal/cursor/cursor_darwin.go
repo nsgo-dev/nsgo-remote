@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -64,42 +65,108 @@ type macCursor struct {
 	dispBounds  macos.Rect
 	dispW       int
 	dispH       int
+	bridge      *rfb.Bridge
+	sampleFn    func() (server.CursorState, bool) // test hook
 }
 
 // New returns the macOS cursor backend, which reads the global cursor's
 // position, visibility and bitmap shape via CoreGraphics.
 func New() (server.Cursor, error) {
+	return NewWithBridge(nil)
+}
+
+// NewWithBridge returns the macOS cursor backend paired with a shared loopback
+// RFB bridge used while the screen is locked.
+func NewWithBridge(bridge *rfb.Bridge) (server.Cursor, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
-	return &macCursor{cid: cgsMainConnectionID()}, nil
+	return &macCursor{cid: cgsMainConnectionID(), bridge: bridge}, nil
 }
 
 // Next returns the cursor's state once its position, visibility or shape
-// changes, or when ctx is done.
+// changes, or when ctx is done. While locked, it forwards RFB cursor updates
+// from the shared bridge and resumes CoreGraphics cursor polling on unlock.
 func (c *macCursor) Next(ctx context.Context) (server.CursorState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if st, ok := c.sample(); ok {
-		return st, nil
-	}
-
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+
 	for {
+		if err := ctx.Err(); err != nil {
+			c.sent = false
+			return server.CursorState{}, err
+		}
+
+		if c.bridge != nil {
+			stateCh := c.bridge.StateChanged()
+			if cli := c.bridge.Client(); cli != nil {
+				st, ok, err := cli.NextCursor(ctx, stateCh)
+				if ok {
+					c.sent = false
+					return st, nil
+				}
+				if ctx.Err() != nil {
+					c.sent = false
+					return server.CursorState{}, ctx.Err()
+				}
+				// Bridge deactivated or RFB connection closed; re-check state.
+				c.sent = false
+				if err != nil {
+					select {
+					case <-stateCh:
+					case <-ticker.C:
+					case <-ctx.Done():
+						return server.CursorState{}, ctx.Err()
+					}
+				}
+				continue
+			}
+			if c.bridge.IsLocked() {
+				c.sent = false
+				select {
+				case <-stateCh:
+				case <-ticker.C:
+				case <-ctx.Done():
+					return server.CursorState{}, ctx.Err()
+				}
+				continue
+			}
+		}
+
+		if st, ok := c.nextSample(); ok {
+			return st, nil
+		}
+
+		var stateCh <-chan struct{}
+		if c.bridge != nil {
+			stateCh = c.bridge.StateChanged()
+		}
 		select {
 		case <-ctx.Done():
 			// Reset so the next session receives the initial cursor shape
 			// and position immediately.
 			c.sent = false
 			return server.CursorState{}, ctx.Err()
+		case <-stateCh:
 		case <-ticker.C:
-			if st, ok := c.sample(); ok {
+			if c.bridge != nil && (c.bridge.Client() != nil || c.bridge.IsLocked()) {
+				continue
+			}
+			if st, ok := c.nextSample(); ok {
 				return st, nil
 			}
 		}
 	}
+}
+
+func (c *macCursor) nextSample() (server.CursorState, bool) {
+	if c.sampleFn != nil {
+		return c.sampleFn()
+	}
+	return c.sample()
 }
 
 func (c *macCursor) sample() (server.CursorState, bool) {
