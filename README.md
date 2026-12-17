@@ -26,7 +26,7 @@
 - Hardware video encoding and decoding, with the cursor drawn by the client.
 - The server's resolution follows the client's window, restored when the session ends.
 - No accounts or relays: connect by IP address and port through the VPN or tunnel you already have.
-- The clipboard follows across, text, images and files, and files dropped on the session go to the server's desktop.
+- The clipboard follows across, text, images and files, both ways or one way as each connection sets, and files dropped on the session go to the server's desktop.
 - Closing the window keeps the app, and its server, running in the tray.
 - A Go library to put a server or client session into your own NSGo app.
 
@@ -68,7 +68,7 @@ NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # on a Mac: 
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop, change the display's mode, use the clipboard and drop a file on the Desktop
 go run ./drivers/winhid/cmd/winhid install  # on Windows, elevated: install the optional HID driver the server then injects through (uninstall, status)
 drivers\winhid\driver\build.cmd  # on Windows with the WDK: rebuild the driver package into drivers/winhid/amd64
-NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop and change the output's mode
+NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop, change the output's mode and use the clipboard
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included

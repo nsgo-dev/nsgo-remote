@@ -9,17 +9,19 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/oneo-me/nsgo-remote/client"
 )
 
 // defaultPort is the port a server listens on unless its user changes it.
 const defaultPort = "47100"
 
-// Connection is a saved connection: a name, and the IP address and port it
-// dials as one address.
+// Connection is a saved connection: a name, the IP address and port it
+// dials as one address, and which way its clipboard goes.
 type Connection struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Address string `json:"address"`
+	ID        string               `json:"id"`
+	Name      string               `json:"name"`
+	Address   string               `json:"address"`
+	Clipboard client.ClipboardMode `json:"clipboard,omitempty"`
 }
 
 // Host and Port are the address's parts.

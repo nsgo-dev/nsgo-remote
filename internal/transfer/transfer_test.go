@@ -41,6 +41,13 @@ func (e *end) applies() []Content {
 // receives files under its own folder of t.TempDir.
 func pair(t *testing.T, dropA, dropB bool) (a, b *end) {
 	t.Helper()
+	return pairWays(t, dropA, dropB, ClipboardOptions{})
+}
+
+// pairWays is pair with b keeping its clipboard the ways ways' NoSend and
+// NoReceive say.
+func pairWays(t *testing.T, dropA, dropB bool, ways ClipboardOptions) (a, b *end) {
+	t.Helper()
 	ca, cb := net.Pipe()
 	opened := make(chan *wire.Conn, 1)
 	go func() {
@@ -55,7 +62,7 @@ func pair(t *testing.T, dropA, dropB bool) (a, b *end) {
 		t.Fatal(err)
 	}
 	connB := <-opened
-	mk := func(conn *wire.Conn, first uint32, drop bool) *end {
+	mk := func(conn *wire.Conn, first uint32, drop bool, ways ClipboardOptions) *end {
 		e := &end{conn: conn, done: make(chan struct{})}
 		root := t.TempDir()
 		opts := Options{
@@ -77,6 +84,7 @@ func pair(t *testing.T, dropA, dropB bool) (a, b *end) {
 		}
 		e.m = New(conn, opts, first)
 		e.clip = NewClipboardSync(e.m, ClipboardOptions{
+			NoSend: ways.NoSend, NoReceive: ways.NoReceive,
 			Apply: func(c Content) {
 				e.mu.Lock()
 				e.applied = append(e.applied, c)
@@ -102,7 +110,7 @@ func pair(t *testing.T, dropA, dropB bool) (a, b *end) {
 		}()
 		return e
 	}
-	a, b = mk(connA, 1, dropA), mk(connB, 2, dropB)
+	a, b = mk(connA, 1, dropA, ClipboardOptions{}), mk(connB, 2, dropB, ways)
 	t.Cleanup(func() {
 		for _, e := range []*end{a, b} {
 			e.conn.Close("test")
@@ -367,5 +375,43 @@ func TestClipboardCap(t *testing.T) {
 	// A receiver refuses a clipboard transfer announced over the cap.
 	if err := a.m.SendNow(context.Background(), wire.FileClipboard, []string{filepath.Join(src, "huge.bin")}); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("an oversized clipboard transfer: %v", err)
+	}
+}
+
+// TestClipboardOneWay keeps b's clipboard to itself or the other's from it,
+// even when a, as a peer that predates one-way clipboards, sends anyway.
+func TestClipboardOneWay(t *testing.T) {
+	src := t.TempDir()
+	write(t, filepath.Join(src, "f.txt"), []byte("f"))
+
+	a, b := pairWays(t, false, false, ClipboardOptions{NoReceive: true})
+	a.clip.Changed(Content{Text: "text", PNG: []byte{1}}, false)
+	a.clip.Changed(Content{Files: []string{filepath.Join(src, "f.txt")}}, false)
+	waitFor(t, "the files to be refused", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, p := range a.progress {
+			if p.Done && p.Kind == wire.FileClipboard {
+				return p.Err != nil
+			}
+		}
+		return false
+	})
+	b.clip.Changed(Content{Text: "from b", PNG: []byte{2}}, false)
+	waitFor(t, "a to apply", func() bool { return len(a.applies()) == 1 })
+	if n := len(b.applies()); n != 0 {
+		t.Errorf("b took the other's clipboard %d times", n)
+	}
+	if got := a.applies()[0]; got.Text != "from b" || !bytes.Equal(got.PNG, []byte{2}) {
+		t.Errorf("a applied %+v", got)
+	}
+
+	a, b = pairWays(t, false, false, ClipboardOptions{NoSend: true})
+	b.clip.Changed(Content{Text: "kept", PNG: []byte{3}}, false)
+	a.clip.Changed(Content{Text: "sent", PNG: []byte{4}}, false)
+	waitFor(t, "b to apply", func() bool { return len(b.applies()) == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if n := len(a.applies()); n != 0 {
+		t.Errorf("b sent its clipboard %d times", n)
 	}
 }

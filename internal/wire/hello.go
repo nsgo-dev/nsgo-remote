@@ -45,6 +45,10 @@ const (
 	CapClipboard Capabilities = 1 << 8
 	// CapFiles takes dropped file transfers.
 	CapFiles Capabilities = 1 << 9
+	// CapClipboardSendOnly, beside CapClipboard, says the end sends its
+	// clipboard but takes none of the other's. A peer that predates it
+	// sends anyway, and the end drops what comes.
+	CapClipboardSendOnly Capabilities = 1 << 10
 )
 
 // Has reports whether c holds every feature of f.

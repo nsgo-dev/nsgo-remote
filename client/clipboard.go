@@ -94,7 +94,7 @@ func syncClipboard(cx *core.Scope, s *Session) {
 			return
 		}
 		stop = cx.AfterFunc(clipboardPoll, poll)
-		if busy || !isDesktopOS(cx.Env().OS()) {
+		if busy || !s.SendsClipboard() || !isDesktopOS(cx.Env().OS()) {
 			return
 		}
 		cx.ClipboardChangeCount(func(n int64) {

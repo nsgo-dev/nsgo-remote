@@ -92,6 +92,8 @@ type Manager struct {
 
 	// clipboardFiles hears the paths of clipboard files once all arrived.
 	clipboardFiles func(paths []string)
+	// refuseClipboard refuses the other end's clipboard files.
+	refuseClipboard bool
 }
 
 // New returns a manager on conn. One end numbers its transfers from 1 and
@@ -446,6 +448,13 @@ func (m *Manager) start(msg *wire.FileStart) {
 			err = os.MkdirAll(in.base, 0o755)
 		}
 	case wire.FileClipboard:
+		m.mu.Lock()
+		refuse := m.refuseClipboard
+		m.mu.Unlock()
+		if refuse {
+			err = errors.New("this end takes no clipboard files")
+			break
+		}
 		if in.total > MaxClipboard {
 			err = ErrTooLarge
 			break

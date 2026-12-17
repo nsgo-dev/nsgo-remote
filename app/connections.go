@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/oneo-me/nsgo-remote/app/locales"
+	"github.com/oneo-me/nsgo-remote/client"
 )
 
 // ConnectionsView lists the saved connections, adds, edits and deletes
@@ -90,15 +91,16 @@ func connectionRow(cx *core.Scope, item func() Connection, connect, edit, remove
 // draft is a connection the dialog edits, its address in parts.
 type draft struct {
 	Name, Host, Port string
+	Clipboard        client.ClipboardMode
 }
 
 func (d draft) connection(id string) Connection {
-	return Connection{ID: id, Name: d.Name, Address: joinAddress(d.Host, d.Port)}
+	return Connection{ID: id, Name: d.Name, Address: joinAddress(d.Host, d.Port), Clipboard: d.Clipboard}
 }
 
 // editDialog edits c, a new connection when it has no ID.
 func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func()) core.Node {
-	d := core.NewSignal(cx, draft{Name: c.Name, Host: c.Host(), Port: c.Port()})
+	d := core.NewSignal(cx, draft{Name: c.Name, Host: c.Host(), Port: c.Port(), Clipboard: c.Clipboard})
 	set := func(fn func(*draft)) {
 		d.Update(func(v draft) draft { fn(&v); return v })
 	}
@@ -107,10 +109,13 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 	if c.ID != "" {
 		title = locales.EditConnection(cx)
 	}
-	field := func(label string, input ui.Input) core.Node {
+	labeled := func(label string, control core.Node) core.Node {
 		colors := ui.ColorsOf(cx)
+		return core.View{Style: core.Style{Gap: 6, FlexGrow: 1}, Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), control}}
+	}
+	field := func(label string, input ui.Input) core.Node {
 		input.Label = label
-		return core.View{Style: core.Style{Gap: 6, FlexGrow: 1}, Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), input}}
+		return labeled(label, input)
 	}
 	submit := func() {
 		if valid() {
@@ -139,6 +144,16 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 						OnChange:     func(s string) { set(func(v *draft) { v.Port = s }) }, OnSubmit: func(string) { submit() }}),
 				}},
 			}},
+			labeled(locales.Clipboard(cx), ui.Select[client.ClipboardMode]{TestID: "clipboard", Label: locales.Clipboard(cx),
+				Style:    core.Style{Width: core.Pct(100)},
+				Value:    func() client.ClipboardMode { return d.Get().Clipboard },
+				OnChange: func(m client.ClipboardMode) { set(func(v *draft) { v.Clipboard = m }) },
+				Options: []ui.Option[client.ClipboardMode]{
+					{Value: client.ClipboardBoth, Label: locales.ClipboardBoth(cx)},
+					{Value: client.ClipboardClientToServer, Label: locales.ClipboardToServer(cx)},
+					{Value: client.ClipboardServerToClient, Label: locales.ClipboardFromServer(cx)},
+					{Value: client.ClipboardOff, Label: locales.ClipboardOff(cx)},
+				}}),
 		}}},
 		Footer: []core.Node{
 			ui.Button{Variant: ui.ButtonSecondary, Text: locales.Cancel(cx), OnPress: cancel},

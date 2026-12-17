@@ -4,6 +4,7 @@ package host
 
 import (
 	"github.com/oneo-me/nsgo-remote/internal/capture"
+	sysclip "github.com/oneo-me/nsgo-remote/internal/clipboard"
 	"github.com/oneo-me/nsgo-remote/internal/cursor"
 	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/encode"
@@ -32,7 +33,11 @@ func backends() (server.Config, display.Backend, error) {
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	cfg := server.Config{Capturer: cap, Encoders: enc, Injector: inj}
+	cfg := server.Config{
+		Capturer: cap, Encoders: enc, Injector: inj,
+		// A compositor without data control leaves the session without one.
+		Clipboard: clipboardOrNil(sysclip.New()),
+	}
 	if curErr == nil {
 		cfg.Cursor = cur
 	}

@@ -68,9 +68,10 @@ func fullScreenText(cx *core.Scope) string {
 // labels.
 func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *core.Scope, s *client.Session) core.Node) core.Node {
 	return client.SessionView{
-		Dial:     func(ctx context.Context) (io.ReadWriteCloser, error) { return openStream(ctx, c) },
-		Decoders: decoders,
-		Describe: func(err error, handshake bool) string { return describe(cx, err, handshake) },
+		Dial:      func(ctx context.Context) (io.ReadWriteCloser, error) { return openStream(ctx, c) },
+		Decoders:  decoders,
+		Clipboard: c.Clipboard,
+		Describe:  func(err error, handshake bool) string { return describe(cx, err, handshake) },
 		Labels: client.SessionLabels{
 			Connecting: locales.Connecting(cx, c.Name),
 			Reconnect:  locales.Reconnect(cx),

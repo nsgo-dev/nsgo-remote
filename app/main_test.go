@@ -66,6 +66,27 @@ func TestAddConnection(t *testing.T) {
 	}
 }
 
+// TestConnectionClipboard saves a connection's clipboard setting and
+// opens it with that setting, both ways by default.
+func TestConnectionClipboard(t *testing.T) {
+	app, opened := startConnections(t, `{"version":0,"value":[{"id":"a","name":"Mac","address":"mac:47100"}]}`)
+	app.Press("connection:a >> label:Edit")
+	app.Find("text:Both ways")
+	app.Press("id:clipboard")
+	app.Press("role:option From the server only")
+	app.Press("id:save")
+	app.WaitForGone("id:save", wait)
+	if v, _ := app.Storage().GetItem("connections"); !strings.Contains(v, `"clipboard":3`) {
+		t.Fatalf("stored %s", v)
+	}
+	app.Press("role:button Connect")
+	if len(*opened) != 1 || (*opened)[0].Clipboard != client.ClipboardServerToClient {
+		t.Fatalf("opened %+v", *opened)
+	}
+	app.Press("connection:a >> label:Edit")
+	app.Find("text:From the server only")
+}
+
 func TestEditAndDeleteConnection(t *testing.T) {
 	app, _ := startConnections(t, `{"version":0,"value":[{"id":"a","name":"Mac","kind":"tcp","address":"[fd00::2]:7000"}]}`)
 	app.Press("connection:a >> label:Edit")
