@@ -3,13 +3,27 @@
 package host
 
 import (
+	"github.com/oneo-me/nsgo-remote/internal/capture"
+	"github.com/oneo-me/nsgo-remote/internal/cursor"
 	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
-// backends returns the Linux wlroots backends built so far.
+// backends returns the Linux wlroots backends.
 func backends() (server.Config, display.Backend, error) {
+	// A compositor without ext-image-copy-capture's cursor session paints
+	// the cursor into the picture instead.
+	cur, curErr := cursor.New()
+	cap, err := capture.New(curErr != nil)
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	enc, err := encode.New()
+	if err != nil {
+		return server.Config{}, nil, err
+	}
 	inj, err := inject.New()
 	if err != nil {
 		return server.Config{}, nil, err
@@ -18,5 +32,9 @@ func backends() (server.Config, display.Backend, error) {
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	return server.Config{Injector: inj}, modes, nil
+	cfg := server.Config{Capturer: cap, Encoders: enc, Injector: inj}
+	if curErr == nil {
+		cfg.Cursor = cur
+	}
+	return cfg, modes, nil
 }

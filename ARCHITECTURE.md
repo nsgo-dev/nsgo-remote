@@ -2,7 +2,7 @@
 
 NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back.
 
-The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. Still to come in M1 is Linux capture; what this document describes beyond it is design.
+The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. The servers on Windows, macOS and Linux wlroots compositors are built; what this document describes beyond them is design.
 
 ## Code map
 
@@ -12,11 +12,11 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `client` | The public client session on a stream, `View` for drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
 | `host` | The public headless server host: platform backends, display journal, single-session exclusivity with handoff, listening on TCP (`Start`) or serving caller-provided streams (`Serve`) |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
-| `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlr-screencopy |
+| `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, and on wlroots ext-image-copy-capture where offered, else wlr-screencopy |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
-| `internal/cursor` | The cursor's shape and position on each system |
+| `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
 | `internal/transfer` | File transfers over the bulk lane and keeping the two clipboards in step, shared by both sessions |
 | `internal/clipboard` | The server's clipboard: the Win32 clipboard through `syscall` and macOS's pasteboard through purego; none on Linux yet |
@@ -73,7 +73,7 @@ Capture, injection and display modes are tested on real machines, typing into a 
 | --- | --- | --- |
 | macOS | this Mac, into TextEdit | `NSGO_REMOTE_MACOS` |
 | Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop | `NSGO_REMOTE_WINDOWS` |
-| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals | `NSGO_REMOTE_LINUX` |
+| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals, with `NSGO_MEDIA_FFMPEG` naming NSGo Media's FFmpeg | `NSGO_REMOTE_LINUX` |
 
 ## Subjects
 

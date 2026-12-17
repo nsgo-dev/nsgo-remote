@@ -3,22 +3,31 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
 	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/client"
+	"github.com/oneo-me/nsgo-remote/internal/capture"
+	"github.com/oneo-me/nsgo-remote/internal/cursor"
 	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // linuxTest runs the tests that drive this Linux session on Hyprland: they
@@ -549,4 +558,202 @@ func TestLinuxSelectAndScroll(t *testing.T) {
 		t.Errorf("after scrolling down the middle is line %d, want one below %d", down, up)
 	}
 	t.Logf("10 notches scroll %d lines", at-up)
+}
+
+// swatch is the color a foot window fills itself with, which the picture
+// must show.
+var swatch = color.RGBA{200, 40, 120, 255}
+
+// fill is a script that fills foot's window with the swatch.
+var fill = fmt.Sprintf("printf '\\033[48;2;%d;%d;%dm'\nfor i in $(seq 60); do printf '%%120s\\n' X; done\nexec sleep 600\n", swatch.R, swatch.G, swatch.B)
+
+func nearSwatch(c color.RGBA) bool {
+	d := func(x, y uint8) int { return max(int(x)-int(y), int(y)-int(x)) }
+	return d(c.R, swatch.R) <= 8 && d(c.G, swatch.G) <= 8 && d(c.B, swatch.B) <= 8
+}
+
+// TestLinuxStreamAndCursor streams the desktop to a client that decodes
+// it, with the cursor's position and shape apart, and goes on through a
+// change of the output's mode.
+func TestLinuxStreamAndCursor(t *testing.T) {
+	s := linux(t)
+	cmd, stream := childEnv(t, "XDG_STATE_HOME="+s.home, childReal+"=1")
+	p := &streamPresenter{}
+	c, err := client.Connect(stream, client.Config{
+		Decoders: realDecoders{}, Presenter: p,
+		Width: s.before.Width, Height: s.before.Height, Scale: s.before.Scale,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := s.foot(t, c, "swatch", fill)
+	x, y, _, _ := w.center()
+	p.mu.Lock()
+	p.sample = image.Pt(x, y)
+	p.mu.Unlock()
+
+	// The pointer goes beside the sampled pixel, as a compositor drawing
+	// software cursors has it in the picture.
+	px, py := x+100, y+80
+	w.pointer(px, py, 0)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		p.mu.Lock()
+		cx, cy, visible, shaped := p.posX, p.posY, p.posVis, p.shape != nil
+		p.mu.Unlock()
+		if cx == px && cy == py && visible && shaped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the cursor's shape and position at (%d,%d); it was last at (%d,%d) visible %v, shape %v", px, py, cx, cy, visible, shaped)
+		}
+	}
+	// A still screen sends no more pictures, so the last may be from before
+	// the pointer moved.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		p.mu.Lock()
+		sampled := p.sampled
+		p.mu.Unlock()
+		if nearSwatch(sampled) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the window's middle decodes as %v, want about %v", sampled, swatch)
+		}
+	}
+	p.mu.Lock()
+	pw, ph, sh, sampled := p.lastW, p.lastH, *p.shape, p.sampled
+	p.mu.Unlock()
+	if pw != s.before.Width&^1 || ph != s.before.Height&^1 {
+		t.Errorf("the picture is %dx%d, want %dx%d", pw, ph, s.before.Width&^1, s.before.Height&^1)
+	}
+	if sh.Width <= 0 || sh.Height <= 0 || len(sh.Pixels) != sh.Width*sh.Height*4 {
+		t.Errorf("the cursor's shape is %dx%d in %d bytes", sh.Width, sh.Height, len(sh.Pixels))
+	}
+	shows := 0
+	for i := 3; i < len(sh.Pixels); i += 4 {
+		if sh.Pixels[i] != 0 {
+			shows++
+		}
+	}
+	t.Logf("picture %dx%d, swatch %v; cursor %dx%d hot (%d,%d), %d pixels showing, at (%d,%d)",
+		pw, ph, sampled, sh.Width, sh.Height, sh.HotX, sh.HotY, shows, px, py)
+
+	c.Resize(viewMode.Width, viewMode.Height, viewMode.Scale)
+	waitFor(t, "the output to change its mode", func() bool { return s.mode(t) != s.before })
+	m := s.mode(t)
+	waitFor(t, fmt.Sprintf("a picture of the new mode, %dx%d", m.Width, m.Height), func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.lastW == m.Width&^1 && p.lastH == m.Height&^1
+	})
+	t.Logf("the session went on at %dx%d", m.Width, m.Height)
+	c.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("serve: %v", err)
+	}
+	s.restored(t)
+}
+
+// viewMode is a view the output changes its mode for.
+var viewMode = display.Mode{Width: 1920, Height: 1080, Scale: 1}
+
+// TestLinuxStream60FPS streams a terminal redrawing every frame over
+// loopback TCP and times each frame from its capture to the send queue.
+func TestLinuxStream60FPS(t *testing.T) {
+	s := linux(t)
+	cur, err := cursor.New()
+	cap, err2 := capture.New(err != nil)
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	base, err := encode.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps, err := codec.Encoders(); err == nil {
+		t.Logf("encoders, best first: %v", caps)
+	}
+	timed := &timedEncoders{base: base}
+	inj, err := inject.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(server.Config{
+		Capturer: cap, Encoders: timed, Injector: inj, Cursor: cur,
+		Display: display.NewJournal(s.journal, s.modes),
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			served <- err
+			return
+		}
+		served <- srv.Serve(ctx, conn)
+	}()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &streamPresenter{}
+	c, err := client.Connect(conn, client.Config{
+		Decoders: realDecoders{}, Presenter: p,
+		Width: s.before.Width, Height: s.before.Height, Scale: s.before.Scale,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.foot(t, c, "ticker", "stty -echo\nwhile :; do printf '\\r%s %s' $(date +%N) $(date +%N); done\n")
+	waitFor(t, "pictures", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.frames > 10
+	})
+
+	p.mu.Lock()
+	start := p.frames
+	p.mu.Unlock()
+	timed.mu.Lock()
+	timed.samples, timed.waitSum, timed.encodeSum = nil, 0, 0
+	timed.mu.Unlock()
+	begun := time.Now()
+	time.Sleep(5 * time.Second)
+	elapsed := time.Since(begun)
+	p.mu.Lock()
+	frames, w, h := p.frames-start, p.lastW, p.lastH
+	p.mu.Unlock()
+	timed.mu.Lock()
+	samples := slices.Clone(timed.samples)
+	n := max(1, time.Duration(len(samples)))
+	wait, enc := timed.waitSum/n, timed.encodeSum/n
+	timed.mu.Unlock()
+
+	c.Close()
+	if err := <-served; err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	if len(samples) == 0 {
+		t.Fatal("no capture-to-send times")
+	}
+	slices.Sort(samples)
+	var sum time.Duration
+	for _, d := range samples {
+		sum += d
+	}
+	ms := func(d time.Duration) time.Duration { return d.Round(100 * time.Microsecond) }
+	fps := float64(frames) / elapsed.Seconds()
+	t.Logf("%dx%d over loopback TCP: %d frames decoded in %v (%.1f fps); capture to send avg %v (wait %v, encode %v) p50 %v p95 %v max %v (n=%d)",
+		w, h, frames, ms(elapsed), fps,
+		ms(sum/time.Duration(len(samples))), ms(wait), ms(enc),
+		ms(samples[len(samples)/2]), ms(samples[len(samples)*95/100]), ms(samples[len(samples)-1]), len(samples))
+	if fps < 55 {
+		t.Errorf("%.1f fps decoded, want about 60", fps)
+	}
 }
