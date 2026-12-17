@@ -26,7 +26,7 @@
 - Hardware video encoding and decoding, with the cursor drawn by the client.
 - The server's resolution follows the client's window, restored when the session ends.
 - No accounts or relays: connect by IP address and port through the VPN or tunnel you already have.
-- The clipboard follows across, text, images and files, both ways or one way as each connection sets, and files dropped on the session go to the server's desktop.
+- The clipboard follows across, text, images and files, both ways or one way as each connection sets, and files of any size go both ways: dropped on or picked in the session to the server's desktop, and sent from the server's tray to the client's downloads.
 - Closing the window keeps the app, and its server, running in the tray.
 - A Go library to put a server or client session into your own NSGo app.
 
@@ -38,6 +38,7 @@ Build the packages with [Go](https://go.dev/dl/) 1.27.5 or later: `cd app && go 
 
 - **Connect.** Add a connection with a name, the server's IP address and its port, 47100 unless changed, then connect: the server's desktop opens in a window of its own, which can go full screen.
 - **Share this computer.** In settings, turn on Allow remote control of this computer. The server listens on `127.0.0.1` until you set the IP address it listens on, such as `0.0.0.0` or your VPN's address, and the port, which your firewall must let in. On macOS, grant the app Screen Recording and Accessibility when it asks.
+- **Send files.** Drop files and folders on the session or choose Send files in its bar; they arrive on the server's desktop. The server's tray sends files to the connected client's downloads. Transfers show their progress where they started, with a way to cancel.
 - **Keep it running.** Closing the window keeps the server running in the tray, whose menu names the connected client, disconnects it and quits; Start at sign-in starts the app there.
 
 The [requirements](docs/requirements.md) say what later versions add, and the [roadmap](docs/roadmap.md) the order.

@@ -38,10 +38,10 @@ type Host struct {
 	SendSAS func()
 	// NoClipboard leaves the session's clipboard and the client's apart.
 	NoClipboard bool
-	// NoFiles refuses files dropped on the client's view.
+	// NoFiles refuses files the client sends.
 	NoFiles bool
-	// DropDir, when set, returns the folder files dropped on the client's
-	// view go into, instead of the desktop of the user running the host.
+	// DropDir, when set, returns the folder files the client sends go
+	// into, instead of the desktop of the user running the host.
 	DropDir func() (string, error)
 	// TempDir, when set, returns the folder under which each session keeps
 	// the files copied on the client's clipboard while it lasts, instead of

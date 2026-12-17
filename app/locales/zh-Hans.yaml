@@ -46,3 +46,10 @@ startAtSignIn: 登录时启动
 openApp: 打开 NSGo Remote
 connectedFrom: 已连接：{address}
 quit: 退出 NSGo Remote
+sendFiles: 发送文件
+sendFilesTo: 发送文件到 {name}
+sendFilesToClient: 发送文件…
+transfer: 文件传输
+transferProgress: "{done} / {total}"
+transferFailed: 失败：{error}
+cancelTransfer: 取消 {name}（{percent}%）

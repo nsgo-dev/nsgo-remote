@@ -52,3 +52,16 @@ startAtSignIn: Start at sign-in
 openApp: Open NSGo Remote
 connectedFrom: "Connected: {address}"
 quit: Quit NSGo Remote
+sendFiles: Send files
+sendFilesTo: Send files to {name}
+sendFilesToClient: Send files…
+transfer:
+  message: File transfer
+  description: What a transfer's progress bar shows, for assistive technology.
+transferProgress:
+  message: "{done} of {total}"
+  description: How much of a transfer has gone, as sizes such as 1.2 GB.
+transferFailed: "Failed: {error}"
+cancelTransfer:
+  message: "Cancel {name} ({percent}%)"
+  description: A tray menu item that stops sending or receiving the file named.

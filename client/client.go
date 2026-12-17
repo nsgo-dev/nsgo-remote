@@ -73,6 +73,12 @@ type Config struct {
 	Clipboard ClipboardMode
 	// NoClipboard leaves the clipboards apart, as ClipboardOff does.
 	NoClipboard bool
+	// ReceiveDir returns the folder files the server sends go into, beside
+	// what is there under names like "name (2).ext"; nil uses the user's
+	// downloads folder, which iOS and Android lack.
+	ReceiveDir func() (string, error)
+	// NoReceiveFiles refuses files the server sends.
+	NoReceiveFiles bool
 	// OnTransfer, when set, hears the progress of each file transfer from
 	// the session's goroutines; it must not block.
 	OnTransfer func(Transfer)
@@ -129,6 +135,9 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		hello.Capabilities |= wire.CapClipboard
 	case ClipboardClientToServer:
 		hello.Capabilities |= wire.CapClipboard | wire.CapClipboardSendOnly
+	}
+	if cfg.receiveDir() != nil {
+		hello.Capabilities |= wire.CapServerFiles
 	}
 	conn, remote, err := wire.Open(stream, hello, wire.DefaultHeartbeats)
 	if err != nil {

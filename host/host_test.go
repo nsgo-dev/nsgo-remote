@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -758,4 +759,56 @@ func TestHostSendSAS(t *testing.T) {
 		}
 		restored(t, d, journal)
 	})
+}
+
+func TestHostSendFiles(t *testing.T) {
+	d, journal := setup(t)
+	h := &Host{Platform: fakePlatform(d)}
+	t.Cleanup(h.Stop)
+	if _, err := h.SendFiles([]string{journal}); !errors.Is(err, server.ErrNoSession) {
+		t.Errorf("SendFiles before a session: %v", err)
+	}
+	cli, srv := net.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- h.Serve(context.Background(), srv, "peer") }()
+	received := t.TempDir()
+	ended := make(chan client.Transfer, 1)
+	s, err := client.Connect(cli, client.Config{
+		Decoders: decoders{}, Presenter: presenter{}, Width: view.Width, Height: view.Height, Scale: view.Scale,
+		ReceiveDir: func() (string, error) { return received, nil },
+		OnTransfer: func(tr client.Transfer) {
+			if tr.Done {
+				ended <- tr
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	followed(t, d, journal)
+	waitFor(t, "the client to take files", h.CanSendFiles)
+	src := filepath.Join(t.TempDir(), "notes.txt")
+	os.WriteFile(src, []byte("notes"), 0o644)
+	if _, err := h.SendFiles([]string{src}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case tr := <-ended:
+		if tr.Err != nil || !tr.Incoming {
+			t.Errorf("the transfer ended as %+v", tr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the transfer never ended")
+	}
+	if b, _ := os.ReadFile(filepath.Join(received, "notes.txt")); string(b) != "notes" {
+		t.Errorf("received %q", b)
+	}
+	s.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if h.CanSendFiles() {
+		t.Error("the host can send files with no session")
+	}
+	restored(t, d, journal)
 }

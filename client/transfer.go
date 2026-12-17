@@ -3,8 +3,10 @@ package client
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync"
 
+	"github.com/oneo-me/nsgo-remote/internal/folders"
 	"github.com/oneo-me/nsgo-remote/internal/transfer"
 	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
@@ -13,12 +15,17 @@ import (
 // other end as soon as they are copied; a larger copy sends none of them.
 const MaxClipboardFiles = transfer.MaxClipboard
 
-// ErrNoFileDrop reports a server that takes no dropped files.
-var ErrNoFileDrop = errors.New("client: the server takes no dropped files")
+var (
+	// ErrNoFileDrop reports a server that takes no dropped files.
+	ErrNoFileDrop = errors.New("client: the server takes no dropped files")
+	// ErrCanceled reports a transfer canceled on either end or by the
+	// session ending.
+	ErrCanceled = transfer.ErrCanceled
+)
 
-// Transfer is where a file transfer is: files sent with SendFiles, or the
-// files of a clipboard copy either way. Done says it ended, with Err nil
-// once the other end kept every file.
+// Transfer is where a file transfer is: files sent with SendFiles or by the
+// server's user, or the files of a clipboard copy either way. Done says it
+// ended, with Err nil once every file was kept.
 type Transfer struct {
 	ID        uint32
 	Clipboard bool
@@ -109,10 +116,14 @@ func (b *clipboardInbox) attach(notify func()) {
 // features both ends take.
 func (s *Session) startTransfers(local wire.Capabilities) {
 	both := local & s.caps
-	if both == 0 {
+	receive := local.Has(wire.CapServerFiles)
+	if both == 0 && !receive {
 		return
 	}
 	opts := transfer.Options{}
+	if receive {
+		opts.DropDir = s.cfg.receiveDir()
+	}
 	if s.cfg.OnTransfer != nil {
 		opts.OnProgress = func(p transfer.Progress) {
 			s.cfg.OnTransfer(Transfer{
@@ -136,6 +147,24 @@ func (s *Session) startTransfers(local wire.Capabilities) {
 		},
 	})
 }
+
+// receiveDir returns the folder files from the server go into, or nil when
+// the session takes none.
+func (cfg *Config) receiveDir() func() (string, error) {
+	switch {
+	case cfg.NoReceiveFiles:
+		return nil
+	case cfg.ReceiveDir != nil:
+		return cfg.ReceiveDir
+	case runtime.GOOS == "ios" || runtime.GOOS == "android":
+		return nil
+	}
+	return folders.Downloads
+}
+
+// ReceivesFiles reports whether the session takes files the server's user
+// sends.
+func (s *Session) ReceivesFiles() bool { return s.files != nil && s.cfg.receiveDir() != nil }
 
 // handleTransfer takes a clipboard or file message from the server.
 func (s *Session) handleTransfer(m wire.Message) {
