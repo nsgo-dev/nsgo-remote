@@ -57,6 +57,11 @@ type Host struct {
 	OnTransfer func(server.Transfer)
 	// NoAudio keeps the system's sound from clients, which then get none.
 	NoAudio bool
+	// NoVirtualDisplay keeps the display shown on its own modes, the
+	// closest to the client's view, instead of adding a virtual display of
+	// the view's size where none fits, as macOS and Hyprland can. Sessions
+	// read it as they start.
+	NoVirtualDisplay bool
 
 	initMu   sync.Mutex
 	srv      *server.Server
@@ -179,6 +184,12 @@ func (h *Host) ensureInit() (*server.Server, error) {
 				return nil, err
 			}
 			j := display.NewJournal(path, displayToInternal{modes})
+			if fi, ok := modes.(displayFromInternal); ok {
+				j.Virtual, _ = fi.b.(display.Virtuals)
+			}
+			if sd, ok := cfg.Displays.(shownDisplays); ok {
+				j.OnVirtual = sd.sel.StandIn
+			}
 			h.journal = j
 			cfg.Display = j
 		} else if cfg.Display == nil {
@@ -396,6 +407,9 @@ func (h *Host) serveSession(ctx context.Context, srv *server.Server, stream io.R
 	defer stopCancel()
 
 	h.changed()
+	if h.journal != nil {
+		h.journal.SetNoVirtual(h.NoVirtualDisplay)
+	}
 	err := srv.Serve(sctx, sessionStream{stream, s})
 	s.end()
 	h.mu.Lock()

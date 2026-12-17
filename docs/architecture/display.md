@@ -12,9 +12,17 @@ Only the display shown follows the client's view; all displays at once follow no
 
 ## Choosing a mode
 
-The client sends its view's size in physical pixels and its scale after a resize settles, not on every step of a drag; an optional picture scale divides the requested pixel size and applies immediately so users can trade sharpness for larger UI without waiting on a drag settle or altering the host's DPI. The server picks the display mode closest to that size and its aspect ratio, and a scale near the client's where the system has one, as macOS's HiDPI modes. Of modes as close, the current one stays, so a view that already fits changes nothing. The client fits the picture to its view, so a size the display cannot match shows with bars, not stretched.
+The client sends its view's size in physical pixels and its scale after a resize settles, not on every step of a drag; an optional picture scale divides the requested pixel size and applies immediately so users can trade sharpness for larger UI without waiting on a drag settle or altering the host's DPI. The server picks the display mode closest to that size and its aspect ratio, and a scale near the client's where the system has one, as macOS's HiDPI modes. Of modes as close, the current one stays, so a view that already fits changes nothing. The client fits the picture to its view, so a size the display cannot match shows with bars, not stretched, unless a virtual display matches it.
 
-Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; until then the system's own modes bound what the server can match.
+## Virtual displays
+
+Where no mode has the view's exact pixels, the server adds a virtual display of that size and scale in the shown display's stead, so the picture fills the view without bars; a view a mode fits again removes it. Capture, the cursor and input show the virtual display wherever they would show the one it stands in for, and clients see it under that display's ID and name. Only a single display shown gets one: showing all, or another, removes it. A server setting turns them off, leaving the closest mode.
+
+| System | Stands in through |
+| --- | --- |
+| macOS | `CGVirtualDisplay`, a private CoreGraphics class, which the physical display mirrors, so the desktop and its menu bar draw on it. Only through AppKit's event loop does CoreGraphics learn a new display's modes, so a process without one, as a headless host, keeps the closest mode |
+| Linux on Hyprland | A headless output added through Hyprland's socket, since wlroots has no protocol that adds outputs, swapped with the shown output's workspace; at the client's scale where that divides it into whole logical pixels |
+| Windows and other Linux desktops | Nothing: the closest mode, as Windows would need an IddCx driver and its signing |
 
 ## Backends
 
@@ -29,7 +37,7 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 
 ## Restoring
 
-Before it first changes a display, the server writes that display's mode to a journal file. Switching to another display, or the session ending normally or not, sets every journaled display back and deletes the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try.
+Before it first changes a display, the server writes that display's mode to a journal file, and a virtual display before it adds one. Switching to another display, or the session ending normally or not, removes the virtual display, sets every journaled display back and deletes the journal; a crash removes a macOS virtual display with the process, while a Hyprland headless output waits for the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try.
 
 A user may change the mode themselves during a session; restoring still sets the journal's mode, as the session began.
 

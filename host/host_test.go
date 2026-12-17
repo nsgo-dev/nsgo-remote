@@ -35,6 +35,8 @@ const (
 	// childDesk names the file of a fake desk of two displays instead.
 	childDesk = "NSGO_REMOTE_TEST_DESK"
 	childReal = "NSGO_REMOTE_TEST_REAL"
+	// childNoVirtual keeps the server on the displays' own modes.
+	childNoVirtual = "NSGO_REMOTE_TEST_NO_VIRTUAL"
 )
 
 func TestMain(m *testing.M) {
@@ -42,18 +44,24 @@ func TestMain(m *testing.M) {
 		switch {
 		case os.Getenv(childDesk) != "":
 			useDesk(os.Getenv(childDesk))
+		case os.Getenv(childVirtual) != "":
+			platform = (&virtualDesk{path: os.Getenv(childVirtual)}).platform
 		case os.Getenv(childDisplay) != "":
 			usePlatform(os.Getenv(childDisplay))
 		case os.Getenv(childReal) == "":
 			useSystem()
 		}
-		os.Exit(serveChild())
+		os.Exit(runMain(serveChild))
 	}
-	os.Exit(m.Run())
+	os.Exit(runMain(m.Run))
 }
 
+// runMain runs the tests or a child server, on a platform that needs it
+// beside an event loop on the main thread.
+var runMain = func(run func() int) int { return run() }
+
 func serveChild() int {
-	var h Host
+	h := Host{NoVirtualDisplay: os.Getenv(childNoVirtual) != ""}
 	ended := make(chan struct{})
 	var once sync.Once
 	var served atomic.Bool

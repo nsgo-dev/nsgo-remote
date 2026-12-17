@@ -11,6 +11,7 @@ import (
 
 var (
 	cgGetActiveDisplayList      func(max uint32, displays *uint32, count *uint32) int32
+	cgGetOnlineDisplayList      func(max uint32, displays *uint32, count *uint32) int32
 	cgDisplayCopyAllModes       func(display uint32, options uintptr) uintptr
 	cgDisplaySetDisplayMode     func(display uint32, mode, options uintptr) int32
 	cgDisplayModeGetWidth       func(mode uintptr) uintptr
@@ -42,6 +43,7 @@ func load() error {
 		var showDuplicates uintptr
 		loadErr = macos.Bind(macos.CoreGraphics, map[string]any{
 			"CGGetActiveDisplayList":             &cgGetActiveDisplayList,
+			"CGGetOnlineDisplayList":             &cgGetOnlineDisplayList,
 			"CGDisplayCopyAllDisplayModes":       &cgDisplayCopyAllModes,
 			"CGDisplaySetDisplayMode":            &cgDisplaySetDisplayMode,
 			"CGDisplayModeGetWidth":              &cgDisplayModeGetWidth,
@@ -252,6 +254,35 @@ func active() ([]uint32, error) {
 		return nil, fmt.Errorf("display: CGGetActiveDisplayList failed with CGError %d", e)
 	}
 	return ids[:n], nil
+}
+
+// online returns the displays connected, those mirroring another included,
+// which active leaves out.
+func online() ([]uint32, error) {
+	ids := make([]uint32, 32)
+	var n uint32
+	if e := cgGetOnlineDisplayList(uint32(len(ids)), &ids[0], &n); e != 0 {
+		return nil, fmt.Errorf("display: CGGetOnlineDisplayList failed with CGError %d", e)
+	}
+	return ids[:n], nil
+}
+
+// onlineID returns the CGDirectDisplayID of the connected display uuid
+// names, as DisplayID does, also while it mirrors another.
+func onlineID(uuidName string) (uint32, bool) {
+	if id, ok := DisplayID(uuidName); ok {
+		return id, true
+	}
+	ids, err := online()
+	if err != nil {
+		return 0, false
+	}
+	for _, id := range ids {
+		if uuid(id) == uuidName {
+			return id, true
+		}
+	}
+	return 0, false
 }
 
 // modeRefs are a display's modes and the CGDisplayModes they come from,

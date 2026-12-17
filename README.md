@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  A low-latency remote desktop for <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, over the VPN or tunnel you already have. The server's display follows the size of the window you watch it in, and returns to its old mode when you leave.
+  A low-latency remote desktop for <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, over the VPN or tunnel you already have. The server's display follows the size of the window you watch it in, exactly on macOS and Hyprland through a virtual display, and returns to its old mode when you leave.
 </p>
 
 ## Features
@@ -65,11 +65,11 @@ From the repository root:
 ```sh
 go tool nsgo check              # vet every package
 go tool nsgo test               # every package's tests
-NSGO_REMOTE_MACOS=1 go test ./host ./internal/audio ./internal/clipboard -run MacOS  # on a Mac: type into TextEdit, change the display's mode, capture sound and use the pasteboard
+NSGO_REMOTE_MACOS=1 go test ./host ./internal/audio ./internal/clipboard -run MacOS  # on a Mac: type into TextEdit, change the display's mode, add a virtual display, capture sound and use the pasteboard
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop, change the display's mode, use the clipboard and drop a file on the Desktop
 go run ./drivers/winhid/cmd/winhid install  # on Windows, elevated: install the optional HID driver the server then injects through (uninstall, status)
 drivers\winhid\driver\build.cmd  # on Windows with the WDK: rebuild the driver package into drivers/winhid/amd64
-NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop, change the output's mode and use the clipboard
+NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop, change the output's mode, add a headless output and use the clipboard
 NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # on the X11 display DISPLAY names, with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: inject into windows, stream the display, change the primary output's mode (which Xvfb cannot) and use the clipboard, with xclip where installed
 NSGO_REMOTE_PORTAL=1 go test ./host -run Portal  # on GNOME or KDE with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: share the desktop once in the portal's dialog, then type and click into foot, stream the desktop and change the monitor's mode
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes

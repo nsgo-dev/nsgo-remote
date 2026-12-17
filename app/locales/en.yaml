@@ -43,6 +43,9 @@ right: Right
 settings: Settings
 allowRemoteControl: Allow remote control of this computer
 port: Port
+virtualDisplay:
+  message: Match the window's size with a virtual display
+  description: A server setting that adds a virtual display of the client window's exact size while a session lasts, so the picture fills the window without bars.
 clipboard: Clipboard
 clipboardBoth: Both ways
 clipboardToServer: To the server only

@@ -53,3 +53,32 @@ func orOne(scale float64) float64 {
 	}
 	return scale
 }
+
+// Fits reports whether the mode Closest picks has exactly width × height
+// pixels, so the view shows it without bars.
+func Fits(modes []Mode, current Mode, width, height int, scale float64) bool {
+	i := Closest(modes, current, width, height, scale)
+	return i >= 0 && modes[i].Width == width && modes[i].Height == height
+}
+
+// WholeScale returns the scale nearest scale, of those wl_fixed holds, that
+// divides width × height into whole logical pixels, or 1.
+func WholeScale(width, height int, scale float64) float64 {
+	if scale <= 1 {
+		return 1
+	}
+	target := int(math.Round(scale * 256))
+	for d := 0; d <= target-256; d++ {
+		for _, n := range []int{target - d, target + d} {
+			if s := float64(n) / 256; n >= 256 && whole(width, s) && whole(height, s) {
+				return s
+			}
+		}
+	}
+	return 1
+}
+
+func whole(pixels int, scale float64) bool {
+	v := float64(pixels) / scale
+	return math.Abs(v-math.Round(v)) < 1e-3
+}

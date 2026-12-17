@@ -2,6 +2,7 @@ package main
 
 import (
 	"net"
+	"runtime"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -11,13 +12,22 @@ import (
 
 // openSettings opens the settings window, or shows the one already open.
 func openSettings(app *core.Scope, s *hostServer) {
-	desktop.OpenWindow(app, desktop.WindowOptions{Title: locales.Settings(app), Key: "settings", Width: 460, Height: 210,
+	height := core.Points(210)
+	if virtualDisplays {
+		height += 44
+	}
+	desktop.OpenWindow(app, desktop.WindowOptions{Title: locales.Settings(app), Key: "settings", Width: 460, Height: height,
 		Constraints: desktop.WindowConstraints{NoMinimize: true}},
 		func(cx *core.Scope) core.Node { return SettingsView(cx, s) })
 }
 
-// SettingsView turns the server on and off, sets where it listens and
-// whether the app starts at sign-in.
+// virtualDisplays is whether the server can add a virtual display of the
+// client's size: on macOS and Linux, while Windows matches the closest
+// mode.
+var virtualDisplays = runtime.GOOS != "windows"
+
+// SettingsView turns the server on and off, sets where it listens, whether
+// it may add a virtual display and whether the app starts at sign-in.
 func SettingsView(cx *core.Scope, s *hostServer) core.Node {
 	colors := ui.ColorsOf(cx)
 	host, port, _ := net.SplitHostPort(core.Untracked(cx, s.address))
@@ -37,6 +47,18 @@ func SettingsView(cx *core.Scope, s *hostServer) core.Node {
 			},
 			OnSubmit: func(string) { commit() }, OnBlur: commit}}
 	}
+	server := []core.Node{
+		ui.FormRow{Title: locales.AllowRemoteControl(cx), Control: ui.Switch{
+			TestID: "server", Label: locales.AllowRemoteControl(cx),
+			Checked: s.on, OnChange: func(on bool) { s.setOn(on) }}},
+		addressField(locales.Address(cx), "listen", 0, core.KeyboardURL, host, "127.0.0.1"),
+		addressField(locales.Port(cx), "port", 1, core.KeyboardNumber, port, defaultPort),
+	}
+	if virtualDisplays {
+		server = append(server, ui.FormRow{Title: locales.VirtualDisplay(cx), Control: ui.Switch{
+			TestID: "virtualDisplay", Label: locales.VirtualDisplay(cx),
+			Checked: s.virtualDisplay, OnChange: func(on bool) { s.setVirtualDisplay(on) }}})
+	}
 	login := core.NewSignal(cx, false)
 	desktop.LaunchAtLogin(cx, login.Set)
 
@@ -46,13 +68,7 @@ func SettingsView(cx *core.Scope, s *hostServer) core.Node {
 		Children: []core.Node{
 			ui.FormSection{
 				FooterFunc: func() string { return s.failed.Get() },
-				Children: []core.Node{
-					ui.FormRow{Title: locales.AllowRemoteControl(cx), Control: ui.Switch{
-						TestID: "server", Label: locales.AllowRemoteControl(cx),
-						Checked: s.on, OnChange: func(on bool) { s.setOn(on) }}},
-					addressField(locales.Address(cx), "listen", 0, core.KeyboardURL, host, "127.0.0.1"),
-					addressField(locales.Port(cx), "port", 1, core.KeyboardNumber, port, defaultPort),
-				},
+				Children:   server,
 			},
 			ui.FormSection{Children: []core.Node{
 				ui.FormRow{Title: locales.StartAtSignIn(cx), Control: ui.Switch{

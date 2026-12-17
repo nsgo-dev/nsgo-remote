@@ -285,6 +285,24 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+// The settings turn virtual displays off and back on, keeping the choice.
+func TestVirtualDisplaySetting(t *testing.T) {
+	app, _ := serverApp(t, serverOn(freeAddress(t)))
+	app.Press("id:settings")
+	app.Settle()
+	settings := app.Surface("title:Settings")
+	settings.Press("id:virtualDisplay")
+	until(t, app, "the setting to be stored", func() bool {
+		v, _ := app.Storage().GetItem("server")
+		return strings.Contains(v, `"noVirtualDisplay":true`)
+	})
+	settings.Press("id:virtualDisplay")
+	until(t, app, "the setting to be stored", func() bool {
+		v, _ := app.Storage().GetItem("server")
+		return !strings.Contains(v, "noVirtualDisplay")
+	})
+}
+
 // shown reports whether the app asked last to show the main window or to
 // hide it, and whether it asked either.
 func shown(app *nsgotest.App) (show, asked bool) {

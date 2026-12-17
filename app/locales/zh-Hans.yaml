@@ -37,6 +37,7 @@ right: 右
 settings: 设置
 allowRemoteControl: 允许远程控制本机
 port: 端口
+virtualDisplay: 用虚拟显示器匹配窗口大小
 clipboard: 剪贴板
 clipboardBoth: 双向
 clipboardToServer: 仅发送到服务端

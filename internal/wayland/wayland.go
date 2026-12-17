@@ -47,6 +47,8 @@ type Conn struct {
 
 	registry uint32
 	globals  []Global
+	// onGlobal hears globals the compositor adds or removes later.
+	onGlobal func(g Global, added bool)
 }
 
 // Global is an interface the compositor offers.
@@ -319,18 +321,42 @@ func (c *Conn) onDisplay(e *Event) {
 	}
 }
 
+// OnGlobal has h hear the globals the compositor adds or removes from now
+// on, on the goroutine that dispatches events.
+func (c *Conn) OnGlobal(h func(g Global, added bool)) {
+	c.mu.Lock()
+	c.onGlobal = h
+	c.mu.Unlock()
+}
+
 func (c *Conn) onRegistry(e *Event) {
 	switch e.Opcode {
 	case 0: // global
 		g := Global{Name: e.Uint(), Interface: e.String(), Version: e.Uint()}
 		c.mu.Lock()
 		c.globals = append(c.globals, g)
+		h := c.onGlobal
 		c.mu.Unlock()
+		if h != nil {
+			h(g, true)
+		}
 	case 1: // global_remove
 		name := e.Uint()
 		c.mu.Lock()
-		c.globals = slices.DeleteFunc(c.globals, func(g Global) bool { return g.Name == name })
+		var gone []Global
+		c.globals = slices.DeleteFunc(c.globals, func(g Global) bool {
+			if g.Name == name {
+				gone = append(gone, g)
+			}
+			return g.Name == name
+		})
+		h := c.onGlobal
 		c.mu.Unlock()
+		for _, g := range gone {
+			if h != nil {
+				h(g, false)
+			}
+		}
 	}
 }
 

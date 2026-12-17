@@ -100,11 +100,12 @@ func (s *system) main(t *testing.T) (string, display.Mode) {
 
 func (s *system) mode(t *testing.T) display.Mode { _, m := s.main(t); return m }
 
-// serve starts the server in a process of its own, with its journal in the test's
-// state directory. It inherits no WAYLAND_DISPLAY over SSH, so it finds
-// the compositor as a server started over SSH does.
+// serve starts the server in a process of its own, on the displays' own
+// modes, with its journal in the test's state directory. It inherits no
+// WAYLAND_DISPLAY over SSH, so it finds the compositor as a server started
+// over SSH does.
 func (s *system) serve(t *testing.T) (*exec.Cmd, net.Conn) {
-	return childEnv(t, "XDG_STATE_HOME="+s.home)
+	return childEnv(t, "XDG_STATE_HOME="+s.home, childNoVirtual+"=1")
 }
 
 func (s *system) connect(t *testing.T, stream net.Conn, view display.Mode) *client.Session {

@@ -82,10 +82,10 @@ func (s *system) main(t *testing.T) (string, display.Mode) {
 
 func (s *system) mode(t *testing.T) display.Mode { _, m := s.main(t); return m }
 
-// serve starts the server in a process of its own, with its journal in
-// the test's home.
+// serve starts the server in a process of its own, on the displays' own
+// modes, with its journal in the test's home.
 func (s *system) serve(t *testing.T) (*exec.Cmd, net.Conn) {
-	return childEnv(t, "HOME="+s.home)
+	return childEnv(t, "HOME="+s.home, childNoVirtual+"=1")
 }
 
 func (s *system) connect(t *testing.T, stream net.Conn, view display.Mode) *client.Session {
@@ -425,7 +425,7 @@ func TestMacOSInput(t *testing.T) {
 
 func TestMacOSStreamAndCursor(t *testing.T) {
 	s := macOS(t)
-	cmd, stream := childEnv(t, "HOME="+s.home, childReal+"=1")
+	cmd, stream := childEnv(t, "HOME="+s.home, childReal+"=1", childNoVirtual+"=1")
 	p := &streamPresenter{}
 	c, err := client.Connect(stream, client.Config{
 		Decoders:  realDecoders{},
