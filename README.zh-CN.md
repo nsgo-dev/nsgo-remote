@@ -22,7 +22,7 @@
 
 ## 状态
 
-开发中，目前已有协议、库的会话、可嵌入的无界面公开 `host` 包（支持 TCP 监听 `Start` 和直接服务任意字节流 `Serve`）、带 H.264 解码的 `client.View` 与 `client.SessionView`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入、显示模式，以及双向同步剪贴板的文字、图片和文件），把拖到客户端上的文件发给服务端，Linux wlroots 上的输入注入和显示模式，以及 Windows、macOS、Linux 和 iOS 上的 NSGo Remote；它的桌面版自带服务端，在设置里开启，并在托盘里继续运行。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+开发中，目前已有协议、库的会话、可嵌入的无界面公开 `host` 包（支持 TCP 监听 `Start` 和直接服务任意字节流 `Serve`）、带 H.264 解码的 `client.View` 与 `client.SessionView`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入、显示模式，以及双向同步剪贴板的文字、图片和文件），把拖到客户端上的文件发给服务端，Linux wlroots 服务端（屏幕采集、经 VAAPI 或 OpenH264 的 H.264 编码、光标、输入注入和显示模式），以及 Windows、macOS、Linux 和 iOS 上的 NSGo Remote；它的桌面版自带服务端，在设置里开启，并在托盘里继续运行。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
 
 ## 功能
 
@@ -43,7 +43,7 @@ go tool nsgo check              # 检查所有包
 go tool nsgo test               # 运行所有包的测试
 NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # 在 Mac 上往文本编辑里打字、切换显示模式并读写剪贴板
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # 在 Windows 桌面会话里，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往一个窗口里打字、传输桌面、切换显示模式、读写剪贴板并把文件拖到桌面
-NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # 在 Hyprland 上往 foot 里打字、点击并切换输出模式
+NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面并切换输出模式
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，在设置里开启服务端；也在那里检查和测试
 cd app && go tool nsgo build    # 把应用打包到 app/dist
 cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frameworks

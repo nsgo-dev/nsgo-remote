@@ -67,6 +67,12 @@ func Connect() (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Open(c)
+}
+
+// Open lists the globals of the compositor at the other end of c, which a
+// test may hold.
+func Open(c *net.UnixConn) (*Conn, error) {
 	conn := newConn(c)
 	conn.registry = conn.NewObject(conn.onRegistry)
 	conn.Request(display, 1, conn.registry) // wl_display.get_registry
