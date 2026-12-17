@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode/utf16"
 )
 
 // TestVerifyCatalog checks that the unsigned catalog lists the driver and
@@ -29,5 +30,20 @@ func TestVerifyCatalog(t *testing.T) {
 	}
 	if err := verifyCatalog(cat, dll, inf); err == nil {
 		t.Error("a changed driver passed the catalog")
+	}
+}
+
+// TestMultiSZContains checks every string of a REG_MULTI_SZ list is
+// matched, not only the first.
+func TestMultiSZContains(t *testing.T) {
+	list := utf16.Encode([]rune("Root\\Other\x00root\\nsgoremotehid\x00\x00"))
+	if !multiSZContains(list, HardwareID) {
+		t.Error("the second ID was missed")
+	}
+	if multiSZContains(list, "Root\\Missing") || multiSZContains(nil, HardwareID) {
+		t.Error("an absent ID was found")
+	}
+	if !multiSZContains(utf16.Encode([]rune(HardwareID)), HardwareID) {
+		t.Error("an ID without its terminator was missed")
 	}
 }
