@@ -255,7 +255,16 @@ func stage(dir string) error {
 }
 
 func powershellPath() string {
-	return filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	return filepath.Join(systemRoot(), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+}
+
+// systemRoot returns the Windows folder, C:\Windows when the environment
+// names none.
+func systemRoot() string {
+	if root := os.Getenv("SystemRoot"); root != "" {
+		return root
+	}
+	return `C:\Windows`
 }
 
 // powershell runs a staged script of dir with args and returns its output.
@@ -321,10 +330,21 @@ func hasHardwareID(set uintptr, data *devInfoData) bool {
 	if r == 0 {
 		return false
 	}
-	for _, id := range strings.Split(syscall.UTF16ToString(buf[:]), "\x00") {
-		if strings.EqualFold(id, HardwareID) {
+	return multiSZContains(buf[:min(int(size)/2, len(buf))], HardwareID)
+}
+
+// multiSZContains reports whether the REG_MULTI_SZ list holds s, in any
+// case.
+func multiSZContains(list []uint16, s string) bool {
+	for start := 0; start < len(list) && list[start] != 0; {
+		end := start
+		for end < len(list) && list[end] != 0 {
+			end++
+		}
+		if strings.EqualFold(syscall.UTF16ToString(list[start:end]), s) {
 			return true
 		}
+		start = end + 1
 	}
 	return false
 }
@@ -376,7 +396,7 @@ func ensureDevice() error {
 // removePackages uninstalls the driver store's packages of this driver
 // but keep.
 func removePackages(keep string) error {
-	paths, _ := filepath.Glob(filepath.Join(os.Getenv("SystemRoot"), "INF", "oem*.inf"))
+	paths, _ := filepath.Glob(filepath.Join(systemRoot(), "INF", "oem*.inf"))
 	var errs []error
 	for _, p := range paths {
 		name := filepath.Base(p)
