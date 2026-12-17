@@ -36,8 +36,12 @@ type Conn struct {
 
 	heard        atomic.Int64 // when the last heartbeat came, on this end's clock
 	rtt          atomic.Int64
+	rtts         atomic.Uint64
 	echoMu       sync.Mutex
 	echo, echoAt int64
+
+	statsMu sync.Mutex
+	stats   Stats
 
 	closing  atomic.Bool
 	done     chan struct{}
@@ -158,6 +162,34 @@ func (c *Conn) now() int64 { return c.clock.now() }
 // RTT is the last measured round trip, or zero before the first.
 func (c *Conn) RTT() time.Duration { return time.Duration(c.rtt.Load()) }
 
+// Stats are a connection's counters since it opened: facts about the link
+// for whoever adapts to it.
+type Stats struct {
+	// RTT is the last round trip measured, and RTTs how many were.
+	RTT  time.Duration
+	RTTs uint64
+	// Pictures counts the access units written whole and Dropped those
+	// SendPicture dropped instead.
+	Pictures, Dropped uint64
+	// Delay sums the written units' times from SendPicture to their last
+	// byte written, the send queue's backlog as each saw it.
+	Delay time.Duration
+	// Bytes counts the units' bytes written, a chunk at a time, and Busy the
+	// time writing them took, so Bytes over Busy is the stream's pace for
+	// pictures, which a stream slower than the units sets.
+	Bytes uint64
+	Busy  time.Duration
+}
+
+// Stats returns the connection's counters so far.
+func (c *Conn) Stats() Stats {
+	c.statsMu.Lock()
+	st := c.stats
+	c.statsMu.Unlock()
+	st.RTT, st.RTTs = c.RTT(), c.rtts.Load()
+	return st
+}
+
 // PeerClock estimates the other end's session clock now, taking its last
 // heartbeat's trip as half the round trip, so it is off by at most half the
 // round trip; ok is false before the first round trip.
@@ -242,7 +274,13 @@ func (c *Conn) SendPicture(au *AccessUnit) (dropped int) {
 	if c.Err() != nil {
 		return 1
 	}
-	return c.q.pushPicture(au)
+	dropped = c.q.pushPicture(au, c.now())
+	if dropped > 0 {
+		c.statsMu.Lock()
+		c.stats.Dropped += uint64(dropped)
+		c.statsMu.Unlock()
+	}
+	return dropped
 }
 
 // Receive returns the next message from the other end, handling heartbeats
@@ -284,6 +322,7 @@ func (c *Conn) heartbeat(m *Heartbeat) {
 	if m.Echo != 0 {
 		if rtt := now - m.Echo - m.Held; rtt >= 0 {
 			c.rtt.Store(rtt)
+			c.rtts.Add(1)
 		}
 	}
 }
@@ -313,6 +352,8 @@ func (c *Conn) Close(reason string) {
 func (c *Conn) write() {
 	defer c.workers.Done()
 	var buf, picture, bulk []byte
+	// queued is when the picture being written was queued.
+	var queued int64
 	// controlled says control was written since the last flush, and
 	// bulkTurn that a picture just ended.
 	var controlled, bulkTurn bool
@@ -339,6 +380,7 @@ func (c *Conn) write() {
 		switch {
 		case m != nil && m.Type() == TypeAccessUnit:
 			picture = appendFrames(nil, TypeAccessUnit, marshal(m))
+			queued = c.q.poppedAt
 		case m != nil && isBulk(m.Type()):
 			bulk = appendFrames(nil, m.Type(), marshal(m))
 		case m != nil:
@@ -353,12 +395,14 @@ func (c *Conn) write() {
 			}
 			controlled = true
 		case picture != nil && (bulk == nil || !bulkTurn):
+			start := c.now()
 			var f []byte
 			f, picture = next(picture)
 			if !put(f, true) {
 				return
 			}
 			controlled, bulkTurn = false, picture == nil
+			c.written(len(f), start, queued, picture == nil)
 		case bulk != nil:
 			// Control waiting in the buffer goes now, not after the bulk.
 			if controlled && !put(nil, true) {
@@ -382,6 +426,20 @@ func (c *Conn) write() {
 			}
 		}
 	}
+}
+
+// written counts n bytes of a picture written from start, on the session
+// clock, and the picture queued at queued when last says they ended it.
+func (c *Conn) written(n int, start, queued int64, last bool) {
+	now := c.now()
+	c.statsMu.Lock()
+	c.stats.Bytes += uint64(n)
+	c.stats.Busy += time.Duration(now - start)
+	if last {
+		c.stats.Pictures++
+		c.stats.Delay += time.Duration(now - queued)
+	}
+	c.statsMu.Unlock()
 }
 
 // beat sends heartbeats and ends the connection when the other end's stop.

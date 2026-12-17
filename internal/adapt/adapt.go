@@ -1,0 +1,254 @@
+// Package adapt follows the link with the picture's bit rate and frame rate.
+//
+// A Controller reads a connection's counters a window at a time. A window
+// in which frames were dropped, pictures waited too long to be written or a
+// fresh round trip rose well above the recent least is congested: the
+// controller lowers the bit rate, toward what the link carried when the
+// stream was busy, and once the bit rate is at its floor or cannot change,
+// the frame rate. After a decrease it waits two windows for the change to
+// reach the stream, but no longer: a stream whose buffers filled drains only
+// while the picture sends well below the link's rate, so it keeps lowering
+// while they stay full. Once the link has stayed clear for a while, it
+// raises the frame rate back a step at a time, then the bit rate.
+package adapt
+
+import (
+	"time"
+
+	"github.com/oneo-me/nsgo-remote/internal/wire"
+)
+
+// Config tunes a Controller; zero fields take the defaults.
+type Config struct {
+	// FPS is the encoder's nominal frame rate, which its bit rate is spread
+	// over: 60.
+	FPS int
+	// Window is how much of the link each decision reads: 250 ms.
+	Window time.Duration
+	// Recover is how long the link stays clear before each step up: 1 s.
+	Recover time.Duration
+}
+
+const (
+	// floor is the least fraction of the encoder's bit rate the controller
+	// sets.
+	floor = 1.0 / 16
+	// decrease and increase scale the bit rate on each step.
+	decrease = 0.7
+	increase = 1.3
+	// headroom is the share of the measured throughput a decrease aims for.
+	headroom = 0.8
+	// delayLimit is the mean time pictures may take from the queue to the
+	// stream before a window counts as congested.
+	delayLimit = 50 * time.Millisecond
+	// rttMargin is how far above the recent least round trip a fresh one may
+	// go before a window counts as congested; half the least counts too.
+	rttMargin = 40 * time.Millisecond
+	// rttBase is how long a round trip counts toward the recent least, so a
+	// route that grows slower becomes the new normal.
+	rttBase = 10 * time.Second
+)
+
+// divisors divide the nominal frame rate at each level of the cap: at 60
+// fps, uncapped, 30, 20, 15, 10 and 5.
+var divisors = []int{1, 2, 3, 4, 6, 12}
+
+type rttSample struct {
+	at  time.Time
+	rtt time.Duration
+}
+
+// Controller decides the bit rate and frame rate for a link. It is not safe
+// for concurrent use.
+type Controller struct {
+	cfg Config
+	// max is the encoder's bit rate, the most the controller sets, or zero
+	// when it cannot change; frac is the share of it to set.
+	max  int
+	frac float64
+	// level indexes divisors.
+	level int
+
+	started  bool
+	last     wire.Stats // the counters as the window began
+	windowAt time.Time
+	// worst is the highest fresh round trip in the window, rtts the recent
+	// ones and lastRTTs the counter that tells a fresh one.
+	worst    time.Duration
+	rtts     []rttSample
+	lastRTTs uint64
+
+	holdUntil  time.Time // no decrease before
+	clearSince time.Time // the end of the last congested window
+	changedAt  time.Time
+}
+
+// New returns a controller at full bit rate and frame rate.
+func New(cfg Config) *Controller {
+	if cfg.FPS <= 0 {
+		cfg.FPS = 60
+	}
+	if cfg.Window <= 0 {
+		cfg.Window = 250 * time.Millisecond
+	}
+	if cfg.Recover <= 0 {
+		cfg.Recover = time.Second
+	}
+	return &Controller{cfg: cfg, frac: 1}
+}
+
+// SetMax sets the encoder's bit rate, the most the controller sets, keeping
+// the share of it the link took; zero says the bit rate cannot change, so
+// congestion lowers the frame rate alone.
+func (c *Controller) SetMax(bps int) { c.max = max(bps, 0) }
+
+// BitRate is the bit rate to set, in bits per second, or zero when it
+// cannot change.
+func (c *Controller) BitRate() int { return int(float64(c.max) * c.frac) }
+
+// FPS is the frame rate the picture is capped at.
+func (c *Controller) FPS() float64 {
+	return float64(c.cfg.FPS) / float64(divisors[c.level])
+}
+
+// Interval is the least time between pictures, or zero while uncapped.
+func (c *Controller) Interval() time.Duration {
+	if c.level == 0 {
+		return 0
+	}
+	return time.Second * time.Duration(divisors[c.level]) / time.Duration(c.cfg.FPS)
+}
+
+// Update reads the connection's counters st at now and reports whether the
+// bit rate or frame rate changed.
+func (c *Controller) Update(now time.Time, st wire.Stats) (changed bool) {
+	if !c.started {
+		c.started = true
+		c.last, c.windowAt, c.clearSince, c.changedAt = st, now, now, now
+		c.lastRTTs = st.RTTs
+		return false
+	}
+	if st.RTTs != c.lastRTTs {
+		c.lastRTTs = st.RTTs
+		c.worst = max(c.worst, st.RTT)
+		c.rtts = append(c.rtts, rttSample{now, st.RTT})
+	}
+	if now.Sub(c.windowAt) < c.cfg.Window {
+		return false
+	}
+	d := delta(st, c.last)
+	window := now.Sub(c.windowAt)
+	c.last, c.windowAt = st, now
+	worst := c.worst
+	c.worst = 0
+	base, ok := c.base(now)
+	if !ok {
+		base = worst
+	}
+
+	if c.congested(d, worst, base) {
+		c.clearSince = now
+		if now.Before(c.holdUntil) {
+			return false
+		}
+		if !c.lower(d, window) {
+			return false
+		}
+		c.changedAt = now
+		// Let the change reach the stream before judging again.
+		c.holdUntil = now.Add(2 * c.cfg.Window)
+		return true
+	}
+	if now.Sub(c.clearSince) < c.cfg.Recover || now.Sub(c.changedAt) < c.cfg.Recover {
+		return false
+	}
+	switch {
+	case c.level > 0:
+		c.level--
+	case c.max > 0 && c.frac < 1:
+		c.frac = min(1, c.frac*increase)
+	default:
+		return false
+	}
+	c.changedAt = now
+	return true
+}
+
+// congested reports whether a window's counters d, with worst its highest
+// fresh round trip or zero and base the recent least, show the link falling
+// behind.
+func (c *Controller) congested(d wire.Stats, worst, base time.Duration) bool {
+	sent := d.Pictures + d.Dropped
+	switch {
+	case d.Dropped > 0 && d.Dropped*8 >= sent:
+		return true
+	case d.Pictures > 0 && d.Delay/time.Duration(d.Pictures) > delayLimit:
+		return true
+	case worst > base+max(rttMargin, base/2):
+		return true
+	}
+	return false
+}
+
+// lower steps the bit rate down, or the frame rate once the bit rate is at
+// its floor or cannot change, and reports whether either changed.
+func (c *Controller) lower(d wire.Stats, window time.Duration) bool {
+	// A stream busy writing pictures for most of the window wrote at the
+	// link's pace, so its throughput says what the link carries now.
+	var want float64
+	if d.Bytes > 0 && d.Busy >= window/2 {
+		want = headroom * float64(d.Bytes) * 8 / d.Busy.Seconds()
+	}
+	if c.max > 0 && c.frac > floor {
+		target := c.frac * decrease
+		if want > 0 {
+			target = min(target, want*float64(divisors[c.level])/float64(c.max))
+		}
+		c.frac = max(floor, target)
+		return true
+	}
+	if c.level == len(divisors)-1 {
+		return false
+	}
+	c.level++
+	// Go straight to the cap at which the floor's rate fits the link.
+	for want > 0 && c.max > 0 && c.level < len(divisors)-1 && c.sends(c.level) > want {
+		c.level++
+	}
+	return true
+}
+
+// sends is the bit rate the encoder sends at the cap of level: it spreads
+// its own over the nominal frame rate.
+func (c *Controller) sends(level int) float64 {
+	return float64(c.max) * c.frac / float64(divisors[level])
+}
+
+// base returns the least round trip of the recent ones, dropping those too
+// old to count; ok is false without any.
+func (c *Controller) base(now time.Time) (least time.Duration, ok bool) {
+	i := 0
+	for i < len(c.rtts) && now.Sub(c.rtts[i].at) > rttBase {
+		i++
+	}
+	c.rtts = c.rtts[i:]
+	for j, s := range c.rtts {
+		if j == 0 || s.rtt < least {
+			least = s.rtt
+		}
+	}
+	return least, len(c.rtts) > 0
+}
+
+// delta is the counters of a window, from a at its start to b at its end.
+func delta(b, a wire.Stats) wire.Stats {
+	return wire.Stats{
+		RTT:      b.RTT,
+		RTTs:     b.RTTs - a.RTTs,
+		Pictures: b.Pictures - a.Pictures,
+		Bytes:    b.Bytes - a.Bytes,
+		Dropped:  b.Dropped - a.Dropped,
+		Delay:    b.Delay - a.Delay,
+		Busy:     b.Busy - a.Busy,
+	}
+}

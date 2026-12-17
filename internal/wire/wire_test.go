@@ -403,6 +403,65 @@ func TestRTT(t *testing.T) {
 	if rtt := c.RTT(); rtt < 20*time.Millisecond || rtt > 30*time.Millisecond {
 		t.Errorf("RTT = %v, want about 20ms: 50ms since sending less the 30ms held", rtt)
 	}
+	c.heartbeat(&Heartbeat{Time: 2})
+	if st := c.Stats(); st.RTTs != 1 || st.RTT != c.RTT() {
+		t.Errorf("Stats %+v, want the one round trip measured", st)
+	}
+}
+
+// TestStats writes pictures to a reader that pauses 10 ms after each chunk:
+// the counters show what was written, how long the stream took and held
+// each, and what was dropped meanwhile.
+func TestStats(t *testing.T) {
+	a, b := net.Pipe()
+	c := newConn(a, newFrameReader(a), DefaultHeartbeats, 1)
+	defer c.Close("done")
+	defer b.Close()
+	if st := c.Stats(); st != (Stats{}) {
+		t.Errorf("Stats %+v before anything was sent", st)
+	}
+	const pace = 10 * time.Millisecond
+	started := make(chan struct{})
+	go func() {
+		for first := true; ; first = false {
+			var h [headerSize]byte
+			if _, err := io.ReadFull(b, h[:]); err != nil {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, b, int64(binary.BigEndian.Uint32(h[1:]))); err != nil {
+				return
+			}
+			if first {
+				close(started)
+			}
+			time.Sleep(pace)
+		}
+	}()
+	unit := func() *AccessUnit { return &AccessUnit{Key: true, Data: make([]byte, 4*chunkSize)} }
+	size := uint64(len(appendFrames(nil, TypeAccessUnit, marshal(unit()))))
+	c.SendPicture(unit())
+	<-started
+	// While the first is written, a second waits and a third replaces it.
+	c.SendPicture(unit())
+	if d := c.SendPicture(unit()); d != 1 {
+		t.Fatalf("dropped %d, want the waiting picture", d)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Stats().Pictures < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	st := c.Stats()
+	if st.Pictures != 2 || st.Bytes != 2*size || st.Dropped != 1 {
+		t.Errorf("Stats %+v, want two pictures of %d bytes written and one dropped", st, size)
+	}
+	// Each picture's last three chunks waited on the reader.
+	if st.Busy < 2*3*pace {
+		t.Errorf("busy %v, want at least %v", st.Busy, 2*3*pace)
+	}
+	// The third also waited for the first.
+	if st.Delay < st.Busy+3*pace {
+		t.Errorf("delay %v, want the busy %v and the wait for the first", st.Delay, st.Busy)
+	}
 }
 
 func TestPeerClock(t *testing.T) {
@@ -447,7 +506,7 @@ func TestHeartbeatEchoes(t *testing.T) {
 
 func TestSendQueueOrder(t *testing.T) {
 	q := newSendQueue()
-	q.pushPicture(&AccessUnit{Key: true, Time: 1})
+	q.pushPicture(&AccessUnit{Key: true, Time: 1}, 0)
 	q.push(&Key{Usage: 4, Down: true})
 	q.push(&Text{Text: "a"})
 	want := []Type{TypeKey, TypeText, TypeAccessUnit}
@@ -468,24 +527,24 @@ func TestSendQueueOrder(t *testing.T) {
 
 func TestSendQueueReplacesPictures(t *testing.T) {
 	q := newSendQueue()
-	if d := q.pushPicture(&AccessUnit{Key: true, Time: 1}); d != 0 {
+	if d := q.pushPicture(&AccessUnit{Key: true, Time: 1}, 0); d != 0 {
 		t.Errorf("first picture dropped %d", d)
 	}
 	// A newer unit replaces the waiting one; one that is not a keyframe
 	// references it, so it goes too.
-	if d := q.pushPicture(&AccessUnit{Time: 2}); d != 2 {
+	if d := q.pushPicture(&AccessUnit{Time: 2}, 0); d != 2 {
 		t.Errorf("replacing with a delta dropped %d, want 2", d)
 	}
-	if d := q.pushPicture(&AccessUnit{Time: 3}); d != 1 {
+	if d := q.pushPicture(&AccessUnit{Time: 3}, 0); d != 1 {
 		t.Errorf("a delta after a drop dropped %d, want 1", d)
 	}
 	if m := q.pop(true, true); m != nil {
 		t.Errorf("popped %+v; no unit after a drop should go before a keyframe", m)
 	}
-	if d := q.pushPicture(&AccessUnit{Key: true, Time: 4}); d != 0 {
+	if d := q.pushPicture(&AccessUnit{Key: true, Time: 4}, 0); d != 0 {
 		t.Errorf("the keyframe after a drop dropped %d", d)
 	}
-	if d := q.pushPicture(&AccessUnit{Key: true, Time: 5}); d != 1 {
+	if d := q.pushPicture(&AccessUnit{Key: true, Time: 5}, 0); d != 1 {
 		t.Errorf("a keyframe replacing one dropped %d, want 1", d)
 	}
 	if m := q.pop(false, true); m != nil {
@@ -494,7 +553,7 @@ func TestSendQueueReplacesPictures(t *testing.T) {
 	if au := q.pop(true, true).(*AccessUnit); au.Time != 5 {
 		t.Errorf("popped unit %d, want the newest, 5", au.Time)
 	}
-	if d := q.pushPicture(&AccessUnit{Time: 6}); d != 0 {
+	if d := q.pushPicture(&AccessUnit{Time: 6}, 0); d != 0 {
 		t.Errorf("a delta after the keyframe went out dropped %d", d)
 	}
 }

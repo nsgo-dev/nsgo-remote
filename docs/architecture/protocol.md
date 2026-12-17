@@ -33,7 +33,7 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 
 ## Liveness and latency
 
-Both ends send heartbeats that carry the sender's clock and echo the other end's with how long it was held, which gives each end the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error. The round trip and each frame's capture time feed the statistics overlay and, from [M2](../roadmap.md#m2-comfort), adapting the bit rate.
+Both ends send heartbeats that carry the sender's clock and echo the other end's with how long it was held, which gives each end the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error. The server adapts its bit rate and frame rate to the round trip, the frames its send queue dropped and how long pictures waited to be written, since a stream whose buffers fill shows it there first; the round trip and each frame's capture time also feed the client's statistics overlay.
 
 ## Input
 
