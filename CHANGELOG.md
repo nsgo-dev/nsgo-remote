@@ -19,3 +19,4 @@
 - Optional `InvertScroll` callback on `client.View` and `client.SessionView` to negate mouse wheel deltas (#54 by @oneo-me).
 - Windows secure-desktop following, GDI fallback, display wake and Ctrl+Alt+Del (SAS), plus macOS sleeping-display wake and locked-screen loopback Screen Sharing with in-band unlock authentication (#55 by @oneo-me).
 - Smooth camera turns in games: while a game hides the server's cursor after a press, the client locks its pointer and sends its mouse motion one for one, whatever the window's size, which Windows, macOS and wlroots servers inject as a mouse does (#57 by @oneo-me).
+- The clipboard's text, images and files kept in step both ways with Windows and macOS servers, and files and folders dropped on the session sent to the server's desktop, with progress and cancel for embedders (#58 by @oneo-me).
