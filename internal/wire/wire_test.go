@@ -405,6 +405,24 @@ func TestRTT(t *testing.T) {
 	}
 }
 
+func TestPeerClock(t *testing.T) {
+	a, b := net.Pipe()
+	c := newConn(a, newFrameReader(a), DefaultHeartbeats, 1)
+	defer c.Close("done")
+	defer b.Close()
+	if _, ok := c.PeerClock(); ok {
+		t.Error("PeerClock ok before any heartbeat")
+	}
+	sent := c.now() - int64(50*time.Millisecond)
+	peer := int64(time.Hour)
+	c.heartbeat(&Heartbeat{Time: peer, Echo: sent, Held: int64(30 * time.Millisecond)})
+	clock, ok := c.PeerClock()
+	// The heartbeat left the peer half the 20ms round trip ago.
+	if d := time.Duration(clock - peer); !ok || d < 10*time.Millisecond || d > 20*time.Millisecond {
+		t.Errorf("PeerClock = %v past the heartbeat, %v; want about 10ms", d, ok)
+	}
+}
+
 func TestHeartbeatEchoes(t *testing.T) {
 	a, b := net.Pipe()
 	c := newConn(a, newFrameReader(a), fast, 1)

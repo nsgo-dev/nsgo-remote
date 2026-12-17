@@ -158,6 +158,20 @@ func (c *Conn) now() int64 { return c.clock.now() }
 // RTT is the last measured round trip, or zero before the first.
 func (c *Conn) RTT() time.Duration { return time.Duration(c.rtt.Load()) }
 
+// PeerClock estimates the other end's session clock now, taking its last
+// heartbeat's trip as half the round trip, so it is off by at most half the
+// round trip; ok is false before the first round trip.
+func (c *Conn) PeerClock() (clock int64, ok bool) {
+	rtt := c.rtt.Load()
+	c.echoMu.Lock()
+	echo, at := c.echo, c.echoAt
+	c.echoMu.Unlock()
+	if rtt <= 0 || echo == 0 {
+		return 0, false
+	}
+	return echo + c.now() - at + rtt/2, true
+}
+
 // Done is closed when the connection ends.
 func (c *Conn) Done() <-chan struct{} { return c.done }
 

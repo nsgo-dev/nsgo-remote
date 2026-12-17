@@ -20,13 +20,9 @@
   A low-latency remote desktop for <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, over the VPN or tunnel you already have. The server's display follows the size of the window you watch it in, and returns to its old mode when you leave.
 </p>
 
-## Status
-
-In development: the protocol, the library's sessions, the public headless `host` package (`Start` on TCP and `Serve` on any stream), `client.View` and `client.SessionView` with H.264 decoding, the macOS and Windows servers (capture, hardware H.264 encoding, cursor, input, display modes, and the clipboard's text, images and files both ways), files dropped on the client sent to the server, the Linux wlroots server (capture, H.264 encoding through VAAPI or OpenH264, cursor, input and display modes), and NSGo Remote on Windows, macOS, Linux and iOS, whose desktop builds carry the server behind a setting and keep it running in the tray, are built. The [requirements](docs/requirements.md) say what the final version does, and the [roadmap](docs/roadmap.md) the order it is built in.
-
 ## Features
 
-- One app: connect from Windows, macOS, Linux and iOS, and share a Windows, macOS or Linux desktop by turning on its server in settings.
+- One app: connect from Windows, macOS, Linux and iOS, and share a Windows, macOS or Linux desktop on a wlroots compositor such as Hyprland by turning on its server in settings.
 - Hardware video encoding and decoding, with the cursor drawn by the client.
 - The server's resolution follows the client's window, restored when the session ends.
 - No accounts or relays: connect by IP address and port through the VPN or tunnel you already have.
@@ -34,9 +30,36 @@ In development: the protocol, the library's sessions, the public headless `host`
 - Closing the window keeps the app, and its server, running in the tray.
 - A Go library to put a server or client session into your own NSGo app.
 
+## Install
+
+Build the packages with [Go](https://go.dev/dl/) 1.27.5 or later: `cd app && go tool nsgo build` writes a disk image for macOS, an installer for Windows, and Debian and Arch packages and an AppImage for Linux to `app/dist/releases`. Each carries NSGo Media's FFmpeg libraries and their licenses in `THIRD_PARTY_NOTICES.txt`.
+
+## Use
+
+- **Connect.** Add a connection with a name, the server's IP address and its port, 47100 unless changed, then connect: the server's desktop opens in a window of its own, which can go full screen.
+- **Share this computer.** In settings, turn on Allow remote control of this computer. The server listens on `127.0.0.1` until you set the IP address it listens on, such as `0.0.0.0` or your VPN's address, and the port, which your firewall must let in. On macOS, grant the app Screen Recording and Accessibility when it asks.
+- **Keep it running.** Closing the window keeps the server running in the tray, whose menu names the connected client, disconnects it and quits; Start at sign-in starts the app there.
+
+The [requirements](docs/requirements.md) say what later versions add, and the [roadmap](docs/roadmap.md) the order.
+
+## Library
+
+`host.Host` serves this computer, on TCP with `Start` or on any `io.ReadWriteCloser` with `Serve`, and `client.SessionView` shows a server in an NSGo view over the stream its `Dial` opens:
+
+```go
+h := &host.Host{}
+err := h.Start(host.DefaultAddress) // or h.Serve(ctx, stream, "peer")
+
+client.SessionView{Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", "10.0.0.2:47100")
+}}
+```
+
+`server` and `client.Connect` are the sessions underneath, for other hosts and views.
+
 ## Development
 
-With [Go](https://go.dev/dl/) 1.27.5 or later, from the repository root:
+From the repository root:
 
 ```sh
 go tool nsgo check              # vet every package
@@ -44,10 +67,10 @@ go tool nsgo test               # every package's tests
 NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # on a Mac: type into TextEdit, change the display's mode and use the pasteboard
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop, change the display's mode, use the clipboard and drop a file on the Desktop
 NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop and change the output's mode
-cd app && go tool nsgo dev      # run NSGo Remote, a module of its own, whose settings turn on its server; check and test it there too
-cd app && go tool nsgo build    # package the app into app/dist
+NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes
+cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included
-cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # wait for the picture of a server turned on in its app's settings, such as one ssh -L 47100:127.0.0.1:47100 pc forwards; with -target ios_simulator, -env passing it and NSGO_MEDIA_FFMPEG naming the unpacked simulator frameworks, TestRemoteInput types into the server and taps it
+cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # wait for the picture of a server turned on in its app's settings; with -target ios_simulator, -env passing it and NSGO_MEDIA_FFMPEG naming the unpacked simulator frameworks, TestRemoteInput types into the server and taps it
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and [AGENTS.md](AGENTS.md) for how to work on the project.

@@ -20,13 +20,9 @@
   基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 的低延迟远程桌面，跑在你已有的 VPN 或隧道上。服务端的显示跟随你查看它的窗口尺寸，离开后恢复原来的模式。
 </p>
 
-## 状态
-
-开发中，目前已有协议、库的会话、可嵌入的无界面公开 `host` 包（支持 TCP 监听 `Start` 和直接服务任意字节流 `Serve`）、带 H.264 解码的 `client.View` 与 `client.SessionView`、macOS 和 Windows 完整服务端（屏幕采集、硬件 H.264 编码、光标、输入注入、显示模式，以及双向同步剪贴板的文字、图片和文件），把拖到客户端上的文件发给服务端，Linux wlroots 服务端（屏幕采集、经 VAAPI 或 OpenH264 的 H.264 编码、光标、输入注入和显示模式），以及 Windows、macOS、Linux 和 iOS 上的 NSGo Remote；它的桌面版自带服务端，在设置里开启，并在托盘里继续运行。[需求](docs/requirements.md)说明最终版本做什么，[路线图](docs/roadmap.md)说明按什么顺序做。
-
 ## 功能
 
-- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或 Linux 桌面。
+- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或运行 Hyprland 等 wlroots 合成器的 Linux 桌面。
 - 硬件视频编解码，光标由客户端绘制。
 - 服务端分辨率跟随客户端窗口，会话结束后还原。
 - 没有账号和中继：通过你已有的 VPN 或隧道，按 IP 地址和端口连接。
@@ -34,9 +30,36 @@
 - 关闭窗口后，应用和它的服务端在托盘中继续运行。
 - 提供 Go 库，可把服务端或客户端会话放进你自己的 NSGo 应用。
 
+## 安装
+
+用 [Go](https://go.dev/dl/) 1.27.5 或更新版本构建安装包：`cd app && go tool nsgo build` 会在 `app/dist/releases` 里生成 macOS 的磁盘映像、Windows 的安装程序，以及 Linux 的 Debian 包、Arch 包和 AppImage。每个包都带有 NSGo Media 的 FFmpeg 库，它们的许可证在 `THIRD_PARTY_NOTICES.txt` 里。
+
+## 使用
+
+- **连接。** 添加连接，填写名称、服务端的 IP 地址和端口（默认 47100），然后连接：服务端的桌面会在单独的窗口里打开，可以切换全屏。
+- **共享这台电脑。** 在设置里打开“允许远程控制本机”。在你把监听的 IP 地址改成 `0.0.0.0` 或 VPN 地址之前，服务端只监听 `127.0.0.1`；端口需要在防火墙里放行。在 macOS 上，按提示给应用授予屏幕录制和辅助功能权限。
+- **保持运行。** 关闭窗口后服务端在托盘中继续运行，托盘菜单显示已连接的客户端，可以断开它或退出；打开“登录时启动”后，应用会在登录时直接启动到托盘。
+
+[需求](docs/requirements.md)说明以后的版本会加什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+
+## 库
+
+`host.Host` 共享这台电脑，可用 `Start` 监听 TCP，或用 `Serve` 服务任意 `io.ReadWriteCloser`；`client.SessionView` 在 NSGo 视图里显示服务端，走它的 `Dial` 打开的字节流：
+
+```go
+h := &host.Host{}
+err := h.Start(host.DefaultAddress) // 或 h.Serve(ctx, stream, "peer")
+
+client.SessionView{Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", "10.0.0.2:47100")
+}}
+```
+
+`server` 和 `client.Connect` 是它们底下的会话，供别的宿主和视图使用。
+
 ## 开发
 
-需要 [Go](https://go.dev/dl/) 1.27.5 或更新版本，在存储库根目录运行：
+在存储库根目录运行：
 
 ```sh
 go tool nsgo check              # 检查所有包
@@ -44,10 +67,10 @@ go tool nsgo test               # 运行所有包的测试
 NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # 在 Mac 上往文本编辑里打字、切换显示模式并读写剪贴板
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # 在 Windows 桌面会话里，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往一个窗口里打字、传输桌面、切换显示模式、读写剪贴板并把文件拖到桌面
 NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面并切换输出模式
-cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块，在设置里开启服务端；也在那里检查和测试
-cd app && go tool nsgo build    # 把应用打包到 app/dist
+NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：在服务端屏幕变化时测量从采集到绘制的延迟
+cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块；也在那里检查和测试
 cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frameworks
-cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # 等到在应用设置里开启的服务端的画面，比如用 ssh -L 47100:127.0.0.1:47100 pc 转发过来的；配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按
+cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # 等到在应用设置里开启的服务端的画面；配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按
 ```
 
 设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。
