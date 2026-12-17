@@ -38,10 +38,14 @@ type View struct {
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
-	Style        core.Style
-	Class        string
-	Children     []core.Node
-	TestID       string
+	// Shortcuts are keys in OnKey's form, such as "ctrl+alt+shift+s", that
+	// the view leaves to the app's key bindings and menu rather than send
+	// to the server.
+	Shortcuts []string
+	Style     core.Style
+	Class     string
+	Children  []core.Node
+	TestID    string
 }
 
 type frameRef struct {
@@ -517,7 +521,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		OnTouch: onTouch,
 		OnKeyDown: func(e core.KeyEvent) bool {
-			if s == nil {
+			if s == nil || isShortcut(e, v.Shortcuts, cx.Env().AppleKeys()) {
 				return false
 			}
 			if usage := hidUsage(e); usage != 0 {
@@ -536,15 +540,36 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if s == nil {
 				return
 			}
+			// A key left to the app or released already never went down there.
 			if usage := hidUsage(e); usage != 0 {
-				delete(heldKeys, usage)
-				_ = s.Key(usage, false)
+				if _, held := heldKeys[usage]; held {
+					delete(heldKeys, usage)
+					_ = s.Key(usage, false)
+				}
 			}
 			syncModifiers(e.Modifiers, 0)
 		},
 		OnBlur:     releaseAll,
 		OnFileDrop: fileDrop(s),
 	}
+}
+
+// isShortcut reports whether e presses one of shortcuts, "mod" being
+// Command where apple and Control elsewhere.
+func isShortcut(e core.KeyEvent, shortcuts []string, apple bool) bool {
+	if len(shortcuts) == 0 {
+		return false
+	}
+	pressed := e.Shortcut()
+	if pressed == "" {
+		return false
+	}
+	for _, k := range shortcuts {
+		if core.NormalizeShortcut(k, apple) == pressed {
+			return true
+		}
+	}
+	return false
 }
 
 // effectivePictureScale returns fn() when positive and finite, otherwise 1.
