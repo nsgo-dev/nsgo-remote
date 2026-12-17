@@ -963,3 +963,113 @@ func TestWindowsPointerDelta(t *testing.T) {
 	}
 	t.Logf("a placed move reached raw input as %+v", placed)
 }
+
+var (
+	registerClass    = user32.NewProc("RegisterClassExW")
+	defWindowProc    = user32.NewProc("DefWindowProcW")
+	setCursor        = user32.NewProc("SetCursor")
+	getAsyncKeyState = user32.NewProc("GetAsyncKeyState")
+)
+
+// newMouselookWindow opens a window that hides the cursor as World of
+// Warcraft's mouselook may: SetCursor(NULL) in WM_SETCURSOR while the right
+// button is held.
+func newMouselookWindow(t *testing.T) {
+	t.Helper()
+	const wmSetCursor, htClient, vkRButton = 0x20, 1, 2
+	arrow, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
+	proc := syscall.NewCallback(func(hwnd, msg, w, l uintptr) uintptr {
+		if msg == wmSetCursor && l&0xFFFF == htClient {
+			if held, _, _ := getAsyncKeyState.Call(vkRButton); held&0x8000 != 0 {
+				setCursor.Call(0)
+			} else {
+				setCursor.Call(arrow)
+			}
+			return 1
+		}
+		r, _, _ := defWindowProc.Call(hwnd, msg, w, l)
+		return r
+	})
+	done, ready := make(chan struct{}), make(chan error, 1)
+	var thread uintptr
+	go func() {
+		runtime.LockOSThread()
+		defer close(done)
+		thread, _, _ = getThreadID.Call()
+		name, _ := syscall.UTF16PtrFromString("NSGoRemoteMouselook")
+		class := struct {
+			size, style            uint32
+			proc                   uintptr
+			clsExtra, wndExtra     int32
+			inst, icon, cursor, bg uintptr
+			menu, name             *uint16
+			iconSm                 uintptr
+		}{proc: proc, name: name}
+		class.size = uint32(unsafe.Sizeof(class))
+		registerClass.Call(uintptr(unsafe.Pointer(&class)))
+		hwnd, err := create("NSGoRemoteMouselook", wsOverlappedWindow|wsVisible, windowX, windowY, windowWidth, windowHeight, 0)
+		if hwnd == 0 {
+			ready <- err
+			return
+		}
+		defer destroyWindow.Call(hwnd)
+		setForeground.Call(hwnd)
+		ready <- nil
+		var msg [48]byte
+		for {
+			if r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0); int32(r) <= 0 {
+				return
+			}
+			translateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+			dispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+	}()
+	if err := <-ready; err != nil {
+		t.Fatalf("creating the mouselook window: %v", err)
+	}
+	t.Cleanup(func() {
+		postThreadMsg.Call(thread, wmQuit, 0, 0)
+		<-done
+	})
+}
+
+// TestWindowsMouselookHidesCursor holds the right button over a window that
+// hides the cursor with SetCursor(NULL): the cursor reads hidden, which
+// starts the client's relative mode, and visible again on release.
+func TestWindowsMouselookHidesCursor(t *testing.T) {
+	windowsPC(t)
+	newMouselookWindow(t)
+	inj, err := inject.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := cursor.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := inj.(server.PointerDeltaInjector)
+	// visible waits for the cursor's report to say want, moving the pointer
+	// a pixel at a time so the window hears WM_SETCURSOR.
+	visible := func(want bool, buttons server.Buttons) {
+		t.Helper()
+		var last server.CursorState
+		waitFor(t, fmt.Sprintf("the cursor to read visible %v", want), func() bool {
+			d.PointerDelta(1, 0, buttons)
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			for {
+				st, err := cur.Next(ctx)
+				if err != nil {
+					return last.Visible == want
+				}
+				last = st
+			}
+		})
+	}
+	inj.Pointer(windowX+windowWidth/2, windowY+windowHeight/2, 0)
+	visible(true, 0)
+	d.PointerDelta(0, 0, server.ButtonRight)
+	visible(false, server.ButtonRight)
+	d.PointerDelta(0, 0, 0)
+	visible(true, 0)
+}

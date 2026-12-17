@@ -67,30 +67,26 @@ func (r *relativePointer) unlock() {
 	r.locked, r.armed = false, false
 }
 
-// delta turns platform motion into whole pixels of a picture of picW
-// pixels placed pic.Size.Width points wide, keeping the fractions for the
-// next. unitsPerPoint is the platform's motion units in a point.
-func (r *relativePointer) delta(dx, dy float64, pic core.Bounds, picW, picH int, unitsPerPoint float64) (int, int) {
-	if pic.Size.Width <= 0 || pic.Size.Height <= 0 || picW <= 0 || picH <= 0 {
-		return 0, 0
-	}
-	if unitsPerPoint <= 0 {
-		unitsPerPoint = 1
-	}
-	r.fracX += dx / unitsPerPoint * float64(picW) / float64(pic.Size.Width)
-	r.fracY += dy / unitsPerPoint * float64(picH) / float64(pic.Size.Height)
+// delta turns platform motion into whole pixels of the client's mouse,
+// keeping the fractions for the next. They go to the server one for one,
+// as a local mouse's counts would, so a game's sensitivity stays the same
+// however the window, fit, zoom or picture scale change. pixelsPerUnit is
+// the physical pixels in one of the platform's motion units.
+func (r *relativePointer) delta(dx, dy, pixelsPerUnit float64) (int, int) {
+	r.fracX += dx * pixelsPerUnit
+	r.fracY += dy * pixelsPerUnit
 	x, y := math.Trunc(r.fracX), math.Trunc(r.fracY)
 	r.fracX -= x
 	r.fracY -= y
 	return int(x), int(y)
 }
 
-// motionUnitsPerPoint is how many of OnPointerDelta's units make a point:
-// Windows reports raw mouse counts, which move its cursor about a pixel
-// each, while the other systems report points.
-func motionUnitsPerPoint(os core.OS, pixelRatio float64) float64 {
-	if os == core.OSWindows && pixelRatio > 0 {
-		return pixelRatio
+// motionPixelsPerUnit is the physical pixels in one of OnPointerDelta's
+// units: Windows reports raw mouse counts, which move its cursor about a
+// pixel each, while the other systems report points.
+func motionPixelsPerUnit(os core.OS, pixelRatio float64) float64 {
+	if os == core.OSWindows || pixelRatio <= 0 {
+		return 1
 	}
-	return 1
+	return pixelRatio
 }

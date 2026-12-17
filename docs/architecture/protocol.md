@@ -32,7 +32,7 @@ Both ends send heartbeats that carry the sender's clock and echo the other end's
 
 ## Input
 
-Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view. A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does.
+Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view. A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does. Deltas are the client's mouse motion in its physical pixels, one for one, so a game's sensitivity never changes with the window or the picture's scale.
 
 ## Locked screens
 

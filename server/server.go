@@ -69,8 +69,8 @@ type Injector interface {
 }
 
 // PointerDeltaInjector is an optional interface an Injector may implement to
-// move the pointer as a mouse does, by dx and dy pixels of the picture
-// without placing it, so a game that hides the cursor and warps it back
+// move the pointer as a mouse does, by dx and dy of a mouse's counts, which
+// clients send as their own mouse moved that many pixels, without placing it, so a game that hides the cursor and warps it back
 // reads the motion. The pressed buttons change after the move, as Pointer's
 // do. A server announces it to clients, which send deltas only then.
 type PointerDeltaInjector interface {

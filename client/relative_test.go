@@ -61,36 +61,31 @@ func TestRelativePointerArming(t *testing.T) {
 }
 
 func TestRelativePointerDelta(t *testing.T) {
+	// macOS reports points: at a pixel ratio of 2, half a point is a pixel.
 	var r relativePointer
-	// 160 pixels shown 320 points wide: a point is half a pixel.
-	pic := core.Bounds{Size: core.Size{Width: 320, Height: 200}}
+	unit := motionPixelsPerUnit(core.OSMacOS, 2)
 	steps := []struct {
 		dx, dy float64
 		x, y   int
 	}{
-		{1, 1, 0, 0},
-		{1, 1, 1, 1},
-		{-3, 5, -1, 2},
-		{-1, 0, -1, 0},
+		{0.25, 0.25, 0, 0},
+		{0.25, 0.25, 1, 1},
+		{-3, 5, -6, 10},
+		{-0.75, 0, -1, 0},
+		{-0.25, 0, -1, 0},
 	}
 	for _, s := range steps {
-		if x, y := r.delta(s.dx, s.dy, pic, 160, 100, 1); x != s.x || y != s.y {
+		if x, y := r.delta(s.dx, s.dy, unit); x != s.x || y != s.y {
 			t.Errorf("delta(%g, %g) = %d, %d; want %d, %d", s.dx, s.dy, x, y, s.x, s.y)
 		}
 	}
-	// Windows' raw counts at a pixel ratio of 2 are half a point each.
+	// Windows reports raw counts, which go one for one whatever its ratio.
 	r = relativePointer{}
-	unit := motionUnitsPerPoint(core.OSWindows, 2)
-	if x, y := r.delta(8, -4, pic, 160, 100, unit); x != 2 || y != -1 {
-		t.Errorf("Windows delta = %d, %d; want 2, -1", x, y)
+	if x, y := r.delta(8, -4, motionPixelsPerUnit(core.OSWindows, 1.5)); x != 8 || y != -4 {
+		t.Errorf("Windows delta = %d, %d; want 8, -4", x, y)
 	}
-	if motionUnitsPerPoint(core.OSMacOS, 2) != 1 {
-		t.Error("macOS deltas are points")
-	}
-	// A zoomed picture moves less per point.
-	r = relativePointer{}
-	if x, _ := r.delta(8, 0, core.Bounds{Size: core.Size{Width: 640, Height: 400}}, 160, 100, 1); x != 2 {
-		t.Errorf("zoomed delta = %d, want 2", x)
+	if motionPixelsPerUnit(core.OSLinux, 0) != 1 {
+		t.Error("an unknown pixel ratio is not taken as 1")
 	}
 }
 
@@ -107,8 +102,8 @@ func expectDelta(t *testing.T, ch <-chan wire.Message, dx, dy int32, buttons wir
 }
 
 // startRelativeView shows a 160×100 picture fitted at x 40–360 of a
-// 400×200 view, half a pixel a point, with the server's cursor visible,
-// and a view to take the focus below it.
+// 400×200 view, half a picture pixel a point, at a pixel ratio of 2, with
+// the server's cursor visible, and a view to take the focus below it.
 func startRelativeView(t *testing.T, caps wire.Capabilities, canLock bool) (*nsgotest.App, *Session, *wirePeer) {
 	t.Helper()
 	dec := &fakeDecoders{codecs: []string{"h264"}}
@@ -118,7 +113,7 @@ func startRelativeView(t *testing.T, caps wire.Capabilities, canLock bool) (*nsg
 			View{Session: s, TestID: "remote", Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)}},
 			core.View{TestID: "other", Focusable: func() bool { return true }, Style: core.Style{Height: core.Pt(10)}},
 		}}
-	}, nsgotest.Size(400, 210), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanLockPointer: canLock}))
+	}, nsgotest.Size(400, 210), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, PixelRatio: 2, CanLockPointer: canLock}))
 	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
 	peer.conn.Send(&wire.CursorShape{Width: 1, Height: 1, Pixels: []byte{0, 0, 0, 255}})
 	setRemoteCursor(t, app, s, peer, 80, 50, true)
@@ -150,13 +145,14 @@ func TestViewRelativePointer(t *testing.T) {
 	app.MouseDownAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonRight)
 	expectPointer(t, peer.received, 80, 50, wire.ButtonRight)
 
-	// The game hides the cursor: motion goes as deltas in picture pixels,
-	// fractions kept, and moves of the locked pointer go nowhere.
+	// The game hides the cursor: motion goes as deltas in the client's
+	// physical pixels, one for one however the picture is scaled, fractions
+	// kept, and moves of the locked pointer go nowhere.
 	setRemoteCursor(t, app, s, peer, 80, 50, false)
 	app.PointerDelta(10, -4)
-	expectDelta(t, peer.received, 5, -2, wire.ButtonRight)
-	app.PointerDelta(1, 1)
-	app.PointerDelta(1, 1)
+	expectDelta(t, peer.received, 20, -8, wire.ButtonRight)
+	app.PointerDelta(0.25, 0.25)
+	app.PointerDelta(0.25, 0.25)
 	expectDelta(t, peer.received, 1, 1, wire.ButtonRight)
 	app.HoverAt("id:remote", core.Point{X: 300, Y: 20})
 	expectNoInput(t, peer.received, 30*time.Millisecond)
@@ -165,7 +161,7 @@ func TestViewRelativePointer(t *testing.T) {
 	app.MouseDownAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft)
 	expectDelta(t, peer.received, 0, 0, wire.ButtonRight|wire.ButtonLeft)
 	app.PointerDelta(-2, 0)
-	expectDelta(t, peer.received, -1, 0, wire.ButtonRight|wire.ButtonLeft)
+	expectDelta(t, peer.received, -4, 0, wire.ButtonRight|wire.ButtonLeft)
 	app.MouseUpAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonLeft)
 	expectDelta(t, peer.received, 0, 0, wire.ButtonRight)
 	app.MouseUpAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonRight)
@@ -175,7 +171,7 @@ func TestViewRelativePointer(t *testing.T) {
 	// does, so motion still goes as deltas.
 	app.Advance(time.Second)
 	app.PointerDelta(4, 0)
-	expectDelta(t, peer.received, 2, 0, 0)
+	expectDelta(t, peer.received, 8, 0, 0)
 
 	// The cursor shows again: the lock ends and the pointer is placed.
 	setRemoteCursor(t, app, s, peer, 90, 40, true)
@@ -188,7 +184,7 @@ func TestViewRelativePointer(t *testing.T) {
 	expectPointer(t, peer.received, 80, 50, wire.ButtonRight)
 	setRemoteCursor(t, app, s, peer, 80, 50, false)
 	app.PointerDelta(2, 2)
-	expectDelta(t, peer.received, 1, 1, wire.ButtonRight)
+	expectDelta(t, peer.received, 4, 4, wire.ButtonRight)
 	app.Key("Escape")
 	app.Advance(16 * time.Millisecond)
 	app.PointerDelta(2, 2)
@@ -207,7 +203,7 @@ func TestViewRelativePointer(t *testing.T) {
 	expectPointer(t, peer.received, 80, 50, wire.ButtonRight)
 	setRemoteCursor(t, app, s, peer, 80, 50, false)
 	app.PointerDelta(2, 0)
-	expectDelta(t, peer.received, 1, 0, wire.ButtonRight)
+	expectDelta(t, peer.received, 4, 0, wire.ButtonRight)
 	app.Focus("id:other")
 	expectDelta(t, peer.received, 0, 0, 0)
 	app.PointerDelta(2, 0)
