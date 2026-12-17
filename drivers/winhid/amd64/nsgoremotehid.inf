@@ -1,0 +1,105 @@
+; NSGo Remote HID: a root-enumerated device of the inbox Virtual HID
+; Framework (vhf.sys) under a UMDF 2 upper filter, which turns the reports a
+; program writes into a keyboard's and mice's.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = nsgoremotehid.cat
+DriverVer   = 12/17/2026,1.0.0.0
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64.10.0...19041,NTamd64.10.0...22000
+
+[Standard.NTamd64.10.0...19041]
+%DeviceName% = Win10, Root\NSGoRemoteHid
+
+[Standard.NTamd64.10.0...22000]
+%DeviceName% = Win11, Root\NSGoRemoteHid
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+nsgoremotehid.dll = 1
+
+[DestinationDirs]
+Driver_Files = 13
+
+[Driver_Files]
+nsgoremotehid.dll
+
+; Windows 11 places the reflector through wudfrd.inf.
+
+[Win11.NT]
+CopyFiles = Driver_Files
+Include   = wudfrd.inf, hidvhf.inf
+Needs     = WUDFRD_UpperFilter.NT, vhfservice.NT
+
+[Win11.NT.HW]
+Include = wudfrd.inf, hidvhf.inf
+Needs   = WUDFRD_UpperFilter.NT.HW, vhfservice.NT.HW
+AddReg  = Device_AddReg
+
+[Win11.NT.Services]
+Include = wudfrd.inf, hidvhf.inf
+Needs   = WUDFRD_UpperFilter.NT.Services, vhfservice.NT.Services
+
+[Win11.NT.Filters]
+Include = wudfrd.inf
+Needs   = WUDFRD_UpperFilter.NT.Filters
+
+[Win11.NT.Wdf]
+UmdfService      = NSGoRemoteHid, Umdf_Install
+UmdfServiceOrder = NSGoRemoteHid
+
+; Windows 10 adds the reflector itself.
+
+[Win10.NT]
+CopyFiles = Driver_Files
+Include   = hidvhf.inf
+Needs     = vhfservice.NT
+
+[Win10.NT.HW]
+Include = hidvhf.inf
+Needs   = vhfservice.NT.HW
+AddReg  = Device_AddReg
+
+[Win10.NT.Services]
+Include    = hidvhf.inf
+Needs      = vhfservice.NT.Services
+AddService = WUDFRd, 0x000001f8, WUDFRd_Service
+
+[Win10.NT.Filters]
+AddFilter = WUDFRd, , WUDFRd_UpperFilter
+
+[Win10.NT.Wdf]
+UmdfService      = NSGoRemoteHid, Umdf_Install
+UmdfServiceOrder = NSGoRemoteHid
+
+[WUDFRd_UpperFilter]
+FilterPosition = Upper
+
+[WUDFRd_Service]
+DisplayName   = %WudfRdDisplayName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[Device_AddReg]
+; Only SYSTEM and Administrators may open the device to write reports.
+HKR, , Security, , "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[Umdf_Install]
+UmdfLibraryVersion = 2.25.0
+ServiceBinary      = %13%\nsgoremotehid.dll
+
+[Strings]
+ManufacturerName  = "NSGo Remote"
+DeviceName        = "NSGo Remote HID"
+DiskName          = "NSGo Remote HID Installation Disk"
+WudfRdDisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"

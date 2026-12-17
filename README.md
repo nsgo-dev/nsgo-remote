@@ -66,6 +66,8 @@ go tool nsgo check              # vet every package
 go tool nsgo test               # every package's tests
 NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # on a Mac: type into TextEdit, change the display's mode and use the pasteboard
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop, change the display's mode, use the clipboard and drop a file on the Desktop
+go run ./drivers/winhid/cmd/winhid install  # on Windows, elevated: install the optional HID driver the server then injects through (uninstall, status)
+drivers\winhid\driver\build.cmd  # on Windows with the WDK: rebuild the driver package into drivers/winhid/amd64
 NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop and change the output's mode
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too

@@ -14,7 +14,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, and on wlroots ext-image-copy-capture where offered, else wlr-screencopy |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
-| `internal/inject` | Input into the server's session: `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
+| `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
@@ -23,6 +23,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/rfb` | A pure-Go RFB 3.8 loopback client and bridge used by macOS backends while the screen is locked |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
 | `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
+| `drivers/winhid` | The optional Windows HID driver, built apart with the WDK, and the pure-Go package that installs it ([Windows HID driver](docs/architecture/winhid.md)) |
 | `app` | NSGo Remote, a Go module of its own: saved connections and the session window, the server behind a setting on desktops, and the tray that keeps it running with the window closed |
 
 Video encoding and decoding come from NSGo Media's public codec package, which owns the FFmpeg binding, the libraries' builds and their packaging.
@@ -30,13 +31,14 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 ## Boundaries
 
 - Import only NSGo's and NSGo Media's public packages, so the module works with their releases and never forks them.
-- Never use cgo or write C; reach systems through purego or `syscall`.
+- Never use cgo or write C; reach systems through purego or `syscall`. The one exception is the Windows HID driver's source under `drivers/winhid/driver`, which no Go package builds.
 - Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts. The sole loopback exception is macOS locked-screen capture, which connects only to local Screen Sharing on `127.0.0.1:5900` while the session is locked and closes it as soon as the screen unlocks.
 - Keep one desktop app: the server is code in the app, never a program or system service of its own, so it always runs in the signed-in user's desktop session.
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
 - Send input, cursor and control before picture data, and clipboard and file data after it, so a large frame or transfer never delays a click.
 - Write received files only below the folder their kind names, never replacing what is there, and remove a transfer's files when it is canceled or its session ends.
 - Leave the clipboard alone while the screen is locked: on the Windows secure desktop and at the macOS login window.
+- Through the Windows HID driver, never call `SendInput` or `SetCursorPos`: text is pasted or typed by keys instead.
 - Write a display's old mode to the journal before changing it, so a crash, a lost stream or a killed process still restores it.
 - Keep `host` and `server` free of NSGo UI imports (`nsgo/core`, `nsgo/ui`, `nsgo/desktop`), so headless binaries can embed the server without UI or cgo dependencies.
 - Leave the client app's look to `app`: `client.View` draws only the picture and the cursor, while `client.SessionView` manages connection lifecycle with caller-provided labels, error formatting and overlays.
@@ -82,7 +84,7 @@ Capture, injection and display modes are tested on real machines, typing into a 
 | Machine | Reached through | Enabled by |
 | --- | --- | --- |
 | macOS | this Mac, into TextEdit | `NSGO_REMOTE_MACOS` |
-| Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop | `NSGO_REMOTE_WINDOWS` |
+| Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop; elevated, through the HID driver once installed | `NSGO_REMOTE_WINDOWS` |
 | Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals, with `NSGO_MEDIA_FFMPEG` naming NSGo Media's FFmpeg | `NSGO_REMOTE_LINUX` |
 
 ## Subjects
@@ -91,3 +93,4 @@ Capture, injection and display modes are tested on real machines, typing into a 
 | --- | --- |
 | [Protocol](docs/architecture/protocol.md) | Messages, the handshake, framing or the send queue |
 | [Display](docs/architecture/display.md) | Following the client's size, display modes or restoring them |
+| [Windows HID driver](docs/architecture/winhid.md) | The driver, its reports, typing text through it, or installing and signing it |
