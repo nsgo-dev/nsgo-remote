@@ -36,6 +36,25 @@ type Host struct {
 	// SendSAS, when set, handles a client's Secure Attention Sequence
 	// (Ctrl+Alt+Del) request instead of the platform injector.
 	SendSAS func()
+	// NoClipboard leaves the session's clipboard and the client's apart.
+	NoClipboard bool
+	// NoFiles refuses files dropped on the client's view.
+	NoFiles bool
+	// DropDir, when set, returns the folder files dropped on the client's
+	// view go into, instead of the desktop of the user running the host.
+	DropDir func() (string, error)
+	// TempDir, when set, returns the folder under which each session keeps
+	// the files copied on the client's clipboard while it lasts, instead of
+	// the system's temporary folder.
+	TempDir func() (string, error)
+	// AdjustFile, when set, is called on each file the client sends once it
+	// is written and each folder once it is made, such as to give it the
+	// signed-in user as its owner when the host runs as another; an error
+	// fails the transfer, which removes what it wrote.
+	AdjustFile func(path string, dir bool) error
+	// OnTransfer, when set, hears the progress of each file transfer from
+	// the session's goroutines. It must not block.
+	OnTransfer func(server.Transfer)
 
 	initMu   sync.Mutex
 	srv      *server.Server
@@ -166,6 +185,7 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		if h.SendSAS != nil {
 			cfg.SendSAS = h.SendSAS
 		}
+		h.configureFiles(&cfg)
 		h.srv = server.New(cfg)
 	}
 	if !h.restored {

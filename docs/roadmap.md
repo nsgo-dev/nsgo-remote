@@ -13,12 +13,13 @@ A working remote desktop over the user's channel.
 - Keyboard, mouse and touch input, and the cursor drawn by the client.
 - The display following the client to the closest mode the system offers, restored when the session ends.
 - Connections saved by name, IP address and port.
+- The clipboard's text, images and files both ways on Windows and macOS servers, and files dropped on the client sent to the server.
 - Packages and installers built by `nsgo build`.
 
 ## M2 Comfort
 
 - Sound.
-- Clipboard text and images.
+- The clipboard on Linux servers.
 - HEVC and AV1, chosen by what both ends support.
 - Bit rate and frame rate following the link.
 - The statistics overlay.
@@ -32,5 +33,4 @@ A working remote desktop over the user's channel.
 
 ## M4 Complete
 
-- File transfer.
 - The Android client, once NSGo can load FFmpeg and draw a stream's frames on Android.

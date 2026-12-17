@@ -2,7 +2,9 @@ package wire
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -196,6 +198,30 @@ func (c *Conn) Send(m Message) error {
 	return nil
 }
 
+// SendBulk queues a clipboard or file message behind input, control and
+// pictures, waiting while the bulk lane is full until there is room, the
+// connection ends or ctx is done.
+func (c *Conn) SendBulk(ctx context.Context, m Message) error {
+	if !isBulk(m.Type()) {
+		return fmt.Errorf("wire: a message of type %d is not bulk", m.Type())
+	}
+	for {
+		if err := c.Err(); err != nil {
+			return err
+		}
+		wait := c.q.pushBulk(m)
+		if wait == nil {
+			return nil
+		}
+		select {
+		case <-wait:
+		case <-c.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // SendPicture makes au the picture waiting to be written and returns how many
 // units it dropped, after which the encoder should send a keyframe.
 func (c *Conn) SendPicture(au *AccessUnit) (dropped int) {
@@ -266,11 +292,16 @@ func (c *Conn) Close(reason string) {
 	c.workers.Wait()
 }
 
-// write sends the queue's messages in its order, a picture a chunk at a time
-// so control and input go between its chunks.
+// write sends the queue's messages in its order. A picture and a bulk
+// message go a frame at a time, so control and input go between their
+// frames, and a bulk frame gets a turn after each picture so pictures never
+// starve transfers.
 func (c *Conn) write() {
 	defer c.workers.Done()
-	var buf, picture []byte
+	var buf, picture, bulk []byte
+	// controlled says control was written since the last flush, and
+	// bulkTurn that a picture just ended.
+	var controlled, bulkTurn bool
 	put := func(b []byte, flush bool) bool {
 		_, err := c.w.Write(b)
 		if err == nil && flush {
@@ -281,11 +312,21 @@ func (c *Conn) write() {
 		}
 		return err == nil
 	}
+	// next cuts b's first frame, returning it and the rest.
+	next := func(b []byte) ([]byte, []byte) {
+		n := headerSize + int(binary.BigEndian.Uint32(b[1:headerSize]))
+		if n == len(b) {
+			return b, nil
+		}
+		return b[:n], b[n:]
+	}
 	for {
-		m := c.q.pop(picture == nil)
+		m := c.q.pop(picture == nil, bulk == nil)
 		switch {
 		case m != nil && m.Type() == TypeAccessUnit:
 			picture = appendFrames(nil, TypeAccessUnit, marshal(m))
+		case m != nil && isBulk(m.Type()):
+			bulk = appendFrames(nil, m.Type(), marshal(m))
 		case m != nil:
 			buf = appendFrames(buf[:0], m.Type(), marshal(m))
 			_, bye := m.(*Bye)
@@ -296,18 +337,30 @@ func (c *Conn) write() {
 				close(c.byeSent)
 				return
 			}
-		case picture != nil:
-			n := headerSize + int(binary.BigEndian.Uint32(picture[1:headerSize]))
-			if !put(picture[:n], true) {
+			controlled = true
+		case picture != nil && (bulk == nil || !bulkTurn):
+			var f []byte
+			f, picture = next(picture)
+			if !put(f, true) {
 				return
 			}
-			if picture = picture[n:]; len(picture) == 0 {
-				picture = nil
+			controlled, bulkTurn = false, picture == nil
+		case bulk != nil:
+			// Control waiting in the buffer goes now, not after the bulk.
+			if controlled && !put(nil, true) {
+				return
 			}
+			var f []byte
+			f, bulk = next(bulk)
+			if !put(f, false) {
+				return
+			}
+			controlled, bulkTurn = false, false
 		default:
 			if !put(nil, true) {
 				return
 			}
+			controlled = false
 			select {
 			case <-c.q.wake:
 			case <-c.done:

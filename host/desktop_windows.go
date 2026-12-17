@@ -1,0 +1,30 @@
+package host
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+var (
+	shell32              = syscall.NewLazyDLL("shell32.dll")
+	ole32                = syscall.NewLazyDLL("ole32.dll")
+	shGetKnownFolderPath = shell32.NewProc("SHGetKnownFolderPath")
+	coTaskMemFree        = ole32.NewProc("CoTaskMemFree")
+	// folderIDDesktop is FOLDERID_Desktop.
+	folderIDDesktop = syscall.GUID{Data1: 0xB4BFCC3A, Data2: 0xDB2C, Data3: 0x424C, Data4: [8]byte{0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41}}
+)
+
+// desktopDir returns the desktop of the user running the host, wherever
+// the shell keeps it, such as in OneDrive.
+func desktopDir() (string, error) {
+	var p *uint16
+	if r, _, _ := shGetKnownFolderPath.Call(uintptr(unsafe.Pointer(&folderIDDesktop)), 0, 0, uintptr(unsafe.Pointer(&p))); r != 0 || p == nil {
+		return homeDesktop()
+	}
+	defer coTaskMemFree.Call(uintptr(unsafe.Pointer(p)))
+	n := 0
+	for *(*uint16)(unsafe.Add(unsafe.Pointer(p), 2*n)) != 0 {
+		n++
+	}
+	return syscall.UTF16ToString(unsafe.Slice(p, n)), nil
+}

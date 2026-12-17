@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/oneo-me/nsgo-remote/internal/transfer"
 	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
 
@@ -66,9 +67,18 @@ type Config struct {
 	// OnAuth, when set, hears the server's credential requests for a locked
 	// desktop from the session's receive worker; it must not block. Respond
 	// through Session.Authenticate.
-	OnAuth        func(AuthRequest)
-	Width, Height int
-	Scale         float64
+	OnAuth func(AuthRequest)
+	// NoClipboard leaves the clipboards apart; by default the session
+	// keeps this end's and the server's in step while it lasts.
+	NoClipboard bool
+	// OnTransfer, when set, hears the progress of each file transfer from
+	// the session's goroutines; it must not block.
+	OnTransfer func(Transfer)
+	// OnClipboardSkip, when set, hears a clipboard copy whose files were
+	// too large to send, from the session's goroutines; it must not block.
+	OnClipboardSkip func(ClipboardSkip)
+	Width, Height   int
+	Scale           float64
 }
 
 type (
@@ -91,6 +101,10 @@ type Session struct {
 	closing atomic.Bool
 	done    chan struct{}
 	err     error
+
+	files *transfer.Manager
+	clip  *transfer.ClipboardSync
+	inbox clipboardInbox
 }
 
 // Connect runs the handshake on stream and starts a session on it, which
@@ -101,8 +115,12 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		cfg.Decoders = MediaDecoders()
 	}
 	hello := wire.Hello{
-		Codecs: cfg.Decoders.Codecs(),
-		View:   wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
+		Codecs:       cfg.Decoders.Codecs(),
+		View:         wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
+		Capabilities: wire.CapFiles,
+	}
+	if !cfg.NoClipboard {
+		hello.Capabilities |= wire.CapClipboard
 	}
 	conn, remote, err := wire.Open(stream, hello, wire.DefaultHeartbeats)
 	if err != nil {
@@ -111,6 +129,7 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	// The server chooses the same codec, or ends the session for want of one.
 	codec, _ := wire.ChooseCodec(remote.Codecs, hello.Codecs)
 	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{})}
+	s.startTransfers(hello.Capabilities)
 	go s.receive()
 	return s, nil
 }
@@ -209,6 +228,7 @@ func (s *Session) receive() {
 		if dec != nil {
 			dec.Close()
 		}
+		s.stopTransfers()
 		s.err = s.conn.Err()
 		if failure != nil {
 			s.err = failure
@@ -280,6 +300,8 @@ func (s *Session) receive() {
 			if s.cfg.OnAuth != nil {
 				s.cfg.OnAuth(AuthRequest{NeedUsername: m.NeedUsername, Message: m.Message})
 			}
+		default:
+			s.handleTransfer(m)
 		}
 	}
 }

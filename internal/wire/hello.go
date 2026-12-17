@@ -39,6 +39,17 @@ const (
 	CapPointerDelta Capabilities = 1 << iota
 )
 
+// Clipboard and file features, numbered apart from input's.
+const (
+	// CapClipboard takes Clipboard messages and clipboard file transfers.
+	CapClipboard Capabilities = 1 << 8
+	// CapFiles takes dropped file transfers.
+	CapFiles Capabilities = 1 << 9
+)
+
+// Has reports whether c holds every feature of f.
+func (c Capabilities) Has(f Capabilities) bool { return c&f == f }
+
 func (m *Hello) appendTo(b []byte) []byte {
 	b = append(b, magic...)
 	b = binary.BigEndian.AppendUint16(b, m.MinVersion)

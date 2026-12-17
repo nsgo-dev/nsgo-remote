@@ -294,3 +294,21 @@ func (t *DesktopThread) Stop() {
 	t.mu.Unlock()
 	<-t.done
 }
+
+// InputDesktopName returns the name of the desktop that takes input, such as
+// Default or Winlogon, or an error when it cannot be opened, as from a
+// user's process while the secure desktop shows.
+func InputDesktopName() (string, error) {
+	h, err := openInputDesktopWithFallback(func(access uintptr) (uintptr, error) {
+		h, _, err := openInputDesktop.Call(0, 0, access)
+		if h == 0 {
+			return 0, err
+		}
+		return h, nil
+	})
+	if h == 0 {
+		return "", err
+	}
+	defer closeDesktop.Call(h)
+	return desktopName(h)
+}

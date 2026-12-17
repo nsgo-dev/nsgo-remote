@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/oneo-me/nsgo-remote/internal/transfer"
 	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
 
@@ -142,6 +143,14 @@ type Config struct {
 	// SendSAS, when set, handles a client's Secure Attention Sequence
 	// (Ctrl+Alt+Del) request instead of Injector's SASInjector method.
 	SendSAS func()
+	// Clipboard, when set, keeps the session's clipboard and the client's
+	// in step.
+	Clipboard Clipboard
+	// Files, when set, takes the files the client sends.
+	Files *Files
+	// OnTransfer, when set, hears the progress of each file transfer from
+	// the session's goroutines. It must not block.
+	OnTransfer func(Transfer)
 }
 
 type (
@@ -180,7 +189,7 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 	}
 	defer s.busy.Store(false)
 	codecs := s.cfg.Encoders.Codecs()
-	var caps wire.Capabilities
+	caps := s.cfg.caps()
 	if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
 		caps |= wire.CapPointerDelta
 	}
@@ -198,7 +207,7 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 		conn.Close(ErrNoCodec.Error())
 		return ErrNoCodec
 	}
-	ss := &session{cfg: &s.cfg, conn: conn, codec: codec}
+	ss := &session{cfg: &s.cfg, conn: conn, codec: codec, peer: hello.Capabilities}
 	return ss.run(ctx, hello.View)
 }
 
@@ -207,6 +216,7 @@ type session struct {
 	cfg   *Config
 	conn  *wire.Conn
 	codec string
+	peer  wire.Capabilities // the client's features
 	// keyframe asks the encoder for a keyframe: the client asked, or the
 	// send queue dropped a unit the next ones would reference.
 	keyframe atomic.Bool
@@ -218,6 +228,10 @@ type session struct {
 	authCallMu sync.Mutex
 	authMu     sync.Mutex
 	authWait   chan wire.AuthResponse
+
+	files    *transfer.Manager
+	clip     *transfer.ClipboardSync
+	clipDone chan struct{}
 }
 
 // end ends the session with err, unless it has already ended.
@@ -274,6 +288,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	s.cancel = cancel
 	s.setAuthRequester(s.requestAuth)
 	defer s.setAuthRequester(nil)
+	s.startTransfers(ctx, s.peer)
 	var workers sync.WaitGroup
 	workers.Go(func() { s.receive(view) })
 	workers.Go(func() { s.stream(ctx) })
@@ -292,6 +307,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	}
 	s.conn.Close(reason)
 	workers.Wait()
+	s.stopTransfers()
 	var closed *wire.ClosedError
 	if errors.As(s.err, &closed) {
 		return nil
@@ -341,6 +357,8 @@ func (s *session) receive(view wire.View) {
 			if ch != nil {
 				ch <- *m
 			}
+		default:
+			s.handleTransfer(m)
 		}
 	}
 }
