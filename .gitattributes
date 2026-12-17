@@ -1,0 +1,2 @@
+# The driver package's catalog hashes these files byte for byte.
+drivers/winhid/amd64/* -text

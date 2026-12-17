@@ -121,10 +121,14 @@ var (
 )
 
 // New returns the injector into this session, which must have the signed-in
-// user's desktop.
+// user's desktop: through NSGo Remote's HID driver when it is installed and
+// this process, elevated, may open it, and through SendInput otherwise.
 func New() (server.Injector, error) {
 	if err := windows.Load(); err != nil {
 		return nil, err
+	}
+	if dev, err := openHIDDevice(); err == nil {
+		return &hidInjector{dev: dev}, nil
 	}
 	if err := sendInput.Find(); err != nil {
 		return nil, err

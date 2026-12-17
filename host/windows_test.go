@@ -999,6 +999,7 @@ func TestWindowsPointerDelta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("injecting through %T", inj)
 	srv := server.New(server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: inj, Display: noopDisplay{}})
 	a, b := net.Pipe()
 	served := make(chan error, 1)

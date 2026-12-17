@@ -66,6 +66,8 @@ go tool nsgo check              # 检查所有包
 go tool nsgo test               # 运行所有包的测试
 NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # 在 Mac 上往文本编辑里打字、切换显示模式并读写剪贴板
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # 在 Windows 桌面会话里，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往一个窗口里打字、传输桌面、切换显示模式、读写剪贴板并把文件拖到桌面
+go run ./drivers/winhid/cmd/winhid install  # 在 Windows 上以管理员身份：安装可选的 HID 驱动，服务端随后通过它注入输入（uninstall、status）
+drivers\winhid\driver\build.cmd  # 在装有 WDK 的 Windows 上：把驱动包重新构建到 drivers/winhid/amd64
 NSGO_REMOTE_LINUX=1 go test ./host -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面并切换输出模式
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：在服务端屏幕变化时测量从采集到绘制的延迟
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块；也在那里检查和测试

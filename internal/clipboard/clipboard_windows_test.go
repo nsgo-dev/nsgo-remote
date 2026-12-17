@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -72,5 +73,54 @@ func TestWindowsClipboard(t *testing.T) {
 	}
 	if got, err := cb.Read(); err != nil || !slices.Equal(got.Files, []string{file, sub}) {
 		t.Errorf("read files %q, %v", got.Files, err)
+	}
+}
+
+// TestWindowsPaste checks that a paste hides its text from the session,
+// keeps a write it makes meanwhile for the restore, and puts that back
+// once the pastes stop. Run it in the desktop's session with
+// NSGO_REMOTE_WINDOWS set.
+func TestWindowsPaste(t *testing.T) {
+	if os.Getenv("NSGO_REMOTE_WINDOWS") == "" {
+		t.Skip("set NSGO_REMOTE_WINDOWS to use this desktop's clipboard")
+	}
+	cb, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := cb.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cb.Write(saved)
+	if err := cb.Write(server.ClipboardContent{Text: "before the paste"}); err != nil {
+		t.Fatal(err)
+	}
+	// The session writes what the client copied from its own goroutine.
+	client := server.ClipboardContent{Text: "from the client meanwhile"}
+	wrote := make(chan error, 1)
+	err = Paste("pasted", func() {
+		if _, ok := cb.ChangeCount(); ok {
+			t.Error("the session sees the clipboard during a paste")
+		}
+		go func() { wrote <- cb.Write(client) }()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatalf("a write during the paste: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, ok := cb.ChangeCount()
+		got, err := cb.Read()
+		if ok && err == nil && got.Text == client.Text {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the clipboard holds %q, %v, want the client's write back", got.Text, err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }

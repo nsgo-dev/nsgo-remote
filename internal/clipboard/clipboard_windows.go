@@ -119,7 +119,7 @@ func (c *win32) loop(ready chan<- error) {
 	runtime.LockOSThread()
 	inst, _, _ := getModuleHandle.Call(0)
 	name, _ := syscall.UTF16PtrFromString("NSGoRemoteClipboard")
-	wc := wndClassEx{wndProc: defWindowProc.Addr(), instance: inst, className: name}
+	wc := wndClassEx{wndProc: wndProc, instance: inst, className: name}
 	wc.size = uint32(unsafe.Sizeof(wc))
 	registerClass.Call(uintptr(unsafe.Pointer(&wc))) // fails harmlessly once registered
 	hwnd, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, hwndMessage, 0, inst, 0)
@@ -169,7 +169,7 @@ func (c *win32) open() error {
 }
 
 func (c *win32) ChangeCount() (int64, bool) {
-	if !c.avail() {
+	if !c.avail() || pasting.Load() {
 		return 0, false
 	}
 	n, _, _ := getClipboardSequenceNumber.Call()
@@ -295,6 +295,15 @@ func (c *win32) Write(content server.ClipboardContent) error {
 	if !c.avail() {
 		return server.ErrClipboardUnavailable
 	}
+	if keepForRestore(content) {
+		return nil
+	}
+	return c.write(content, false)
+}
+
+// write replaces the clipboard with content, kept out of clipboard history
+// and other apps' monitoring when private.
+func (c *win32) write(content server.ClipboardContent, private bool) error {
 	var err error
 	c.do(func() {
 		if err = c.open(); err != nil {
@@ -306,6 +315,9 @@ func (c *win32) Write(content server.ClipboardContent) error {
 			return
 		}
 		var errs []error
+		if private {
+			errs = append(errs, markPrivate())
+		}
 		if len(content.Files) > 0 {
 			errs = append(errs, set(cfHDrop, dropFiles(content.Files)))
 			if c.drop != 0 {
