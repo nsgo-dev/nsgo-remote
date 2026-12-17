@@ -163,6 +163,7 @@ func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
 	in := &macInjector{bridge: bridge}
 	in.Key(KeyA, true)
 	in.Pointer(120, 240, server.ButtonLeft)
+	in.PointerDelta(5, -10, server.ButtonLeft|server.ButtonRight)
 
 	select {
 	case sym := <-gotKey:
@@ -179,6 +180,14 @@ func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for RFB PointerEvent")
+	}
+	select {
+	case p := <-gotPtr:
+		if p != [3]uint16{5, 125, 230} {
+			t.Errorf("RFB pointer after a delta = %v, want [5 125 230]", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the delta's RFB PointerEvent")
 	}
 }
 

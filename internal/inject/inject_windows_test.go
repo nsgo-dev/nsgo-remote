@@ -105,6 +105,70 @@ func TestPointerInputs(t *testing.T) {
 	}
 }
 
+func TestDeltaInputs(t *testing.T) {
+	// A move and a press: one relative move, never absolute nor a wake,
+	// then the button.
+	got := deltaInputs(-7, 12, server.ButtonRight, server.ButtonRight|server.ButtonLeft)
+	if len(got) != 2 {
+		t.Fatalf("len(inputs) = %d, want 2", len(got))
+	}
+	if got[0].kind != inputMouse || got[0].mi.flags != mouseMove || got[0].mi.dx != -7 || got[0].mi.dy != 12 {
+		t.Errorf("move = %+v, want relative (-7,12)", got[0].mi)
+	}
+	if got[1].mi.flags != leftDown {
+		t.Errorf("button = %+v, want leftDown", got[1].mi)
+	}
+
+	// Buttons alone change in place, without a move.
+	got = deltaInputs(0, 0, server.ButtonRight|server.ButtonBack, 0)
+	if len(got) != 2 || got[0].mi.flags != rightUp || got[1].mi.flags != mouseXUp || got[1].mi.data != xButton1 {
+		t.Errorf("releases = %+v, want rightUp then XUp of X1", got)
+	}
+
+	// Nothing changed: nothing to send.
+	if got := deltaInputs(0, 0, server.ButtonLeft, server.ButtonLeft); len(got) != 0 {
+		t.Errorf("inputs = %+v, want none", got)
+	}
+}
+
+func TestWinInjectorPointerDelta(t *testing.T) {
+	var batches [][]input
+	in := &winInjector{
+		nowFn:           func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+		wakeDisplayFn:   func() {},
+		attachDesktopFn: func() (string, bool, error) { return "Default", false, nil },
+		sendInputFn: func(inputs ...input) uint32 {
+			batches = append(batches, append([]input(nil), inputs...))
+			return uint32(len(inputs))
+		},
+		cursorHiddenFn: func() bool { return true },
+		screenSizeFn:   func() (int, int) { return 1920, 1080 },
+		setCursorPosFn: func(int, int) { t.Error("a delta placed the cursor") },
+	}
+	defer in.close()
+	var _ server.PointerDeltaInjector = in
+
+	// Buttons pressed by an absolute move carry over to deltas and back.
+	in.Pointer(100, 200, server.ButtonRight)
+	in.PointerDelta(5, -3, server.ButtonRight)
+	in.PointerDelta(0, 0, 0)
+	in.Pointer(100, 200, 0)
+	if len(batches) != 4 {
+		t.Fatalf("%d batches, want 4", len(batches))
+	}
+	if b := batches[1]; len(b) != 1 || b[0].mi.flags != mouseMove || b[0].mi.dx != 5 || b[0].mi.dy != -3 {
+		t.Errorf("delta batch = %+v, want one relative move (5,-3)", b)
+	}
+	if b := batches[2]; len(b) != 1 || b[0].mi.flags != rightUp {
+		t.Errorf("release batch = %+v, want rightUp", b)
+	}
+	for _, in := range batches[3] {
+		if in.mi.flags&(rightDown|rightUp) != 0 {
+			t.Errorf("the absolute move after the release changed the right button: %+v", batches[3])
+		}
+	}
+}
+
 func TestWinInjectorDesktopFollowAndSAS(t *testing.T) {
 	getCurrentTID := windows.Kernel32.NewProc("GetCurrentThreadId")
 	curTID := func() uintptr {

@@ -68,6 +68,15 @@ type Injector interface {
 	Wheel(dx, dy int)
 }
 
+// PointerDeltaInjector is an optional interface an Injector may implement to
+// move the pointer as a mouse does, by dx and dy pixels of the picture
+// without placing it, so a game that hides the cursor and warps it back
+// reads the motion. The pressed buttons change after the move, as Pointer's
+// do. A server announces it to clients, which send deltas only then.
+type PointerDeltaInjector interface {
+	PointerDelta(dx, dy int, buttons Buttons)
+}
+
 // SASInjector is an optional interface an Injector may implement to send the
 // Secure Attention Sequence (Ctrl+Alt+Del).
 type SASInjector interface {
@@ -171,7 +180,11 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 	}
 	defer s.busy.Store(false)
 	codecs := s.cfg.Encoders.Codecs()
-	conn, hello, err := wire.Open(stream, wire.Hello{Codecs: codecs}, wire.DefaultHeartbeats)
+	var caps wire.Capabilities
+	if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
+		caps |= wire.CapPointerDelta
+	}
+	conn, hello, err := wire.Open(stream, wire.Hello{Codecs: codecs, Capabilities: caps}, wire.DefaultHeartbeats)
 	if err != nil {
 		return err
 	}
@@ -308,6 +321,10 @@ func (s *session) receive(view wire.View) {
 			inj.Text(m.Text)
 		case *wire.Pointer:
 			inj.Pointer(int(m.X), int(m.Y), Buttons(m.Buttons))
+		case *wire.PointerDelta:
+			if d, ok := inj.(PointerDeltaInjector); ok {
+				d.PointerDelta(int(m.DX), int(m.DY), Buttons(m.Buttons))
+			}
 		case *wire.Wheel:
 			inj.Wheel(int(m.DX), int(m.DY))
 		case *wire.SAS:

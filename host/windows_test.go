@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -770,4 +771,195 @@ func TestWindowsStream60FPS(t *testing.T) {
 	if fps < 55 {
 		t.Errorf("%.1f fps decoded, want about 60", fps)
 	}
+}
+
+var (
+	registerRawInput = user32.NewProc("RegisterRawInputDevices")
+	getRawInputData  = user32.NewProc("GetRawInputData")
+	setCursorPos     = user32.NewProc("SetCursorPos")
+)
+
+// Raw input's values of WinUser.h.
+const (
+	wmInput                            = 0x00FF
+	ridInput, ridevInputSink, ridevRem = 0x10000003, 0x100, 0x1
+	moveAbsolute                       = 0x1
+	rightButtonDown, rightButtonUp     = 0x4, 0x8
+)
+
+// rawEvent is a raw mouse event: RAWMOUSE's usFlags, usButtonFlags and
+// motion.
+type rawEvent struct {
+	flags, buttons uint16
+	x, y           int32
+}
+
+// rawGame reads raw mouse input, as a game does while it turns its camera,
+// and warps the cursor back to a point after every event, as such a game
+// does with its hidden cursor.
+type rawGame struct {
+	thread uintptr
+	done   chan struct{}
+	mu     sync.Mutex
+	events []rawEvent
+}
+
+func newRawGame(t *testing.T, center point) *rawGame {
+	t.Helper()
+	g := &rawGame{done: make(chan struct{})}
+	ready := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer close(g.done)
+		g.thread, _, _ = getThreadID.Call()
+		const hwndMessage = ^uintptr(2) // HWND_MESSAGE
+		hwnd, err := create("STATIC", 0, 0, 0, 0, 0, hwndMessage)
+		if hwnd == 0 {
+			ready <- err
+			return
+		}
+		defer destroyWindow.Call(hwnd)
+		device := struct {
+			page, usage uint16
+			flags       uint32
+			target      uintptr
+		}{1, 2, ridevInputSink, hwnd}
+		if ok, _, err := registerRawInput.Call(uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device)); ok == 0 {
+			ready <- err
+			return
+		}
+		defer func() {
+			device.flags, device.target = ridevRem, 0
+			registerRawInput.Call(uintptr(unsafe.Pointer(&device)), 1, unsafe.Sizeof(device))
+		}()
+		setCursorPos.Call(uintptr(center.X), uintptr(center.Y))
+		ready <- nil
+		var msg struct {
+			hwnd          uintptr
+			message       uint32
+			wParam, param uintptr
+			time          uint32
+			pt            point
+			private       uint32
+		}
+		for {
+			if r, _, _ := getMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0); int32(r) <= 0 {
+				return
+			}
+			if msg.message == wmInput {
+				var raw struct {
+					kind, size     uint32
+					device, wParam uintptr
+					flags, _       uint16
+					buttons, _     uint16
+					rawButtons     uint32
+					x, y           int32
+					extra          uint32
+				}
+				size := uint32(unsafe.Sizeof(raw))
+				n, _, _ := getRawInputData.Call(msg.param, ridInput, uintptr(unsafe.Pointer(&raw)), uintptr(unsafe.Pointer(&size)), 24)
+				if int32(n) > 0 && raw.kind == 0 {
+					g.mu.Lock()
+					g.events = append(g.events, rawEvent{raw.flags, raw.buttons, raw.x, raw.y})
+					g.mu.Unlock()
+					setCursorPos.Call(uintptr(center.X), uintptr(center.Y))
+				}
+			}
+			dispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+	}()
+	if err := <-ready; err != nil {
+		t.Fatalf("reading raw input: %v", err)
+	}
+	t.Cleanup(func() {
+		postThreadMsg.Call(g.thread, wmQuit, 0, 0)
+		<-g.done
+	})
+	return g
+}
+
+// take returns and forgets the events so far.
+func (g *rawGame) take() []rawEvent {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	e := g.events
+	g.events = nil
+	return e
+}
+
+// until waits for an event with button flags, returning every event to it.
+func (g *rawGame) until(t *testing.T, what string, buttons uint16) []rawEvent {
+	t.Helper()
+	var got []rawEvent
+	waitFor(t, what, func() bool {
+		got = append(got, g.take()...)
+		return slices.ContainsFunc(got, func(e rawEvent) bool { return e.buttons&buttons != 0 })
+	})
+	return got
+}
+
+// TestWindowsPointerDelta turns a game's camera with the right button held:
+// the game reads raw input and warps its cursor back after every move.
+// Deltas reach it as the same relative motion, whatever the warps, between
+// the button's press and release; placed moves reach it as absolute
+// positions, which such a game reads as jumps.
+func TestWindowsPointerDelta(t *testing.T) {
+	s := windowsPC(t)
+	center := point{int32(s.before.Width / 2), int32(s.before.Height / 2)}
+	game := newRawGame(t, center)
+	// The server injects on this PC, with no picture, so the test needs no
+	// FFmpeg.
+	inj, err := inject.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: inj, Display: noopDisplay{}})
+	a, b := net.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), b) }()
+	c := s.connect(t, a, s.before)
+	defer func() { c.Close(); <-served }()
+	if !c.CanPointerDelta() {
+		t.Fatal("the Windows server does not take deltas")
+	}
+
+	c.Pointer(int(center.X), int(center.Y), client.ButtonRight)
+	game.until(t, "the right button's press", rightButtonDown)
+	time.Sleep(settle)
+	game.take()
+
+	const steps, dx, dy = 200, 3, -2
+	for range steps {
+		c.PointerDelta(dx, dy, client.ButtonRight)
+		time.Sleep(time.Millisecond)
+	}
+	c.PointerDelta(0, 0, 0)
+	events := game.until(t, "the right button's release", rightButtonUp)
+	var sumX, sumY int32
+	for i, e := range events {
+		if e.flags&moveAbsolute != 0 {
+			t.Errorf("event %d is absolute: %+v", i, e)
+		}
+		if e.buttons&rightButtonUp != 0 && i != len(events)-1 {
+			t.Errorf("the release came before motion: %+v", events[i:])
+		}
+		sumX += e.x
+		sumY += e.y
+	}
+	if sumX != steps*dx || sumY != steps*dy {
+		t.Errorf("raw motion added to %d, %d in %d events, want %d, %d", sumX, sumY, len(events), steps*dx, steps*dy)
+	}
+	t.Logf("%d deltas reached raw input as %d relative events adding to %d, %d", steps, len(events), sumX, sumY)
+
+	// A placed move, as clients without deltas send, reads as a position.
+	c.Pointer(int(center.X)+30, int(center.Y), 0)
+	var placed []rawEvent
+	waitFor(t, "the placed move", func() bool {
+		placed = append(placed, game.take()...)
+		return len(placed) > 0
+	})
+	if !slices.ContainsFunc(placed, func(e rawEvent) bool { return e.flags&moveAbsolute != 0 }) {
+		t.Errorf("the placed move reached raw input as %+v, want an absolute position", placed)
+	}
+	t.Logf("a placed move reached raw input as %+v", placed)
 }

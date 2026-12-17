@@ -32,6 +32,9 @@ var (
 	cgEventPost                                    func(tap uint32, event uintptr)
 	cgAssociateMouseAndMouseCursorPosition         func(connected bool) int32
 	cgWarpMouseCursorPosition                      func(at macos.Point) int32
+	cgEventCreate                                  func(source uintptr) uintptr
+	cgEventGetLocation                             func(event uintptr) macos.Point
+	cgCursorIsVisible                              func() bool
 
 	loadOnce sync.Once
 	loadErr  error
@@ -57,6 +60,9 @@ func load() error {
 			"CGEventPost":                                    &cgEventPost,
 			"CGAssociateMouseAndMouseCursorPosition":         &cgAssociateMouseAndMouseCursorPosition,
 			"CGWarpMouseCursorPosition":                      &cgWarpMouseCursorPosition,
+			"CGEventCreate":                                  &cgEventCreate,
+			"CGEventGetLocation":                             &cgEventGetLocation,
+			"CGCursorIsVisible":                              &cgCursorIsVisible,
 		}, nil)
 	})
 	return loadErr
@@ -85,6 +91,8 @@ const (
 // order of Modifiers' bits, which tell left keys from right ones.
 var sideFlags = [8]uint64{0x1, 0x2, 0x20, 0x8, 0x2000, 0x4, 0x40, 0x10}
 
+var _ server.PointerDeltaInjector = (*macInjector)(nil)
+
 // buttons are the pointer's buttons in CGMouseButton's order.
 var buttons = [...]server.Buttons{server.ButtonLeft, server.ButtonRight, server.ButtonMiddle, server.ButtonBack, server.ButtonForward}
 
@@ -99,7 +107,12 @@ type macInjector struct {
 	buttons server.Buttons
 	at      macos.Point
 	hasAt   bool
-	clicks  clicks
+	// x and y are the pointer's pixel, for the locked screen's Screen
+	// Sharing, which takes positions only.
+	x, y   int
+	clicks clicks
+	// deltaX and deltaY keep the fractions of a point deltas left.
+	deltaX, deltaY float64
 	// wheel keeps the wheel's fractions of a point, in 120ths.
 	wheelX, wheelY int
 	bridge         *rfb.Bridge
@@ -271,6 +284,7 @@ func (in *macInjector) Text(text string) {
 // Pointer moves the pointer to a pixel of the main display, the picture,
 // and presses and releases the buttons that changed there.
 func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
+	in.x, in.y = x, y
 	if cli, locked := in.lockedClient(); locked {
 		if cli != nil {
 			cli.Pointer(x, y, pressed)
@@ -293,6 +307,12 @@ func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 	if moved {
 		in.warp()
 	}
+	in.press(pressed)
+}
+
+// press posts the presses and releases from in.buttons to pressed at in.at.
+func (in *macInjector) press(pressed server.Buttons) {
+	changed := pressed ^ in.buttons
 	for i, b := range buttons {
 		if changed&b == 0 {
 			continue
@@ -322,6 +342,68 @@ func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 		cgEventSetFlags(ev, in.flags())
 		in.post(ev)
 		in.buttons ^= b
+	}
+}
+
+// PointerDelta moves the pointer by dx, dy pixels as a mouse does: the
+// move's delta fields carry the motion a game reads, and it never warps the
+// cursor or reassociates it with the mouse, so a game that detached its
+// hidden cursor keeps it. A hidden cursor stays where it is, as it does
+// under a real mouse then.
+func (in *macInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
+	if cli, locked := in.lockedClient(); locked {
+		if cli != nil {
+			// Its client clamps to the far edges.
+			in.x, in.y = max(0, in.x+dx), max(0, in.y+dy)
+			cli.Pointer(in.x, in.y, pressed)
+		}
+		return
+	}
+	if !in.ensureNative() {
+		return
+	}
+	if dx != 0 || dy != 0 {
+		visible := cgCursorIsVisible()
+		// The location macOS reports lags the moves just posted, so a visible
+		// pointer goes on from the last one; a hidden one stays where the
+		// game keeps it.
+		if !visible || !in.hasAt {
+			in.at, in.hasAt = cursorLocation(), true
+		}
+		id := macos.CGMainDisplayID()
+		b := macos.CGDisplayBounds(id)
+		pdx, pdy := float64(dx), float64(dy)
+		if w, h := macos.PixelSize(id); w > 0 && h > 0 {
+			pdx, pdy = pdx*b.Size.Width/float64(w), pdy*b.Size.Height/float64(h)
+		}
+		in.deltaX += pdx
+		in.deltaY += pdy
+		mx, my := math.Trunc(in.deltaX), math.Trunc(in.deltaY)
+		in.deltaX -= mx
+		in.deltaY -= my
+		if visible {
+			in.at = clampPoint(macos.Point{X: in.at.X + pdx, Y: in.at.Y + pdy}, b)
+		}
+		in.move(int64(mx), int64(my))
+	}
+	in.press(pressed)
+}
+
+// cursorLocation is where the cursor is, in global points.
+func cursorLocation() macos.Point {
+	ev := cgEventCreate(0)
+	if ev == 0 {
+		return macos.Point{}
+	}
+	defer macos.CFRelease(ev)
+	return cgEventGetLocation(ev)
+}
+
+// clampPoint keeps p on the display of bounds b.
+func clampPoint(p macos.Point, b macos.Rect) macos.Point {
+	return macos.Point{
+		X: max(b.Origin.X, min(p.X, b.Origin.X+b.Size.Width-1)),
+		Y: max(b.Origin.Y, min(p.Y, b.Origin.Y+b.Size.Height-1)),
 	}
 }
 

@@ -27,6 +27,7 @@ const (
 	TypeSAS
 	TypeAuthRequest
 	TypeAuthResponse
+	TypePointerDelta
 )
 
 // A Message is one of the protocol's messages. Decoding ignores bytes after
@@ -105,6 +106,15 @@ type Pointer struct {
 	Buttons Buttons
 }
 
+// PointerDelta moves the pointer by DX and DY in the picture's pixels, right
+// and down, as a mouse does, without placing it, and leaves Buttons pressed.
+// Raw input then sees the motion a game warping a hidden cursor back reads.
+// A client sends it only to a server that announced CapPointerDelta.
+type PointerDelta struct {
+	DX, DY  int32
+	Buttons Buttons
+}
+
 // Wheel scrolls by DX and DY, in 120ths of a wheel notch, so precise
 // scrolling keeps its fractions: a positive DY up and a positive DX right.
 type Wheel struct{ DX, DY int32 }
@@ -138,6 +148,7 @@ func (*CursorPosition) Type() Type  { return TypeCursorPosition }
 func (*Key) Type() Type             { return TypeKey }
 func (*Text) Type() Type            { return TypeText }
 func (*Pointer) Type() Type         { return TypePointer }
+func (*PointerDelta) Type() Type    { return TypePointerDelta }
 func (*Wheel) Type() Type           { return TypeWheel }
 func (*SAS) Type() Type             { return TypeSAS }
 func (*AuthRequest) Type() Type     { return TypeAuthRequest }
@@ -169,6 +180,8 @@ func newMessage(t Type) Message {
 		return new(Text)
 	case TypePointer:
 		return new(Pointer)
+	case TypePointerDelta:
+		return new(PointerDelta)
 	case TypeWheel:
 		return new(Wheel)
 	case TypeSAS:
@@ -280,6 +293,16 @@ func (m *Pointer) decode(d *decoder) {
 	m.X, m.Y, m.Buttons = int32(d.uint32()), int32(d.uint32()), Buttons(d.byte())
 }
 
+func (m *PointerDelta) appendTo(b []byte) []byte {
+	b = binary.BigEndian.AppendUint32(b, uint32(m.DX))
+	b = binary.BigEndian.AppendUint32(b, uint32(m.DY))
+	return append(b, byte(m.Buttons))
+}
+
+func (m *PointerDelta) decode(d *decoder) {
+	m.DX, m.DY, m.Buttons = int32(d.uint32()), int32(d.uint32()), Buttons(d.byte())
+}
+
 func (m *Wheel) appendTo(b []byte) []byte {
 	b = binary.BigEndian.AppendUint32(b, uint32(m.DX))
 	return binary.BigEndian.AppendUint32(b, uint32(m.DY))
@@ -376,6 +399,21 @@ func (d *decoder) bytes() []byte {
 	}
 	d.b = d.b[k:]
 	return d.take(int(n))
+}
+
+// optionalUvarint reads a field a later version appended, or 0 when the
+// payload ends before it.
+func (d *decoder) optionalUvarint() uint64 {
+	if d.short || len(d.b) == 0 {
+		return 0
+	}
+	n, k := binary.Uvarint(d.b)
+	if k <= 0 {
+		d.short = true
+		return 0
+	}
+	d.b = d.b[k:]
+	return n
 }
 
 func (d *decoder) string() string { return string(d.bytes()) }

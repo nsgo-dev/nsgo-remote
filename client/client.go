@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"image"
 	"io"
 	"sync/atomic"
@@ -85,6 +86,7 @@ type Session struct {
 	cfg     Config
 	conn    *wire.Conn
 	codec   string
+	caps    wire.Capabilities
 	frames  frameStore
 	closing atomic.Bool
 	done    chan struct{}
@@ -108,7 +110,7 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	}
 	// The server chooses the same codec, or ends the session for want of one.
 	codec, _ := wire.ChooseCodec(remote.Codecs, hello.Codecs)
-	s := &Session{cfg: cfg, conn: conn, codec: codec, done: make(chan struct{})}
+	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{})}
 	go s.receive()
 	return s, nil
 }
@@ -161,6 +163,21 @@ func (s *Session) Text(text string) error { return s.conn.Send(&wire.Text{Text: 
 // buttons pressed.
 func (s *Session) Pointer(x, y int, buttons Buttons) error {
 	return s.conn.Send(&wire.Pointer{X: int32(x), Y: int32(y), Buttons: wire.Buttons(buttons)})
+}
+
+// CanPointerDelta reports whether the server takes PointerDelta.
+func (s *Session) CanPointerDelta() bool { return s.caps&wire.CapPointerDelta != 0 }
+
+// PointerDelta moves the pointer by dx and dy pixels of the picture, right
+// and down, as a mouse does, with buttons pressed after the move: what a game
+// that hides the cursor and warps it back reads. Deltas waiting to be sent
+// add up rather than replace each other. It returns errors.ErrUnsupported
+// when the server does not take them.
+func (s *Session) PointerDelta(dx, dy int, buttons Buttons) error {
+	if !s.CanPointerDelta() {
+		return errors.ErrUnsupported
+	}
+	return s.conn.Send(&wire.PointerDelta{DX: int32(dx), DY: int32(dy), Buttons: wire.Buttons(buttons)})
 }
 
 // Wheel scrolls by 120ths of a notch: a positive dy up, as a wheel turned
