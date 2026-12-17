@@ -27,7 +27,7 @@ A working remote desktop over the user's channel.
 
 - Multiple displays.
 - Linux on GNOME and KDE through the desktop portal, and on X11.
-- Virtual displays for exact sizes.
+- Virtual displays for exact sizes on macOS and Hyprland, while Windows keeps the closest mode until an IddCx driver is worth its signing.
 - Drawing the picture on the GPU in the client, without copying hardware decoders' frames once NSGo Media hands them out.
 
 ## M4 Complete

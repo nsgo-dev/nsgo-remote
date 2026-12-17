@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 的低延迟远程桌面，跑在你已有的 VPN 或隧道上。服务端的显示跟随你查看它的窗口尺寸，离开后恢复原来的模式。
+  基于 <a href="https://github.com/nsgo-dev/nsgo">NSGo</a> 的低延迟远程桌面，跑在你已有的 VPN 或隧道上。服务端的显示跟随你查看它的窗口尺寸，在 macOS 和 Hyprland 上借助虚拟显示器精确匹配，离开后恢复原来的模式。
 </p>
 
 ## 功能
@@ -65,11 +65,11 @@ client.SessionView{Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
 ```sh
 go tool nsgo check              # 检查所有包
 go tool nsgo test               # 运行所有包的测试
-NSGO_REMOTE_MACOS=1 go test ./host ./internal/audio ./internal/clipboard -run MacOS  # 在 Mac 上往文本编辑里打字、切换显示模式、采集声音并读写剪贴板
+NSGO_REMOTE_MACOS=1 go test ./host ./internal/audio ./internal/clipboard -run MacOS  # 在 Mac 上往文本编辑里打字、切换显示模式、添加虚拟显示器、采集声音并读写剪贴板
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # 在 Windows 桌面会话里，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往一个窗口里打字、传输桌面、切换显示模式、读写剪贴板并把文件拖到桌面
 go run ./drivers/winhid/cmd/winhid install  # 在 Windows 上以管理员身份：安装可选的 HID 驱动，服务端随后通过它注入输入（uninstall、status）
 drivers\winhid\driver\build.cmd  # 在装有 WDK 的 Windows 上：把驱动包重新构建到 drivers/winhid/amd64
-NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面、切换输出模式并读写剪贴板
+NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面、切换输出模式、添加无头输出并读写剪贴板
 NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # 在 DISPLAY 指向的 X11 显示上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：向窗口注入输入、串流显示、切换主输出的模式（Xvfb 不能切换）并读写剪贴板，装有 xclip 时也与它互通
 NSGO_REMOTE_PORTAL=1 go test ./host -run Portal  # 在 GNOME 或 KDE 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：先在门户对话框里共享一次桌面，再往 foot 里打字、点击，串流桌面并切换显示器模式
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：在服务端屏幕变化时测量从采集到绘制的延迟

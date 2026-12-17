@@ -17,6 +17,8 @@ import (
 type serverSettings struct {
 	On      bool   `json:"on"`
 	Address string `json:"address"`
+	// NoVirtualDisplay keeps the display on its own modes.
+	NoVirtualDisplay bool `json:"noVirtualDisplay,omitempty"`
 }
 
 // platform replaces the system's backends for the server when set. Tests
@@ -100,13 +102,29 @@ func (s *hostServer) setAddress(address string) {
 	s.apply()
 }
 
+// virtualDisplay reports whether the settings let the server add a
+// virtual display of the client's size, tracked.
+func (s *hostServer) virtualDisplay() bool { return !s.settings.Get().NoVirtualDisplay }
+
+// setVirtualDisplay lets the server add virtual displays or not, restarting
+// it if it is on, as a session reads the setting as it starts.
+func (s *hostServer) setVirtualDisplay(on bool) {
+	if on == core.Untracked(s.app, s.virtualDisplay) {
+		return
+	}
+	s.settings.Update(func(v serverSettings) serverSettings { v.NoVirtualDisplay = !on; return v })
+	s.apply()
+}
+
 // apply stops the server, and starts it again where the settings say when
 // they turn it on.
 func (s *hostServer) apply() {
 	on := core.Untracked(s.app, s.on)
 	address := core.Untracked(s.app, s.address)
+	noVirtual := !core.Untracked(s.app, s.virtualDisplay)
 	s.jobs <- func() {
 		s.h.Stop()
+		s.h.NoVirtualDisplay = noVirtual
 		why := ""
 		if on {
 			if err := s.h.Start(address); err != nil {

@@ -107,8 +107,10 @@ type wlInjector struct {
 // output is a wl_output's name, position and picture size, which the
 // compositor sends with its current mode.
 type output struct {
-	id                  uint32
-	name                string
+	id     uint32
+	global uint32 // its global's name
+	name   string
+
 	x, y, width, height int
 	transform           int32
 	// scale is the output's pixels in a logical unit, which relative
@@ -157,9 +159,7 @@ func setup(conn *wayland.Conn) (*wlInjector, error) {
 	var outputs []*output
 	for _, g := range conn.Globals() {
 		if g.Interface == "wl_output" {
-			o := &output{}
-			o.id, _ = conn.Bind(g, 4, func(e *wayland.Event) { in.onOutput(o, e) })
-			outputs = append(outputs, o)
+			outputs = append(outputs, in.bindOutput(g))
 		}
 	}
 	kb := conn.NewObject(func(e *wayland.Event) {
@@ -209,6 +209,28 @@ func setup(conn *wayland.Conn) (*wlInjector, error) {
 	}
 	in.vp, in.vpVersion = conn.Bind(need["zwlr_virtual_pointer_manager_v1"], 2, nil)
 	in.seat, in.outputs, in.pointers = seat, outputs, map[string]uint32{}
+	// Outputs come and go, as a headless one standing in for another does.
+	conn.OnGlobal(func(g wayland.Global, added bool) {
+		if g.Interface != "wl_output" {
+			return
+		}
+		in.mu.Lock()
+		defer in.mu.Unlock()
+		if added {
+			in.outputs = append(in.outputs, in.bindOutput(g))
+			return
+		}
+		in.outputs = slices.DeleteFunc(in.outputs, func(o *output) bool {
+			if o.global != g.Name {
+				return false
+			}
+			delete(in.pointers, o.name)
+			if in.output == o {
+				in.output = nil // the next pointer goes over an output listed
+			}
+			return true
+		})
+	})
 	in.pointer = conn.NewObject(nil)
 	if in.vpVersion >= 2 && in.output != nil {
 		conn.Request(in.vp, vpCreateWithOutput, seat, in.output.id, in.pointer)
@@ -222,6 +244,13 @@ func setup(conn *wayland.Conn) (*wlInjector, error) {
 	in.sendModifiers()
 	in.last = in.keyboard
 	return in, conn.Roundtrip()
+}
+
+// bindOutput binds wl_output global g, whose events fill in the output.
+func (in *wlInjector) bindOutput(g wayland.Global) *output {
+	o := &output{global: g.Name}
+	o.id, _ = in.conn.Bind(g, 4, func(e *wayland.Event) { in.onOutput(o, e) })
+	return o
 }
 
 func (in *wlInjector) onOutput(o *output, e *wayland.Event) {

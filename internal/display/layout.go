@@ -1,6 +1,7 @@
 package display
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"image"
@@ -249,6 +250,18 @@ type Selector struct {
 	target  Target
 	err     error
 	at      time.Time
+	// stand is the virtual display standing in for a display, if any.
+	stand standIn
+	// seen are the displays the system listed, by ID, for the name of one
+	// that a virtual display hides, as a mirror set does on macOS.
+	seen map[string]Info
+}
+
+// standIn is a virtual display, vid, standing in for display id, which was
+// the primary one as it began to.
+type standIn struct {
+	id, vid string
+	primary bool
 }
 
 // NewSelector returns a selector showing the primary display of those list
@@ -257,14 +270,110 @@ func NewSelector(list func() ([]Info, error)) *Selector {
 	return &Selector{list: list, changed: make(chan struct{})}
 }
 
-// List returns the system's displays.
-func (s *Selector) List() ([]Info, error) { return s.list() }
+// List returns the system's displays as sessions show them: a virtual
+// display standing in for another goes by that one's ID and name, at its
+// own place and mode, and the display it stands in for is not listed.
+func (s *Selector) List() ([]Info, error) {
+	list, err := s.list()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.see(list)
+	return standInList(list, s.stand, s.seen[s.stand.id]), nil
+}
+
+// see notes the displays of list. The caller holds mu.
+func (s *Selector) see(list []Info) {
+	if s.seen == nil {
+		s.seen = map[string]Info{}
+	}
+	for _, d := range list {
+		if d.ID != s.stand.vid {
+			s.seen[d.ID] = d
+		}
+	}
+}
+
+// standInList returns list with stand's virtual display in the place of
+// the display it stands in for, which was last listed as was.
+func standInList(list []Info, stand standIn, was Info) []Info {
+	v := Find(list, stand.vid)
+	if stand.vid == "" || v < 0 {
+		return list
+	}
+	if p := Find(list, stand.id); p >= 0 {
+		was = list[p]
+	}
+	out := make([]Info, 0, len(list))
+	for i, d := range list {
+		switch {
+		case i == v:
+			d.ID, d.Name, d.Device = stand.id, cmp.Or(was.Name, d.Name), was.Device
+			d.Primary = d.Primary || was.Primary
+			out = append(out, d)
+		case d.ID != stand.id:
+			if d.Primary && list[v].Primary {
+				d.Primary = false
+			}
+			out = append(out, d)
+		}
+	}
+	// The primary one first, as the system lists them.
+	slices.SortStableFunc(out, func(a, b Info) int { return boolCmp(b.Primary, a.Primary) })
+	return out
+}
+
+func boolCmp(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
+}
+
+// StandIn has virtual display vid stand in for display id: capture, the
+// cursor and input show it wherever they would show id, as the primary one
+// too if id was. A vid of "" ends that.
+func (s *Selector) StandIn(id, vid string) {
+	primary := false
+	if list, err := s.list(); err == nil {
+		if i := Find(list, ""); i >= 0 {
+			primary = list[i].ID == id || list[i].ID == vid
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if vid == "" {
+		if s.stand.id != id {
+			return
+		}
+		s.stand = standIn{}
+	} else {
+		s.stand = standIn{id: id, vid: vid, primary: primary}
+	}
+	s.at = time.Time{}
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+// shown returns the display the backends show for the one shown. The
+// caller holds mu.
+func (s *Selector) shown() string {
+	if st := s.stand; st.vid != "" && (s.id == st.id || s.id == "" && st.primary) {
+		return st.vid
+	}
+	return s.id
+}
 
 // Show shows display id, the primary one for "", or every display with
 // AllDisplays. It fails for a display the system does not list.
 func (s *Selector) Show(id string) error {
 	if id != AllDisplays && id != "" {
-		list, err := s.list()
+		list, err := s.List()
 		if err != nil {
 			return err
 		}
@@ -284,12 +393,12 @@ func (s *Selector) Show(id string) error {
 	return nil
 }
 
-// Shown returns the display shown, as Show took it, and a channel closed
-// once that changes.
+// Shown returns the display the backends show, as Show took it unless a
+// virtual display stands in for it, and a channel closed once that changes.
 func (s *Selector) Shown() (id string, changed <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.id, s.changed
+	return s.shown(), s.changed
 }
 
 // Target returns what the shown display's backends show now, listing the
@@ -304,7 +413,8 @@ func (s *Selector) Target() (Target, error) {
 	s.at = time.Now()
 	list, err := s.list()
 	if err == nil {
-		id := s.id
+		s.see(list)
+		id := s.shown()
 		if id != AllDisplays && Find(list, id) < 0 {
 			id = ""
 		}

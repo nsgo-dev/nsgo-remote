@@ -125,6 +125,7 @@ func open() (*outputs, error) {
 			return nil, err
 		}
 	}
+	s.hyprModes()
 	return s, nil
 }
 
@@ -294,11 +295,6 @@ func candidates(list []*outputMode, current, scale float64) ([]Mode, []*outputMo
 		}
 	}
 	return modes, refs
-}
-
-func whole(pixels int, scale float64) bool {
-	v := float64(pixels) / scale
-	return math.Abs(v-math.Round(v)) < 1e-3
 }
 
 func (wlrDisplays) Set(name string, mode Mode) error {

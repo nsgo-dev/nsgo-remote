@@ -114,17 +114,28 @@ func connectDesk(t *testing.T, stream net.Conn) (*client.Session, chan client.Di
 	return s, lists
 }
 
+// journaled returns the journal's modes, and the virtual displays standing
+// in for displays.
 func journaled(t *testing.T, path string) map[string]display.Mode {
+	t.Helper()
+	m, _ := readJournal(t, path)
+	return m
+}
+
+func readJournal(t *testing.T, path string) (map[string]display.Mode, map[string]string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var m map[string]display.Mode
-	if err := json.Unmarshal(data, &m); err != nil {
+	var f struct {
+		Modes   map[string]display.Mode
+		Virtual map[string]string
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	return f.Modes, f.Virtual
 }
 
 func (d *fakeDesk) mode(t *testing.T, id string) DisplayMode {

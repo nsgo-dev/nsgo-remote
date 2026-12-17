@@ -130,12 +130,12 @@ func TestFollowDisplayJournalsOnlyIt(t *testing.T) {
 		t.Fatalf("after following right: %v", d.modes)
 	}
 	journaled, _ := j.read()
-	if len(journaled) != 1 || journaled["right"] != want["right"] {
+	if len(journaled.Modes) != 1 || journaled.Modes["right"] != want["right"] {
 		t.Fatalf("journal %v, want right's old mode alone", journaled)
 	}
 	// Following it again keeps the mode from before the first change.
 	j.FollowDisplay("right", 1024, 768, 1)
-	if journaled, _ := j.read(); journaled["right"] != want["right"] {
+	if journaled, _ := j.read(); journaled.Modes["right"] != want["right"] {
 		t.Errorf("journal after a second follow: %v", journaled)
 	}
 	d.modes["left"] = Mode{Width: 800, Height: 600} // the user's own change
