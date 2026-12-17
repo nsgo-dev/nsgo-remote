@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/oneo-me/nsgo-remote/internal/adapt"
 	"github.com/oneo-me/nsgo-remote/internal/transfer"
 	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
@@ -43,6 +44,17 @@ type Encoder interface {
 	// asks for one. A nil unit sends nothing.
 	Encode(frame Frame, key bool) (unit []byte, keyframe bool, err error)
 	Close() error
+}
+
+// BitRateEncoder is an optional interface an Encoder may implement to follow
+// the link with its bit rate: the session lowers it while the stream falls
+// behind and raises it back, never above the rate the encoder opened at, as
+// the stream clears. Without it, the session follows with the frame rate
+// alone.
+type BitRateEncoder interface {
+	// MaxBitRate is the bit rate the encoder opened at, in bits per second.
+	MaxBitRate() int
+	SetBitRate(bps int) error
 }
 
 // Buttons are the pointer's pressed buttons.
@@ -387,16 +399,44 @@ func (s *session) follow(v *wire.View) {
 	s.cfg.Display.Follow(int(v.Width), int(v.Height), float64(v.Scale))
 }
 
-// stream captures, encodes and sends the picture.
+// adaptConfig tunes how the stream follows the link; tests shorten it.
+var adaptConfig adapt.Config
+
+// stream captures, encodes and sends the picture, following the link with
+// the bit rate and frame rate.
 func (s *session) stream(ctx context.Context) {
 	var enc Encoder
+	var rate BitRateEncoder // enc's bit rate, when it can change
+	var bitRate int         // the bit rate rate is at
 	var width, height int
+	ctrl := adapt.New(adaptConfig)
+	var timer *time.Timer
 	defer func() {
 		if enc != nil {
 			enc.Close()
 		}
+		if timer != nil {
+			timer.Stop()
+		}
 	}()
+	// sent is when the last picture went to the send queue.
+	var sent time.Time
 	for {
+		// A capped frame rate waits out the interval; the capturer keeps the
+		// newest frame meanwhile.
+		if wait := time.Until(sent.Add(ctrl.Interval())); wait > 0 {
+			if timer == nil {
+				timer = time.NewTimer(wait)
+			} else {
+				timer.Reset(wait)
+			}
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				s.end(ctx.Err())
+				return
+			}
+		}
 		frame, err := s.cfg.Capturer.Next(ctx)
 		if err != nil {
 			s.end(err)
@@ -413,6 +453,23 @@ func (s *session) stream(ctx context.Context) {
 			}
 			width, height = w, h
 			s.keyframe.Store(true)
+			rate, _ = enc.(BitRateEncoder)
+			bitRate = 0
+			if rate != nil {
+				bitRate = rate.MaxBitRate()
+			}
+			ctrl.SetMax(bitRate)
+		}
+		ctrl.Update(time.Now(), s.conn.Stats())
+		if b := ctrl.BitRate(); rate != nil && b != bitRate {
+			if rate.SetBitRate(b) == nil {
+				bitRate = b
+			} else {
+				// An encoder that refuses a rate keeps its own; the frame
+				// rate follows the link alone.
+				rate = nil
+				ctrl.SetMax(0)
+			}
 		}
 		unit, key, err := enc.Encode(frame, s.keyframe.Swap(false))
 		if err != nil {
@@ -426,6 +483,7 @@ func (s *session) stream(ctx context.Context) {
 			Width: uint32(width), Height: uint32(height),
 			Time: s.conn.Clock(frame.Time()), Key: key, Data: unit,
 		}
+		sent = time.Now()
 		if s.conn.SendPicture(au) > 0 {
 			s.keyframe.Store(true)
 		}

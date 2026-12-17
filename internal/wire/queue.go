@@ -21,7 +21,10 @@ type sendQueue struct {
 	bye     *Bye
 	control []Message
 	picture *AccessUnit
-	bulk    []Message
+	// pictureAt is when the waiting picture was queued, and poppedAt when
+	// the one pop last returned was; only the writer reads poppedAt.
+	pictureAt, poppedAt int64
+	bulk                []Message
 	// room is closed when a bulk message leaves, waking senders waiting
 	// for room.
 	room chan struct{}
@@ -90,10 +93,11 @@ func (q *sendQueue) pushBye(m *Bye) {
 	q.signal()
 }
 
-// pushPicture makes au the waiting picture and returns how many units were
-// dropped: the one it replaced, and au itself when it is not a keyframe
-// after a drop, since it references what was dropped.
-func (q *sendQueue) pushPicture(au *AccessUnit) (dropped int) {
+// pushPicture makes au, queued at the session clock's at, the waiting
+// picture and returns how many units were dropped: the one it replaced, and
+// au itself when it is not a keyframe after a drop, since it references what
+// was dropped.
+func (q *sendQueue) pushPicture(au *AccessUnit, at int64) (dropped int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.picture != nil {
@@ -104,7 +108,7 @@ func (q *sendQueue) pushPicture(au *AccessUnit) (dropped int) {
 	if q.broken && !au.Key {
 		return dropped + 1
 	}
-	q.picture, q.broken = au, false
+	q.picture, q.pictureAt, q.broken = au, at, false
 	q.signal()
 	return dropped
 }
@@ -143,7 +147,7 @@ func (q *sendQueue) pop(picture, bulk bool) Message {
 		return m
 	case picture && q.picture != nil:
 		m := q.picture
-		q.picture = nil
+		q.picture, q.poppedAt = nil, q.pictureAt
 		return m
 	case bulk && len(q.bulk) > 0:
 		m := q.bulk[0]

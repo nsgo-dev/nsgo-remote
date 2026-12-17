@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/internal/capture"
@@ -55,16 +56,17 @@ func (e *Encoders) Codecs() []string {
 func (e *Encoders) New(codecName string, width, height int) (server.Encoder, error) {
 	var errs []error
 	for _, name := range e.names[codecName] {
-		enc, err := codec.NewEncoder(codec.EncoderConfig{
+		cfg := codec.EncoderConfig{
 			Codec:   codecName,
 			Name:    name,
 			Width:   width,
 			Height:  height,
 			FPS:     60,
 			BitRate: defaultBitRate(width, height),
-		})
+		}
+		enc, err := codec.NewEncoder(cfg)
 		if err == nil {
-			return &encoder{enc: enc}, nil
+			return &encoder{enc: enc, cfg: cfg, reopen: strings.HasSuffix(name, "_videotoolbox")}, nil
 		}
 		errs = append(errs, err)
 	}
@@ -87,8 +89,48 @@ func defaultBitRate(width, height int) int {
 }
 
 type encoder struct {
-	enc        *codec.Encoder
+	enc *codec.Encoder
+	// cfg is what enc opened with, its bit rate the most SetBitRate sets.
+	cfg codec.EncoderConfig
+	// reopen says the backend reads its bit rate only as it opens, as
+	// VideoToolbox does (nsgo-dev/nsgo-media#103), so a new rate waits in
+	// rate for the next frame to reopen it.
+	reopen     bool
+	rate       int
 	pendingKey bool
+}
+
+var _ server.BitRateEncoder = (*encoder)(nil)
+
+func (e *encoder) MaxBitRate() int { return e.cfg.BitRate }
+
+// SetBitRate changes the target bit rate; backends that apply it by
+// reopening send a keyframe next.
+func (e *encoder) SetBitRate(bps int) error {
+	if bps <= 0 {
+		return fmt.Errorf("encode: bit rate %d must be positive", bps)
+	}
+	if e.reopen {
+		e.rate = bps
+		return nil
+	}
+	if err := e.enc.SetBitRate(bps); err != nil {
+		return fmt.Errorf("encode: %w", err)
+	}
+	return nil
+}
+
+// reopenAt opens the backend anew at the waiting rate, keeping the old one
+// when it fails to.
+func (e *encoder) reopenAt() {
+	cfg := e.cfg
+	cfg.BitRate, e.rate = e.rate, 0
+	enc, err := codec.NewEncoder(cfg)
+	if err != nil {
+		return
+	}
+	e.enc.Close()
+	e.enc = enc
 }
 
 // Encode encodes frame into a single Annex B access unit. Keyframe requests
@@ -101,6 +143,9 @@ func (e *encoder) Encode(frame server.Frame, key bool) ([]byte, bool, error) {
 	}
 	defer cf.Done()
 
+	if e.rate > 0 {
+		e.reopenAt()
+	}
 	wantKey := key || e.pendingKey
 	au, err := e.enc.Encode(cf.Frame, wantKey)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/oneo-me/nsgo-remote/internal/capture"
+	"github.com/oneo-me/nsgo-remote/server"
 )
 
 func nv12Frame(w, h int, yVal, uVal, vVal byte, release func()) *capture.Frame {
@@ -151,4 +152,75 @@ func TestBackends(t *testing.T) {
 		t.Fatalf("New did not fall back past a failing backend: %v", err)
 	}
 	enc.Close()
+}
+
+// A lower bit rate makes smaller units of a picture full of detail, which
+// the session relies on to follow a slow link.
+func TestSetBitRate(t *testing.T) {
+	encs, err := New()
+	if err != nil {
+		t.Skipf("no FFmpeg encoder available: %v", err)
+	}
+	const w, h = 640, 360
+	enc, err := encs.New(codec.H264, w, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	rate, ok := enc.(server.BitRateEncoder)
+	if !ok {
+		t.Fatal("the encoder cannot change its bit rate")
+	}
+	if got := rate.MaxBitRate(); got != defaultBitRate(w, h) {
+		t.Errorf("MaxBitRate %d, want the rate it opened at, %d", got, defaultBitRate(w, h))
+	}
+	if err := rate.SetBitRate(0); err == nil {
+		t.Error("SetBitRate(0) succeeded")
+	}
+	// A mosaic of 16×16 blocks of random shades, new each frame: costly at
+	// full detail yet cheaper coarser, unlike finer detail or noise, which
+	// OpenH264 keeps large at any rate.
+	const block = 16
+	seed := uint32(1)
+	mosaic := func() *capture.Frame {
+		f := nv12Frame(w, h, 0, 128, 128, nil)
+		y := f.Frame.Data
+		for by := 0; by < h; by += block {
+			for bx := 0; bx < w; bx += block {
+				seed = seed*1664525 + 1013904223
+				v := byte(seed >> 24)
+				for r := by; r < min(by+block, h); r++ {
+					for c := bx; c < min(bx+block, w); c++ {
+						y[r*w+c] = v
+					}
+				}
+			}
+		}
+		return f
+	}
+	// mean encodes n frames and returns the mean size of the last
+	// half, after rate control settled.
+	mean := func(n int) int {
+		total, counted := 0, 0
+		for i := range n {
+			unit, _, err := enc.Encode(mosaic(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i >= n/2 {
+				total += len(unit)
+				counted++
+			}
+		}
+		return total / counted
+	}
+	full := mean(40)
+	if err := rate.SetBitRate(rate.MaxBitRate() / 16); err != nil {
+		t.Fatal(err)
+	}
+	low := mean(40)
+	t.Logf("%s: %d bytes a unit at %d bps, %d at a sixteenth", encs.names[codec.H264][0], full, rate.MaxBitRate(), low)
+	if low*2 > full {
+		t.Errorf("units of %d bytes at a sixteenth of the bit rate, from %d", low, full)
+	}
 }

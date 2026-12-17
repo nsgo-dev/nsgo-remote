@@ -14,6 +14,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, and on wlroots ext-image-copy-capture where offered, else wlr-screencopy |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
+| `internal/adapt` | Following the link with the bit rate and frame rate |
 | `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without |
@@ -54,7 +55,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the current mode and sets the closest one the display offers; the picture's units carry its new size, and the client fits the picture to its view.
 
-**Stream.** Capture delivers the newest frame when the screen changes; the encoder turns it into an access unit tuned for latency, with no B-frames. A frame the send queue cannot take yet is replaced by the next one. When the client's decoder fails or frames were dropped, it asks for a keyframe.
+**Stream.** Capture delivers the newest frame when the screen changes; the encoder turns it into an access unit tuned for latency, with no B-frames. A frame the send queue cannot take yet is replaced by the next one. When the client's decoder fails or frames were dropped, it asks for a keyframe. When frames drop, pictures wait to be written or the round trip rises, the server lowers the encoder's bit rate, then caps the frame rate, and raises them back once the link stays clear, so a slow link gets a softer or slower picture rather than a late one.
 
 **Input.** The client view turns keys into physical key codes and typed text, touches into mouse actions, and the mouse into positions or, while a game hides the server's cursor, motion. The server injects them into its session in order.
 
