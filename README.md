@@ -36,7 +36,7 @@ Build the packages with [Go](https://go.dev/dl/) 1.27.5 or later: `cd app && go 
 
 ## Use
 
-- **Connect.** Add a connection with a name, the server's IP address and its port, 47100 unless changed, then connect: the server's desktop opens in a window of its own, which can go full screen.
+- **Connect.** Add a connection with a name, the server's IP address and its port, 47100 unless changed, then connect: the server's desktop opens in a window of its own, which can go full screen. Its View menu's Statistics, or Ctrl+Alt+Shift+S (Control+Option+Shift+S on a Mac), shows the round trip, latency, frame rate, bit rate, codec and dropped frames over the picture.
 - **Share this computer.** In settings, turn on Allow remote control of this computer. The server listens on `127.0.0.1` until you set the IP address it listens on, such as `0.0.0.0` or your VPN's address, and the port, which your firewall must let in. On macOS, grant the app Screen Recording and Accessibility when it asks.
 - **Send files.** Drop files and folders on the session or choose Send files in its bar; they arrive on the server's desktop. The server's tray sends files to the connected client's downloads. Transfers show their progress where they started, with a way to cancel.
 - **Keep it running.** Closing the window keeps the server running in the tray, whose menu names the connected client, disconnects it and quits; Start at sign-in starts the app there.

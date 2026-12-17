@@ -132,6 +132,15 @@ const (
 	textSendFiles
 	textSendFilesToClient
 	textTransfer
+	textView
+	textWindow
+	textStatistics
+	textRoundTrip
+	textLatency
+	textFrameRate
+	textBitRate
+	textCodec
+	textDroppedFrames
 	numTexts
 )
 
@@ -180,22 +189,33 @@ var keyOfText = [numTexts]string{
 	"sendFiles",
 	"sendFilesToClient",
 	"transfer",
+	"view",
+	"window",
+	"statistics",
+	"roundTrip",
+	"latency",
+	"frameRate",
+	"bitRate",
+	"codec",
+	"droppedFrames",
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transfer",
+var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsRound tripLatencyFrame rateBit rateCodecDropped frames",
 	[]uint16{
 		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
 		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 9,
-		9, 18, 20, 3, 16, 16, 16, 10, 13, 13,
+		9, 18, 20, 3, 16, 16, 16, 10, 13, 13, 4, 6, 10, 10, 7, 10,
+		8, 5, 14,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输",
+var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息往返时间延迟帧率码率编码丢帧",
 	[]uint16{
 		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
 		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 9,
-		6, 21, 21, 6, 15, 18, 18, 12, 15, 12,
+		6, 21, 21, 6, 15, 18, 18, 12, 15, 12, 6, 6, 12, 12, 6, 6,
+		6, 6, 6,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -967,3 +987,72 @@ func (msgs Messages) CancelTransfer(name string, percent string) string {
 		}
 	}
 }
+
+// View says "View"
+// in the language the app shows under cx.
+//
+// The session window's menu of what it shows.
+func View(cx *core.Scope) string { return textFor(cx, textView) }
+
+// View is the package's View in the language of msgs.
+func (msgs Messages) View() string { return msgs.text(textView) }
+
+// Window says "Window"
+// in the language the app shows under cx.
+//
+// The session window's menu of window commands.
+func Window(cx *core.Scope) string { return textFor(cx, textWindow) }
+
+// Window is the package's Window in the language of msgs.
+func (msgs Messages) Window() string { return msgs.text(textWindow) }
+
+// Statistics says "Statistics"
+// in the language the app shows under cx.
+//
+// A menu item showing the session's measurements over its picture.
+func Statistics(cx *core.Scope) string { return textFor(cx, textStatistics) }
+
+// Statistics is the package's Statistics in the language of msgs.
+func (msgs Messages) Statistics() string { return msgs.text(textStatistics) }
+
+// RoundTrip says "Round trip"
+// in the language the app shows under cx.
+func RoundTrip(cx *core.Scope) string { return textFor(cx, textRoundTrip) }
+
+// RoundTrip is the package's RoundTrip in the language of msgs.
+func (msgs Messages) RoundTrip() string { return msgs.text(textRoundTrip) }
+
+// Latency says "Latency"
+// in the language the app shows under cx.
+func Latency(cx *core.Scope) string { return textFor(cx, textLatency) }
+
+// Latency is the package's Latency in the language of msgs.
+func (msgs Messages) Latency() string { return msgs.text(textLatency) }
+
+// FrameRate says "Frame rate"
+// in the language the app shows under cx.
+func FrameRate(cx *core.Scope) string { return textFor(cx, textFrameRate) }
+
+// FrameRate is the package's FrameRate in the language of msgs.
+func (msgs Messages) FrameRate() string { return msgs.text(textFrameRate) }
+
+// BitRate says "Bit rate"
+// in the language the app shows under cx.
+func BitRate(cx *core.Scope) string { return textFor(cx, textBitRate) }
+
+// BitRate is the package's BitRate in the language of msgs.
+func (msgs Messages) BitRate() string { return msgs.text(textBitRate) }
+
+// Codec says "Codec"
+// in the language the app shows under cx.
+func Codec(cx *core.Scope) string { return textFor(cx, textCodec) }
+
+// Codec is the package's Codec in the language of msgs.
+func (msgs Messages) Codec() string { return msgs.text(textCodec) }
+
+// DroppedFrames says "Dropped frames"
+// in the language the app shows under cx.
+func DroppedFrames(cx *core.Scope) string { return textFor(cx, textDroppedFrames) }
+
+// DroppedFrames is the package's DroppedFrames in the language of msgs.
+func (msgs Messages) DroppedFrames() string { return msgs.text(textDroppedFrames) }

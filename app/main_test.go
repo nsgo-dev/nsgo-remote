@@ -127,7 +127,7 @@ func (fakeDecoder) Close() error                         { return nil }
 
 // startSession shows c's session window, its streams opened by open, until
 // close closes it.
-func startSession(t *testing.T, c Connection, open func(ctx context.Context, c Connection) (io.ReadWriteCloser, error)) (app *nsgotest.App, close func()) {
+func startSession(t *testing.T, c Connection, open func(ctx context.Context, c Connection) (io.ReadWriteCloser, error), opts ...nsgotest.Option) (app *nsgotest.App, close func()) {
 	t.Helper()
 	oldOpen, oldDecoders := openStream, decoders
 	openStream, decoders = open, fakeDecoders{}
@@ -137,7 +137,7 @@ func startSession(t *testing.T, c Connection, open func(ctx context.Context, c C
 		cx.SetLocale("en")
 		shown = core.NewSignal(cx, true)
 		return core.Show{When: shown.Get, Then: func(cx *core.Scope) core.Node { return SessionWindow(cx, c) }}
-	}, nsgotest.Size(800, 600))
+	}, append([]nsgotest.Option{nsgotest.Size(800, 600)}, opts...)...)
 	return app, func() {
 		app.Post(func() { shown.Set(false) })
 		app.Settle()
@@ -225,4 +225,43 @@ func TestTCPSession(t *testing.T) {
 	case <-time.After(wait):
 		t.Fatal("closing the window left the session running")
 	}
+}
+
+func TestSessionStatsMenuAndShortcut(t *testing.T) {
+	for name, os := range map[string]core.OS{"macOS": core.OSMacOS, "Windows": core.OSWindows} {
+		t.Run(name, func(t *testing.T) { testSessionStats(t, os) })
+	}
+}
+
+func testSessionStats(t *testing.T, os core.OS) {
+	app, _ := startSession(t, mac, pipe(func(s net.Conn) {
+		conn, _, err := wire.Open(s, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.SendPicture(&wire.AccessUnit{Width: 64, Height: 64, Key: true, Data: []byte{1}})
+		for {
+			if _, err := conn.Receive(); err != nil {
+				return
+			}
+		}
+	}), nsgotest.Environment(core.Environment{OS: os, Idiom: core.IdiomDesktop}))
+	app.WaitFor("id:session", wait)
+	if app.Exists("id:stats") {
+		t.Fatal("the statistics show before they are asked for")
+	}
+	app.ChooseMenu("View", "Statistics")
+	app.WaitFor("id:stats", wait)
+	app.Find("text:Round trip")
+	app.Find("text:Dropped frames")
+	if got := app.Find("id:stats-codec").Text; got != "H.264" {
+		t.Errorf("the codec shows as %q", got)
+	}
+	// The session's view leaves the shortcut to the menu.
+	app.Focus("id:session")
+	app.Key(statsKey)
+	app.WaitForGone("id:stats", wait)
+	app.Key(statsKey)
+	app.WaitFor("id:stats", wait)
 }

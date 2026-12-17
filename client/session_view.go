@@ -26,12 +26,20 @@ const (
 	SessionEnded
 )
 
-// SessionLabels are the strings SessionView displays while connecting and
-// when a session ends. Empty fields fall back to English defaults.
+// SessionLabels are the strings SessionView displays while connecting, in
+// the statistics overlay and when a session ends. Empty fields fall back to
+// English defaults.
 type SessionLabels struct {
 	Connecting string
 	Reconnect  string
 	Close      string
+
+	RoundTrip string
+	Latency   string
+	FrameRate string
+	BitRate   string
+	Codec     string
+	Dropped   string
 }
 
 func (l SessionLabels) withDefaults() SessionLabels {
@@ -43,6 +51,17 @@ func (l SessionLabels) withDefaults() SessionLabels {
 	}
 	if l.Close == "" {
 		l.Close = "Close"
+	}
+	for _, d := range []struct {
+		label *string
+		def   string
+	}{
+		{&l.RoundTrip, "Round trip"}, {&l.Latency, "Latency"}, {&l.FrameRate, "Frame rate"},
+		{&l.BitRate, "Bit rate"}, {&l.Codec, "Codec"}, {&l.Dropped, "Dropped frames"},
+	} {
+		if *d.label == "" {
+			*d.label = d.def
+		}
 	}
 	return l
 }
@@ -72,6 +91,12 @@ type SessionView struct {
 	OnClose func()
 	// Overlay, when set, renders above View while connected.
 	Overlay func(cx *core.Scope, s *Session) core.Node
+	// ShowStats, when set and returning true, shows the session's Stats in
+	// a corner above View.
+	ShowStats func() bool
+	// Shortcuts are the keys View leaves to the app rather than send to
+	// the server, as View.Shortcuts.
+	Shortcuts []string
 	// PictureScale, when set, scales the picture's size relative to the view
 	// by requesting a correspondingly smaller or larger server resolution.
 	// Values <= 0 or nil default to 1.
@@ -341,12 +366,19 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						Session:      s,
 						PictureScale: v.PictureScale,
 						InvertScroll: v.InvertScroll,
+						Shortcuts:    v.Shortcuts,
 						TestID:       "session",
 						Style:        core.Style{FlexGrow: 1},
 					}
 					nodes := core.Group{view}
 					if v.Overlay != nil {
 						nodes = append(nodes, v.Overlay(cx, s))
+					}
+					if v.ShowStats != nil {
+						nodes = append(nodes, core.Show{
+							When: v.ShowStats,
+							Then: func(cx *core.Scope) core.Node { return statsOverlay(cx, s, labels) },
+						})
 					}
 					nodes = append(nodes, core.Dynamic(func(cx *core.Scope) core.Node {
 						req := authReq.Get()

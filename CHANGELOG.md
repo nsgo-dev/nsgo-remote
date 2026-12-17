@@ -8,6 +8,7 @@ The first version: a remote desktop over the channel you already have, in one ap
 - NSGo Remote on iPhone and iPad, with touch as the mouse and a bar of the keys the keyboard lacks (#44 by @oneo-me).
 - The server inside NSGo Remote on Windows, macOS and Linux: turned on in its settings, listening on the address and port set there, and kept running in the tray with the window closed; connections are a name, an IP address and a port (#46 by @oneo-me).
 - Packages and installers for macOS, Windows and Linux built by `nsgo build`, carrying NSGo Media's FFmpeg libraries and their notices, checked end to end on all three with latency measured (#62 by @oneo-me).
+- A statistics overlay of the round trip, end-to-end latency, frame rate, bit rate, codec and dropped frames, toggled from the session window's View menu or Ctrl+Alt+Shift+S, with `Session.Stats` and `SessionView.ShowStats` for embedders (#64 by @oneo-me).
 - An app icon (#29 by @oneo-me).
 - Display capture, VideoToolbox H.264 encoding and the cursor on macOS (#41 by @oneo-me).
 - Display capture, HDR desktops included, hardware H.264 encoding and the cursor on Windows (#42 by @oneo-me).

@@ -65,3 +65,18 @@ transferFailed: "Failed: {error}"
 cancelTransfer:
   message: "Cancel {name} ({percent}%)"
   description: A tray menu item that stops sending or receiving the file named.
+view:
+  message: View
+  description: The session window's menu of what it shows.
+window:
+  message: Window
+  description: The session window's menu of window commands.
+statistics:
+  message: Statistics
+  description: A menu item showing the session's measurements over its picture.
+roundTrip: Round trip
+latency: Latency
+frameRate: Frame rate
+bitRate: Bit rate
+codec: Codec
+droppedFrames: Dropped frames

@@ -106,6 +106,7 @@ type Session struct {
 	codec   string
 	caps    wire.Capabilities
 	frames  frameStore
+	stats   statsTracker
 	closing atomic.Bool
 	done    chan struct{}
 	err     error
@@ -268,6 +269,7 @@ func (s *Session) receive() {
 		}
 		switch m := m.(type) {
 		case *wire.AccessUnit:
+			s.stats.unit(len(m.Data))
 			if dec == nil || m.Width != width || m.Height != height {
 				if dec != nil {
 					dec.Close()
@@ -281,11 +283,13 @@ func (s *Session) receive() {
 				width, height, needKey = m.Width, m.Height, true
 			}
 			if needKey && !m.Key {
+				s.stats.drop()
 				askKey()
 				continue
 			}
 			picture, err := dec.Decode(m.Data)
 			if err != nil {
+				s.stats.drop()
 				if flusher, ok := dec.(interface{ Flush() }); ok {
 					flusher.Flush()
 				}
@@ -295,6 +299,10 @@ func (s *Session) receive() {
 			needKey, asked = false, false
 			if picture != nil {
 				s.frames.pushPicture(picture)
+				// Measured once the picture is copied to draw, as TestLatency
+				// measures it.
+				clock, ok := s.conn.PeerClock()
+				s.stats.picture(time.Duration(clock-m.Time), ok)
 				if p != nil {
 					p.Picture(picture)
 				}
