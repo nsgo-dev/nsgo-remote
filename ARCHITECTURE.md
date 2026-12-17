@@ -2,7 +2,7 @@
 
 NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back.
 
-The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. The servers on Windows, macOS and Linux wlroots compositors are built; what this document describes beyond them is design.
+The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. The first version, [M1](docs/roadmap.md#m1-first-version), is built; what this document marks as a goal or gives a later milestone is design.
 
 ## Code map
 
@@ -65,7 +65,17 @@ The server keeps only the display journal, in the user's state directory. Each e
 
 ## Verification
 
-`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Choosing modes and the HID usages are shared by the backends and tested headless. End-to-end latency is measured on each server with a desktop client.
+`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Choosing modes and the HID usages are shared by the backends and tested headless.
+
+End-to-end latency is measured by `client`'s `TestLatency`, from each picture's capture to its decoded copy ready to draw, on the server's clock as the heartbeats estimate it to within half the round trip; drawing then waits at most one refresh of the client's display. For the first version, packages installed on each machine served with the server turned on in settings and the window closed to the tray, over the local network, for 30 seconds of a terminal printing every 10 ms:
+
+| Server | Client | Encoder | Picture | Rate | Median | 95th percentile |
+| --- | --- | --- | --- | --- | --- | --- |
+| macOS on an M1 Max | Windows 11 | `h264_videotoolbox` | 1920×1080 | 57 fps | 11.8 ms | 18.5 ms |
+| Windows 11 in a QEMU VM without a GPU | the Mac | `h264_mf` | 1280×800 | 20 fps | 31.7 ms | 50.3 ms |
+| Omarchy's Hyprland in a QEMU VM without VAAPI | the Mac | `libopenh264` | 1920×1080 | 56 fps | 27.3 ms | 39.5 ms |
+
+Each app's client also showed the other two servers. Every display returned to its old mode after its sessions: the Mac's 2560×1440 at 60 Hz and Omarchy's 1280×800 at 75 Hz, while the Windows VM offers only 1280×800 and stayed in it.
 
 Capture, injection and display modes are tested on real machines, typing into a window and changing the display's mode:
 
