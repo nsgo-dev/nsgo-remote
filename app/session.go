@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -26,17 +27,26 @@ func openSession(app *core.Scope, c Connection) {
 		func(cx *core.Scope) core.Node { return SessionWindow(cx, c) })
 }
 
-// SessionWindow shows c's session under a bar to send files, toggle full
-// screen and disconnect, which closes the window, as closing it
-// disconnects. The session's transfers show over its picture, and its
-// menu and statsKey toggle the statistics overlay.
+// SessionWindow shows c's session under a bar to choose the server's
+// display when it has several, send files, toggle full screen and
+// disconnect, which closes the window, as closing it disconnects. The
+// session's transfers show over its picture, and its menu and statsKey
+// toggle the statistics overlay.
 func SessionWindow(cx *core.Scope, c Connection) core.Node {
 	colors := ui.ColorsOf(cx)
 	session := core.NewSignal[*client.Session](cx, nil)
+	displays := core.NewSignal[*client.DisplayList](cx, nil)
 	ts := newTransfers(cx)
 	stats := core.NewSignal(cx, false)
 	toggleStats := func() { stats.Update(func(on bool) bool { return !on }) }
-	cx.Effect(func() { desktop.SetApplicationMenu(cx, sessionMenu(cx, stats.Get(), toggleStats)) })
+	show := func(id string) {
+		if s := session.GetUntracked(); s != nil {
+			s.SelectDisplay(id)
+		}
+	}
+	cx.Effect(func() {
+		desktop.SetApplicationMenu(cx, sessionMenu(cx, stats.Get(), toggleStats, listOf(displays.Get()), show))
+	})
 	bar := core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 10), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
@@ -45,6 +55,10 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		Children: []core.Node{
 			ui.Text(c.Name, 13, ui.Semibold, colors.Text),
 			ui.Spacer{},
+			core.Show{
+				When: func() bool { return len(listOf(displays.Get()).Displays) > 1 },
+				Then: func(cx *core.Scope) core.Node { return displayMenu(cx, displays, show) },
+			},
 			ui.Button{
 				Variant:  ui.ButtonGhost,
 				Size:     ui.SizeSmall,
@@ -84,8 +98,10 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		session.Set(s)
 		if s == nil {
 			ts.clear()
+			displays.Set(nil)
 		}
 	}
+	v.OnDisplays = func(l client.DisplayList) { displays.Set(&l) }
 	v.OnTransfer = ts.client
 	v.ShowStats = stats.Get
 	v.Shortcuts = []string{statsKey}
@@ -99,12 +115,92 @@ func fullScreenText(cx *core.Scope) string {
 	return locales.FullScreen(cx)
 }
 
+// displayChoice is a choice of the display menu: a display by its ID, or
+// all of them.
+type displayChoice struct{ id, label string }
+
+// displayChoices are the server's displays by name, numbered where names
+// repeat, then all of them together.
+func displayChoices(cx *core.Scope, list client.DisplayList) []displayChoice {
+	names := map[string]int{}
+	for _, d := range list.Displays {
+		names[d.Name]++
+	}
+	seen := map[string]int{}
+	var choices []displayChoice
+	for _, d := range list.Displays {
+		label := d.Name
+		if names[d.Name] > 1 {
+			seen[d.Name]++
+			label = fmt.Sprintf("%s %d", d.Name, seen[d.Name])
+		}
+		choices = append(choices, displayChoice{d.ID, label})
+	}
+	return append(choices, displayChoice{client.AllDisplays, locales.AllDisplays(cx)})
+}
+
+// listOf returns the displays l points at, none for nil.
+func listOf(l *client.DisplayList) client.DisplayList {
+	if l == nil {
+		return client.DisplayList{}
+	}
+	return *l
+}
+
+// displayMenu is the bar's menu of the server's displays, which names the
+// one shown.
+func displayMenu(cx *core.Scope, displays *core.Signal[*client.DisplayList], show func(id string)) core.Node {
+	shown := func() string {
+		l := listOf(displays.Get())
+		for _, c := range displayChoices(cx, l) {
+			if c.id == l.Shown {
+				return c.label
+			}
+		}
+		return locales.Display(cx)
+	}
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		var items []core.Node
+		choices := displayChoices(cx, listOf(displays.Get()))
+		for i, c := range choices {
+			if i == len(choices)-1 {
+				items = append(items, ui.MenuSeparator{})
+			}
+			items = append(items, ui.MenuItem{
+				Text:     c.label,
+				TestID:   "display-" + c.id,
+				Checked:  func() bool { return listOf(displays.Get()).Shown == c.id },
+				OnSelect: func() { show(c.id) },
+			})
+		}
+		return ui.Menu{
+			Trigger:   ui.Button{Variant: ui.ButtonGhost, Size: ui.SizeSmall, Icon: lucide.Monitor, TextFunc: shown},
+			Label:     locales.Display(cx),
+			TestID:    "display",
+			Placement: core.PlaceBottom,
+			Children:  items,
+		}
+	})
+}
+
 // sessionMenu is the session window's application menu: on macOS the
-// standard menus, and everywhere a View menu toggling the statistics.
-func sessionMenu(cx *core.Scope, stats bool, toggleStats func()) []desktop.MenuItem {
+// standard menus, and everywhere a View menu toggling the statistics and,
+// for a server of several displays, choosing the one shown.
+func sessionMenu(cx *core.Scope, stats bool, toggleStats func(), displays client.DisplayList, show func(id string)) []desktop.MenuItem {
 	view := desktop.MenuItem{Label: locales.View(cx), Items: []desktop.MenuItem{
 		{Label: locales.Statistics(cx), Shortcut: statsKey, Checkable: true, Checked: stats, OnSelect: toggleStats},
 	}}
+	if len(displays.Displays) > 1 {
+		var items []desktop.MenuItem
+		choices := displayChoices(cx, displays)
+		for i, c := range choices {
+			if i == len(choices)-1 {
+				items = append(items, desktop.MenuItem{Separator: true})
+			}
+			items = append(items, desktop.MenuItem{Label: c.label, Checkable: true, Checked: displays.Shown == c.id, OnSelect: func() { show(c.id) }})
+		}
+		view.Items = append(view.Items, desktop.MenuItem{Separator: true}, desktop.MenuItem{Label: locales.Display(cx), Items: items})
+	}
 	if cx.Env().OS() != core.OSMacOS {
 		return []desktop.MenuItem{view}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/oneo-me/nsgo-remote/internal/x11"
 )
@@ -62,10 +63,14 @@ func (d xDisplays) Modes() (map[string]Mode, error) {
 
 func xMode(m x11.ModeInfo) Mode { return Mode{Width: m.Width, Height: m.Height, Refresh: m.Refresh} }
 
-// Follow sets the primary output's mode closest to the view's size.
-func (d xDisplays) Follow(width, height int, _ float64) error {
+// Follow sets the named output's mode, or the primary's for "", closest to
+// the view's size.
+func (d xDisplays) Follow(name string, width, height int, _ float64) error {
 	return d.retry(func(conn *x11.Conn, res *x11.Resources, heads []x11.Head) error {
 		i := x11.PrimaryHead(heads)
+		if name != "" {
+			i = slices.IndexFunc(heads, func(h x11.Head) bool { return h.Output.Name == name })
+		}
 		if i < 0 {
 			return errors.New("display: no output shows the screen")
 		}

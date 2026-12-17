@@ -56,6 +56,8 @@ cancelTransfer: 取消 {name}（{percent}%）
 view: 显示
 window: 窗口
 statistics: 统计信息
+display: 显示器
+allDisplays: 所有显示器
 roundTrip: 往返时间
 latency: 延迟
 frameRate: 帧率

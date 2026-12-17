@@ -41,3 +41,26 @@ func TestMacModes(t *testing.T) {
 		t.Error("a HiDPI display lists no HiDPI modes")
 	}
 }
+
+// TestMacList lists the displays as sessions show them, the main one first.
+func TestMacList(t *testing.T) {
+	list, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) == 0 || !list[0].Primary || list[0].ID != uuid(macos.CGMainDisplayID()) {
+		t.Fatalf("displays %+v, want the main one first", list)
+	}
+	for _, d := range list {
+		t.Logf("%+v", d)
+		if d.Name == "" || d.Width <= 0 || d.Bounds.W <= 0 {
+			t.Errorf("%s: %+v", d.ID, d)
+		}
+		if id, ok := DisplayID(d.ID); !ok || uuid(id) != d.ID {
+			t.Errorf("%s resolves to %d %v", d.ID, id, ok)
+		}
+	}
+	if _, ok := DisplayID("no such display"); ok {
+		t.Error("an unknown display resolved")
+	}
+}

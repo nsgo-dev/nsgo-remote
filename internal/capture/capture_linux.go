@@ -69,7 +69,9 @@ type wlCapturer struct {
 	// screencopy uses wlr-screencopy even where ext-image-copy-capture is
 	// offered.
 	screencopy bool
-	connect    func() (*wayland.Conn, error)
+	// output is the name of the output captured, the primary one for "".
+	output  string
+	connect func() (*wayland.Conn, error)
 
 	s *stream
 }
@@ -87,6 +89,17 @@ func New(paintCursor bool) (server.Capturer, error) {
 	if _, err := protocols(conn, false); err != nil {
 		return nil, err
 	}
+	return c, nil
+}
+
+// NewDisplay returns the capturer of output name, the primary one for "", as
+// New does.
+func NewDisplay(paintCursor bool, name string) (server.Capturer, error) {
+	c, err := New(paintCursor)
+	if err != nil {
+		return nil, err
+	}
+	c.(*wlCapturer).output = name
 	return c, nil
 }
 
@@ -198,7 +211,7 @@ func (c *wlCapturer) open() (*stream, error) {
 	}
 	s := &stream{conn: conn, paintCursor: c.paintCursor, wake: make(chan struct{}, 1), first: true}
 	s.shm, _ = conn.Bind(g.shm, 1, nil)
-	if s.output, _, err = conn.PrimaryOutput(); err != nil {
+	if s.output, _, err = conn.Output(c.output); err != nil {
 		conn.Close()
 		return nil, err
 	}

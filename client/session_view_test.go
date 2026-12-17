@@ -525,3 +525,67 @@ func TestSessionViewAuth(t *testing.T) {
 		}
 	})
 }
+
+// SessionView hands the server's displays to the app on its goroutine, and
+// the session switches them.
+func TestSessionViewDisplays(t *testing.T) {
+	lists := make(chan DisplayList, 4)
+	selected := make(chan string, 4)
+	var session atomic.Pointer[Session]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return SessionView{
+			Decoders: &fakeDecoders{codecs: []string{"h264"}},
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				cli, srv := net.Pipe()
+				go func() {
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}, Capabilities: wire.CapDisplays}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					conn.Send(&wire.DisplayList{Displays: []wire.DisplayInfo{{ID: "a", Primary: true}, {ID: "b"}}, Shown: "a"})
+					for {
+						m, err := conn.Receive()
+						if err != nil {
+							return
+						}
+						if m, ok := m.(*wire.SelectDisplay); ok {
+							selected <- m.ID
+							conn.Send(&wire.DisplayList{Displays: []wire.DisplayInfo{{ID: "a", Primary: true}, {ID: "b"}}, Shown: m.ID})
+						}
+					}
+				}()
+				return cli, nil
+			},
+			OnState: func(st SessionState, s *Session) {
+				if s != nil {
+					session.Store(s)
+				}
+			},
+			OnDisplays: func(l DisplayList) {
+				lists <- l
+			},
+		}
+	}, nsgotest.Size(400, 200))
+	app.WaitFor("id:session", sessionWait)
+	app.WaitUntil(sessionWait, func() bool { app.Advance(time.Millisecond); return len(lists) > 0 })
+	if l := <-lists; len(l.Displays) != 2 || l.Shown != "a" {
+		t.Fatalf("listed %+v", l)
+	}
+	s := session.Load()
+	if !s.CanSelectDisplay() {
+		t.Fatal("a server with displays does not switch them")
+	}
+	s.SelectDisplay(AllDisplays)
+	select {
+	case id := <-selected:
+		if id != AllDisplays {
+			t.Errorf("selected %q", id)
+		}
+	case <-time.After(sessionWait):
+		t.Fatal("the server heard no choice")
+	}
+	app.WaitUntil(sessionWait, func() bool { app.Advance(time.Millisecond); return len(lists) > 0 })
+	if l := <-lists; l.Shown != AllDisplays || s.Displays().Shown != AllDisplays {
+		t.Errorf("after showing all: %+v", l)
+	}
+}

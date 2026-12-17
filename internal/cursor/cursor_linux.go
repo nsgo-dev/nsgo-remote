@@ -60,7 +60,9 @@ var errStopped = errors.New("cursor: the compositor stopped the cursor's capture
 // copies its image when it changes.
 type wlCursor struct {
 	connect func() (*wayland.Conn, error)
-	s       *session
+	// output is the name of the output followed, the primary one for "".
+	output string
+	s      *session
 }
 
 // New returns the cursor of this Wayland session's primary output. It fails
@@ -76,6 +78,17 @@ func New() (server.Cursor, error) {
 	if _, err := protocols(conn); err != nil {
 		return nil, err
 	}
+	return c, nil
+}
+
+// NewDisplay returns the cursor over output name, the primary one for "",
+// as New does.
+func NewDisplay(name string) (server.Cursor, error) {
+	c, err := New()
+	if err != nil {
+		return nil, err
+	}
+	c.(*wlCursor).output = name
 	return c, nil
 }
 
@@ -202,7 +215,7 @@ func (c *wlCursor) open() (*session, error) {
 	}
 	s := &session{conn: conn, wake: make(chan struct{}, 1)}
 	s.shm, _ = conn.Bind(g.shm, 1, nil)
-	if s.output, _, err = conn.PrimaryOutput(); err != nil {
+	if s.output, _, err = conn.Output(c.output); err != nil {
 		conn.Close()
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/oneo-me/nsgo-remote/internal/wayland"
@@ -17,10 +18,12 @@ const (
 	managerDone                = 1
 
 	headName        = 0
+	headDescription = 1
 	headMode        = 3
 	headEnabled     = 4
 	headCurrentMode = 5
 	headPosition    = 6
+	headTransform   = 7
 	headScale       = 8
 	headFinished    = 9
 
@@ -65,13 +68,15 @@ func New() (Backend, error) {
 }
 
 type head struct {
-	id      uint32
-	name    string
-	enabled bool
-	x, y    int
-	scale   float64
-	modes   []*outputMode
-	current *outputMode
+	id          uint32
+	name        string
+	description string
+	enabled     bool
+	x, y        int
+	transform   int32
+	scale       float64
+	modes       []*outputMode
+	current     *outputMode
 }
 
 type outputMode struct {
@@ -127,6 +132,8 @@ func (s *outputs) onHead(h *head, e *wayland.Event) {
 	switch e.Opcode {
 	case headName:
 		h.name = e.String()
+	case headDescription:
+		h.description = e.String()
 	case headMode:
 		m := &outputMode{id: e.Uint()}
 		h.modes = append(h.modes, m)
@@ -151,6 +158,8 @@ func (s *outputs) onHead(h *head, e *wayland.Event) {
 		}
 	case headPosition:
 		h.x, h.y = int(e.Int()), int(e.Int())
+	case headTransform:
+		h.transform = e.Int()
 	case headScale:
 		h.scale = e.Fixed()
 	case headFinished:
@@ -189,12 +198,71 @@ func (wlrDisplays) Modes() (map[string]Mode, error) {
 	return modes, nil
 }
 
-// Follow sets the primary output's mode and scale.
-func (wlrDisplays) Follow(width, height int, scale float64) error {
+// List returns the enabled outputs, the primary one first, with their
+// bounds in the layout's logical pixels.
+func List() ([]Info, error) {
+	s, err := open()
+	if err != nil {
+		return nil, err
+	}
+	defer s.conn.Close()
+	primary := s.primary()
+	var list []Info
+	for _, h := range s.heads {
+		if !h.enabled || h.current == nil {
+			continue
+		}
+		w, hgt := h.current.width, h.current.height
+		if h.transform%2 == 1 { // rotated by 90 or 270 degrees
+			w, hgt = hgt, w
+		}
+		scale := h.scale
+		if scale <= 0 {
+			scale = 1
+		}
+		d := Info{
+			ID: h.name, Name: displayName(h), Primary: h == primary,
+			Bounds: Rect{float64(h.x), float64(h.y), float64(w) / scale, float64(hgt) / scale},
+			Width:  w, Height: hgt, Scale: scale,
+		}
+		if d.Primary {
+			list = append([]Info{d}, list...)
+		} else {
+			list = append(list, d)
+		}
+	}
+	return list, nil
+}
+
+// displayName is the output's make and model from its description, which
+// ends with its connector in parentheses, or its connector.
+func displayName(h *head) string {
+	name := strings.TrimSpace(strings.TrimSuffix(h.description, "("+h.name+")"))
+	if name == "" {
+		return h.name
+	}
+	return name
+}
+
+// output returns the enabled output name, the primary one for "".
+func (s *outputs) output(name string) *head {
+	if name == "" {
+		return s.primary()
+	}
+	for _, h := range s.heads {
+		if h.enabled && h.current != nil && h.name == name {
+			return h
+		}
+	}
+	return nil
+}
+
+// Follow sets output name's mode and scale, the primary output's for "".
+func (wlrDisplays) Follow(name string, width, height int, scale float64) error {
 	return retry(func(s *outputs) error {
-		h := s.primary()
+		h := s.output(name)
 		if h == nil {
-			return errors.New("display: no output is enabled")
+			return fmt.Errorf("display: no output %q is enabled", name)
 		}
 		current := h.current.mode(h.scale)
 		modes, refs := candidates(h.modes, h.scale, scale)

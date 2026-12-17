@@ -2,10 +2,12 @@ package inject
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/wayland"
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -92,6 +94,18 @@ type wlInjector struct {
 
 	mu     sync.Mutex
 	output *output
+	// outputs are every output, and pointers a virtual pointer over each
+	// that has had one, by name: the pointer in use is over output, and
+	// stays while a button is held.
+	outputs  []*output
+	pointers map[string]uint32
+
+	// sel, when set, says which output the picture shows, else the
+	// primary one; vp, vpVersion and seat make pointers over others.
+	sel       *display.Selector
+	vp        uint32
+	vpVersion uint32
+	seat      uint32
 }
 
 // output is a wl_output's name, position and picture size, which the
@@ -197,12 +211,14 @@ func setup(conn *wayland.Conn) (*wlInjector, error) {
 		*id = conn.NewObject(nil)
 		conn.Request(vk, vkCreate, seat, *id)
 	}
-	vp, vpVersion := conn.Bind(need["zwlr_virtual_pointer_manager_v1"], 2, nil)
+	in.vp, in.vpVersion = conn.Bind(need["zwlr_virtual_pointer_manager_v1"], 2, nil)
+	in.seat, in.outputs, in.pointers = seat, outputs, map[string]uint32{}
 	in.pointer = conn.NewObject(nil)
-	if vpVersion >= 2 && in.output != nil {
-		conn.Request(vp, vpCreateWithOutput, seat, in.output.id, in.pointer)
+	if in.vpVersion >= 2 && in.output != nil {
+		conn.Request(in.vp, vpCreateWithOutput, seat, in.output.id, in.pointer)
+		in.pointers[in.output.name] = in.pointer
 	} else {
-		conn.Request(vp, vpCreate, seat, in.pointer)
+		conn.Request(in.vp, vpCreate, seat, in.pointer)
 	}
 	if err := in.upload(in.keyboard, in.keymap); err != nil {
 		return nil, err
@@ -355,9 +371,10 @@ func keysym(r rune) string {
 	return fmt.Sprintf("U%04X", r)
 }
 
-// Pointer moves the pointer to a pixel of the primary output, the picture,
-// and presses and releases the buttons that changed there.
+// Pointer moves the pointer to a pixel of the picture, on the output it
+// shows, and presses and releases the buttons that changed there.
 func (in *wlInjector) Pointer(x, y int, pressed server.Buttons) {
+	x, y = in.place(x, y)
 	in.mu.Lock()
 	w, h := 0, 0
 	if in.output != nil {
@@ -370,6 +387,70 @@ func (in *wlInjector) Pointer(x, y int, pressed server.Buttons) {
 	}
 	in.buttonChanges(pressed)
 	in.conn.Request(in.pointer, vpFrame)
+}
+
+// NewShown returns the injector as New does, placing the pointer on what
+// sel shows.
+func NewShown(sel *display.Selector) (server.Injector, error) {
+	in, err := New()
+	if err != nil {
+		return nil, err
+	}
+	in.(*wlInjector).sel = sel
+	return in, nil
+}
+
+// place turns the picture's pixel x, y into a pixel of the output a pointer
+// is over, moving to a pointer over the output the pixel lies on, unless a
+// button is held, when the pixel lands on the held pointer's output's edge.
+// Without a selector, the picture is the primary output's.
+func (in *wlInjector) place(x, y int) (int, int) {
+	if in.sel == nil || in.vpVersion < 2 {
+		return x, y
+	}
+	t, err := in.sel.Target()
+	if err != nil {
+		return x, y
+	}
+	i, dx, dy := t.Locate(float64(x), float64(y))
+	if i < 0 {
+		return x, y
+	}
+	d := t.Shown[i].Info
+	in.mu.Lock()
+	cur := in.output
+	in.mu.Unlock()
+	if cur != nil && cur.name != d.ID && in.buttons != 0 {
+		if j := slices.IndexFunc(t.Shown, func(p display.Placed) bool { return p.ID == cur.name }); j >= 0 {
+			// Held: the pointer stays, at its output's edge nearest x, y.
+			gx, gy := t.ToGlobal(float64(x), float64(y))
+			h := t.Shown[j].Info
+			return int((gx - h.Bounds.X) * float64(h.Width) / h.Bounds.W), int((gy - h.Bounds.Y) * float64(h.Height) / h.Bounds.H)
+		}
+	}
+	if cur == nil || cur.name != d.ID {
+		in.use(d.ID)
+	}
+	return int(dx), int(dy)
+}
+
+// use makes the pointer over output name the one in use, making it the
+// first time.
+func (in *wlInjector) use(name string) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	i := slices.IndexFunc(in.outputs, func(o *output) bool { return o.name == name })
+	if i < 0 {
+		return
+	}
+	o := in.outputs[i]
+	p, ok := in.pointers[name]
+	if !ok {
+		p = in.conn.NewObject(nil)
+		in.conn.Request(in.vp, vpCreateWithOutput, in.seat, o.id, p)
+		in.pointers[name] = p
+	}
+	in.output, in.pointer = o, p
 }
 
 // buttonChanges presses and releases the buttons from in.buttons to pressed.

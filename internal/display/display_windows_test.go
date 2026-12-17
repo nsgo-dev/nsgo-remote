@@ -93,3 +93,21 @@ func TestScaledTarget(t *testing.T) {
 		})
 	}
 }
+
+// TestWinList lists the displays as sessions show them, the primary one
+// first at the desktop's origin.
+func TestWinList(t *testing.T) {
+	list, err := List()
+	if err != nil {
+		t.Skip(err)
+	}
+	if len(list) == 0 || !list[0].Primary || list[0].Bounds.X != 0 || list[0].Bounds.Y != 0 {
+		t.Fatalf("displays %+v, want the primary one first at the origin", list)
+	}
+	for _, d := range list {
+		t.Logf("%+v", d)
+		if d.Name == "" || d.Device == "" || d.Width <= 0 || d.Bounds.W != float64(d.Width) {
+			t.Errorf("%s: %+v", d.ID, d)
+		}
+	}
+}

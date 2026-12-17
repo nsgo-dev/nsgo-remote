@@ -12,11 +12,11 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `client` | The public client session on a stream, `View` for drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
 | `host` | The public headless server host: platform backends, display journal, single-session exclusivity with handoff, listening on TCP (`Start`) or serving caller-provided streams (`Serve`) |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
-| `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, on wlroots ext-image-copy-capture where offered, else wlr-screencopy, and on X11 MIT-SHM, or GetImage where the server cannot share memory, as DAMAGE reports changes |
+| `internal/capture` | Frames of the display shown, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, on wlroots ext-image-copy-capture where offered, else wlr-screencopy, and on X11 MIT-SHM, or GetImage where the server cannot share memory, as DAMAGE reports changes; all displays composed into one picture |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/adapt` | Following the link with the bit rate and frame rate |
 | `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard, and XTEST, which types text by mapping its characters onto spare key codes while it types them |
-| `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
+| `internal/display` | Listing displays and their places, the one shown and how its pixels map onto the desktop, setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without; on X11, XFIXES's image and the pointer's position, which no event reports |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
 | `internal/transfer` | File transfers over the bulk lane and keeping the two clipboards in step, shared by both sessions |
@@ -54,7 +54,9 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Connect.** The client dials a saved connection's IP address and port over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
 
-**Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the current mode and sets the closest one the display offers; the picture's units carry its new size, and the client fits the picture to its view.
+**Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the shown display's mode and sets the closest one it offers; the picture's units carry its new size, and the client fits the picture to its view.
+
+**Displays.** A server with several displays lists them to the client, which shows the primary first and can switch to another or to all of them in one picture mid-session. Switching restores the display left, and only a single display shown follows the view ([display](docs/architecture/display.md#choosing-a-display)).
 
 **Stream.** Capture delivers the newest frame when the screen changes; the encoder turns it into an access unit tuned for latency, with no B-frames. A frame the send queue cannot take yet is replaced by the next one. When the client's decoder fails or frames were dropped, it asks for a keyframe. When frames drop, pictures wait to be written or the round trip rises, the server lowers the encoder's bit rate, then caps the frame rate, and raises them back once the link stays clear, so a slow link gets a softer or slower picture rather than a late one.
 
@@ -70,7 +72,7 @@ The server keeps only the display journal, in the user's state directory. Each e
 
 ## Verification
 
-`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays, and the X11 backends over a fake X server. Choosing modes and the HID usages are shared by the backends and tested headless.
+`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays, and the X11 backends over a fake X server. Choosing modes, mapping pixels across displays, composing all of them and the HID usages are shared by the backends and tested headless.
 
 End-to-end latency is measured by `client`'s `TestLatency`, from each picture's capture to its decoded copy ready to draw, on the server's clock as the heartbeats estimate it to within half the round trip; drawing then waits at most one refresh of the client's display. For the first version, packages installed on each machine served with the server turned on in settings and the window closed to the tray, over the local network, for 30 seconds of a terminal printing every 10 ms:
 
@@ -88,7 +90,7 @@ Capture, injection and display modes are tested on real machines, typing into a 
 | --- | --- | --- |
 | macOS | this Mac, into TextEdit | `NSGO_REMOTE_MACOS` |
 | Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop; elevated, through the HID driver once installed | `NSGO_REMOTE_WINDOWS` |
-| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals, with `NSGO_MEDIA_FFMPEG` naming NSGo Media's FFmpeg | `NSGO_REMOTE_LINUX` |
+| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals, with `NSGO_MEDIA_FFMPEG` naming NSGo Media's FFmpeg; a headless output added beside its own for several displays | `NSGO_REMOTE_LINUX` |
 | Linux on X11 | Ubuntu's Xorg with the dummy driver, with and without openbox, and Xvfb, into windows the tests map | `NSGO_REMOTE_X11` |
 
 ## Subjects
@@ -96,5 +98,5 @@ Capture, injection and display modes are tested on real machines, typing into a 
 | Document | Read before changing |
 | --- | --- |
 | [Protocol](docs/architecture/protocol.md) | Messages, the handshake, framing or the send queue |
-| [Display](docs/architecture/display.md) | Following the client's size, display modes or restoring them |
+| [Display](docs/architecture/display.md) | Showing displays, following the client's size, display modes or restoring them |
 | [Windows HID driver](docs/architecture/winhid.md) | The driver, its reports, typing text through it, or installing and signing it |

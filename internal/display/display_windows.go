@@ -86,7 +86,9 @@ func New() (Backend, error) {
 // adapter is a display attached to the desktop.
 type adapter struct {
 	name    *uint16
+	device  string // its GDI name, as \\.\DISPLAY1
 	id      string
+	monitor string // its monitor's description
 	primary bool
 }
 
@@ -100,12 +102,14 @@ func adapters() []adapter {
 		if dd.stateFlags&attachedToDesktop == 0 {
 			continue
 		}
-		a := adapter{name: &dd.name[0], id: syscall.UTF16ToString(dd.name[:]), primary: dd.stateFlags&primaryDevice != 0}
+		device := syscall.UTF16ToString(dd.name[:])
+		a := adapter{name: &dd.name[0], device: device, id: device, primary: dd.stateFlags&primaryDevice != 0}
 		mon := displayDevice{cb: uint32(unsafe.Sizeof(displayDevice{}))}
 		if r, _, _ := enumDisplayDevices.Call(uintptr(unsafe.Pointer(a.name)), 0, uintptr(unsafe.Pointer(&mon)), getDeviceInterfaceName); r != 0 {
 			if id := syscall.UTF16ToString(mon.id[:]); id != "" {
 				a.id = id
 			}
+			a.monitor = syscall.UTF16ToString(mon.str[:])
 		}
 		list = append(list, a)
 	}
@@ -166,10 +170,40 @@ func (winDisplays) Modes() (map[string]Mode, error) {
 	return modes, nil
 }
 
-// Follow sets the primary display's mode, the display sessions show.
-func (winDisplays) Follow(width, height int, clientScale float64) error {
+// List returns the displays attached to the desktop, the primary one
+// first, with their bounds in the desktop's physical pixels.
+func List() ([]Info, error) {
+	if err := windows.Load(); err != nil {
+		return nil, err
+	}
+	var list []Info
+	for n, a := range adapters() {
+		dm, ok := a.current()
+		if !ok || dm.width == 0 || dm.height == 0 {
+			continue
+		}
+		name := a.monitor
+		if name == "" {
+			name = fmt.Sprintf("Display %d", n+1)
+		}
+		d := Info{
+			ID: a.id, Name: name, Primary: a.primary, Device: a.device,
+			Bounds: Rect{float64(dm.x), float64(dm.y), float64(dm.width), float64(dm.height)},
+			Width:  int(dm.width), Height: int(dm.height), Scale: scale(dm),
+		}
+		if d.Primary {
+			list = append([]Info{d}, list...)
+		} else {
+			list = append(list, d)
+		}
+	}
+	return list, nil
+}
+
+// Follow sets display id's mode, the primary display's for "".
+func (winDisplays) Follow(id string, width, height int, clientScale float64) error {
 	for _, a := range adapters() {
-		if !a.primary {
+		if id == "" && !a.primary || id != "" && a.id != id {
 			continue
 		}
 		cur, ok := a.current()
@@ -184,7 +218,7 @@ func (winDisplays) Follow(width, height int, clientScale float64) error {
 		}
 		return set(a, dms[i])
 	}
-	return fmt.Errorf("display: no primary display")
+	return fmt.Errorf("display: no display %q", id)
 }
 
 // scaledTarget adjusts a client's requested physical pixel size (at

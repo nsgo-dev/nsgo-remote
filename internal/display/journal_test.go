@@ -11,6 +11,7 @@ import (
 type displays struct {
 	modes  map[string]Mode
 	broken map[string]bool
+	sets   []string // the displays Set set, in order
 }
 
 func newDisplays() *displays {
@@ -28,8 +29,15 @@ func (d *displays) Modes() (map[string]Mode, error) {
 	return modes, nil
 }
 
-func (d *displays) Follow(w, h int, scale float64) error {
-	d.modes["left"] = Mode{Width: w, Height: h, Scale: scale}
+// Follow follows with left, the primary display, for "".
+func (d *displays) Follow(id string, w, h int, scale float64) error {
+	if id == "" {
+		id = "left"
+	}
+	if _, ok := d.modes[id]; !ok {
+		return errors.New("no such display")
+	}
+	d.modes[id] = Mode{Width: w, Height: h, Scale: scale}
 	return nil
 }
 
@@ -37,6 +45,7 @@ func (d *displays) Set(id string, m Mode) error {
 	if d.broken[id] {
 		return errors.New("unplugged")
 	}
+	d.sets = append(d.sets, id)
 	d.modes[id] = m
 	return nil
 }
@@ -106,5 +115,57 @@ func TestRestoreFails(t *testing.T) {
 	delete(d.broken, "right")
 	if err := j.Restore(); err != nil || exists(path) {
 		t.Errorf("Restore again: %v, journal left %v", err, exists(path))
+	}
+}
+
+// Following one display journals only it, so restoring sets back only the
+// displays a session changed and leaves a change of the user's to another.
+func TestFollowDisplayJournalsOnlyIt(t *testing.T) {
+	j, d, path := journal(t)
+	want, _ := d.Modes()
+	if err := j.FollowDisplay("right", 1280, 800, 2); err != nil {
+		t.Fatal(err)
+	}
+	if d.modes["left"] != want["left"] || d.modes["right"] == want["right"] {
+		t.Fatalf("after following right: %v", d.modes)
+	}
+	journaled, _ := j.read()
+	if len(journaled) != 1 || journaled["right"] != want["right"] {
+		t.Fatalf("journal %v, want right's old mode alone", journaled)
+	}
+	// Following it again keeps the mode from before the first change.
+	j.FollowDisplay("right", 1024, 768, 1)
+	if journaled, _ := j.read(); journaled["right"] != want["right"] {
+		t.Errorf("journal after a second follow: %v", journaled)
+	}
+	d.modes["left"] = Mode{Width: 800, Height: 600} // the user's own change
+	if err := j.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if d.modes["right"] != want["right"] || d.modes["left"] != (Mode{Width: 800, Height: 600}) {
+		t.Errorf("restored %v", d.modes)
+	}
+	if len(d.sets) != 1 || d.sets[0] != "right" || exists(path) {
+		t.Errorf("Restore set %v, journal left %v", d.sets, exists(path))
+	}
+}
+
+// Following each display in turn journals each, and a process killed
+// between them leaves both for the next to restore.
+func TestFollowDisplaysLeftBehind(t *testing.T) {
+	j, d, path := journal(t)
+	want, _ := d.Modes()
+	j.FollowDisplay("left", 1280, 800, 2)
+	j.FollowDisplay("right", 1024, 768, 1)
+	if err := j.FollowDisplay("gone", 1024, 768, 1); err == nil {
+		t.Error("following a display the backend lacks succeeded")
+	}
+
+	j = NewJournal(path, d)
+	if err := j.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.Modes(); got["left"] != want["left"] || got["right"] != want["right"] {
+		t.Errorf("restored %v, want %v", got, want)
 	}
 }

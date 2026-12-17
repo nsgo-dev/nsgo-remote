@@ -11,6 +11,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo-media/codec"
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
 	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
@@ -39,7 +40,7 @@ const (
 	// Recording permission is denied or revoked.
 	scStreamErrorUserDeclined = -3801
 
-	// modePollInterval is how often Next checks whether the main display's
+	// modePollInterval is how often Next checks whether the display's
 	// pixel dimensions changed so SCStream can be reconfigured in place.
 	modePollInterval = 150 * time.Millisecond
 )
@@ -256,6 +257,8 @@ func load() error {
 }
 
 type macCapturer struct {
+	// display is the UUID of the display captured, the main one for "".
+	display       string
 	mu            sync.Mutex
 	stream        objc.ID
 	delegate      objc.ID
@@ -298,6 +301,20 @@ func NewWithBridge(bridge *rfb.Bridge) (server.Capturer, error) {
 		return nil, err
 	}
 	return newCapturerWithBridge(bridge, nil)
+}
+
+// NewDisplay returns the capturer of display id, by its UUID or the main
+// display for "", with bridge for the locked screen when set.
+func NewDisplay(bridge *rfb.Bridge, id string) (server.Capturer, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	c, err := newCapturerWithBridge(bridge, nil)
+	if err != nil {
+		return nil, err
+	}
+	c.display = id
+	return c, nil
 }
 
 func newCapturerWithBridge(bridge *rfb.Bridge, checkPerm func() bool) (*macCapturer, error) {
@@ -556,7 +573,10 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 
 	_ = macos.WakeDisplay()
 
-	dispID := macos.CGMainDisplayID()
+	dispID, ok := display.DisplayID(c.display)
+	if !ok {
+		return fmt.Errorf("capture: no display %s", c.display)
+	}
 	scDisp, err := findSCDisplay(ctx, dispID)
 	if err != nil {
 		return err
@@ -565,7 +585,7 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 
 	w, h := evenPixelSize(dispID)
 	if w <= 0 || h <= 0 {
-		return errors.New("capture: main display has no active pixel mode")
+		return errors.New("capture: the display has no active pixel mode")
 	}
 
 	emptyArr := objc.Send[objc.ID](objc.ID(objc.GetClass("NSArray")), selArray)
@@ -598,7 +618,7 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 	queue := dispatchQueueCreate(&label[0], 0)
 
 	var nsErr objc.ID
-	ok := objc.Send[bool](stream, selAddStreamOutput, del, scStreamOutputTypeScreen, queue, &nsErr)
+	ok = objc.Send[bool](stream, selAddStreamOutput, del, scStreamOutputTypeScreen, queue, &nsErr)
 	if !ok {
 		err := nsError(nsErr, "addStreamOutput")
 		objc.Send[struct{}](stream, selRelease)

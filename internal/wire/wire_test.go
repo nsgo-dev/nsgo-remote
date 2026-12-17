@@ -66,6 +66,12 @@ func everyMessage() []Message {
 		&FileData{ID: 7, Data: []byte("hello")},
 		&FileEnd{ID: 7, Error: "canceled"},
 		&FileResult{ID: 7},
+		&DisplayList{Displays: []DisplayInfo{
+			{ID: "37D8832A-2D66-02CA-B9F7-8F30A301B230", Name: "Studio Display", Width: 5120, Height: 2880, Scale: 2, Primary: true},
+			{ID: "HDMI-A-1", Name: "显示器", X: 5120, Y: -400, Width: 1920, Height: 1080, Scale: 1},
+		}, Shown: AllDisplays},
+		&DisplayList{Displays: []DisplayInfo{}, Shown: ""},
+		&SelectDisplay{ID: "HDMI-A-1"},
 	}
 }
 
@@ -144,6 +150,56 @@ func TestHelloCapabilitiesCompatible(t *testing.T) {
 	cut := marshal(&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264"}, Capabilities: CapPointerDelta})
 	if cut[len(cut)-1] != byte(CapPointerDelta) {
 		t.Errorf("capabilities do not follow the view: %x", cut)
+	}
+}
+
+func TestDisplaysCompatible(t *testing.T) {
+	if TypeDisplayList != 48 || TypeSelectDisplay != 49 || CapDisplays != 1<<12 {
+		t.Fatalf("DisplayList=%d SelectDisplay=%d CapDisplays=%#x, want 48, 49, 1<<12", TypeDisplayList, TypeSelectDisplay, CapDisplays)
+	}
+	// A count no payload could hold fails rather than allocating it.
+	huge := binary.AppendUvarint(nil, 1<<40)
+	if _, err := unmarshal(TypeDisplayList, huge); err == nil {
+		t.Error("a display list claiming 2^40 displays decoded")
+	}
+	// A peer from before displays skips both messages and goes on.
+	client, server := open(t, fast)
+	server.Send(&DisplayList{Displays: []DisplayInfo{{ID: "a"}}, Shown: "a"})
+	server.Send(&Text{Text: "after"})
+	if m, err := client.Receive(); err != nil {
+		t.Fatal(err)
+	} else if _, ok := m.(*DisplayList); !ok {
+		t.Fatalf("got %T, want the display list", m)
+	}
+	old := newFrameReader(bytes.NewReader(appendFrames(appendFrames(nil, TypeSelectDisplay, marshal(&SelectDisplay{ID: "a"})), TypeText, marshal(&Text{Text: "after"}))))
+	for {
+		typ, payload, err := old.next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typ == TypeSelectDisplay {
+			continue // a build without it would find no message and skip it
+		}
+		if m, _ := unmarshal(typ, payload); m.(*Text).Text != "after" {
+			t.Errorf("after the skipped message: %+v", m)
+		}
+		break
+	}
+}
+
+func TestSendQueueReplacesDisplayList(t *testing.T) {
+	q := newSendQueue()
+	q.push(&DisplayList{Shown: "a"})
+	q.push(&Key{Usage: 4})
+	q.push(&DisplayList{Shown: "b"})
+	if m := q.pop(true, true); m.(*DisplayList).Shown != "b" {
+		t.Errorf("first: %+v, want the newer list in the older one's place", m)
+	}
+	if m := q.pop(true, true); m.Type() != TypeKey {
+		t.Errorf("second: %+v", m)
+	}
+	if m := q.pop(true, true); m != nil {
+		t.Errorf("third: %+v", m)
 	}
 }
 

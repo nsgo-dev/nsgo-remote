@@ -74,6 +74,12 @@ window:
 statistics:
   message: Statistics
   description: A menu item showing the session's measurements over its picture.
+display:
+  message: Display
+  description: The menu choosing which of the server's displays the session shows.
+allDisplays:
+  message: All displays
+  description: A menu item showing every display of the server side by side.
 roundTrip: Round trip
 latency: Latency
 frameRate: Frame rate

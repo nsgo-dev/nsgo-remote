@@ -26,6 +26,7 @@ The first version: a remote desktop over the channel you already have, in one ap
 - The clipboard on Linux wlroots servers such as Hyprland, and a setting on each connection to keep it both ways, one way or off (#65 by @oneo-me).
 - Files and folders of any size sent both ways: picked in the session window or dropped on it for the server's desktop, and sent from the server's tray or `host.Host.SendFiles` to the client's downloads, with progress and cancel on both ends (#63 by @oneo-me).
 - The protocol, and the library's server and client sessions over any byte stream (#30 by @oneo-me).
+- Several displays on Windows, macOS and wlroots servers: the session window's bar and View menu switch between them or show all at once mid-session, only the display shown follows the view, and every display changed is restored, through `Session.Displays` and `Session.SelectDisplay` for embedders (#68 by @oneo-me).
 - Bit rate and frame rate following the link, from round trips, dropped frames and the send queue's backlog, so a slow link keeps a bounded latency with a softer or slower picture and recovers when the link does, through the optional `server.BitRateEncoder` interface (#66 by @oneo-me).
 - Client H.264 decoding through NSGo Media, and `client.View` drawing the picture with a local cursor (#40 by @oneo-me).
 - The public headless `host` package, with `Host.Serve` for caller-provided streams, and the reusable `client.SessionView` component (#51 by @oneo-me).

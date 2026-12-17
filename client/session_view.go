@@ -122,9 +122,13 @@ type SessionView struct {
 	// OnClipboardSkip, when set, is called on the UI goroutine when a
 	// clipboard copy's files stay behind as too large.
 	OnClipboardSkip func(skip ClipboardSkip)
-	Style           core.Style
-	Class           string
-	TestID          string
+	// OnDisplays, when set, is called on the UI goroutine each time the
+	// server lists its displays and the one shown; choose another with the
+	// session's SelectDisplay.
+	OnDisplays func(list DisplayList)
+	Style      core.Style
+	Class      string
+	TestID     string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -283,6 +287,15 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				cx.Post(func() {
 					if !a.isGone() {
 						v.OnTransfer(t)
+					}
+				})
+			}
+		}
+		if v.OnDisplays != nil {
+			cfg.OnDisplays = func(list DisplayList) {
+				cx.Post(func() {
+					if !a.isGone() {
+						v.OnDisplays(list)
 					}
 				})
 			}

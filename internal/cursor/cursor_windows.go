@@ -6,6 +6,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/windows"
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -67,6 +68,13 @@ type bitmapInfoHeader struct {
 }
 
 type winCursor struct {
+	// display is the ID of the display followed, as display.List names it,
+	// the primary one for "", and bounds its place on the desktop as last
+	// listed.
+	display  string
+	bounds   [4]int
+	boundsAt time.Time
+
 	sent    bool
 	handle  uintptr
 	x, y    int
@@ -94,6 +102,41 @@ func New() (server.Cursor, error) {
 		return nil, err
 	}
 	return &winCursor{}, nil
+}
+
+// NewDisplay returns the cursor over display id, as display.List names it,
+// the primary display for "", in its pixels.
+func NewDisplay(id string) (server.Cursor, error) {
+	c, err := New()
+	if err != nil {
+		return nil, err
+	}
+	c.(*winCursor).display = id
+	return c, nil
+}
+
+// boundsEvery is how often the display's place on the desktop is listed
+// again, rather than with each sample.
+const boundsEvery = 500 * time.Millisecond
+
+// rect returns the display's place on the desktop: the primary display's
+// at the origin, another's as display.List last placed it.
+func (c *winCursor) rect() (x, y, w, h int) {
+	if c.display != "" {
+		if now := c.now(); c.boundsAt.IsZero() || now.Sub(c.boundsAt) >= boundsEvery {
+			c.boundsAt, c.bounds = now, [4]int{}
+			list, err := display.List()
+			if i := display.Find(list, c.display); err == nil && i >= 0 && !list[i].Primary {
+				d := list[i]
+				c.bounds = [4]int{int(d.Bounds.X), int(d.Bounds.Y), d.Width, d.Height}
+			}
+		}
+		if c.bounds[2] > 0 {
+			return c.bounds[0], c.bounds[1], c.bounds[2], c.bounds[3]
+		}
+	}
+	w, h = c.screenSize()
+	return 0, 0, w, h
 }
 
 // Next returns the cursor's state once its position, visibility or shape
@@ -222,8 +265,8 @@ func (c *winCursor) sample() (server.CursorState, bool) {
 		}
 	}
 	if ok {
-		w, h := c.screenSize()
-		x, y = int(info.x), int(info.y)
+		ox, oy, w, h := c.rect()
+		x, y = int(info.x)-ox, int(info.y)-oy
 		flagVisible := info.flags&(cursorShowing|cursorSuppressed) != 0
 		inBounds := x >= 0 && y >= 0 && x < w && y < h
 		handle = info.cursor

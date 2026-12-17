@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
 	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
@@ -123,6 +124,9 @@ type macInjector struct {
 	wheelX, wheelY int
 	bridge         *rfb.Bridge
 	nativeReady    bool
+	// sel, when set, says which display the picture shows, else the main
+	// one.
+	sel *display.Selector
 
 	// Hooks for unit tests; nil uses CoreGraphics / Accessibility APIs.
 	checkPermissionFn func() bool
@@ -144,6 +148,20 @@ func NewWithBridge(bridge *rfb.Bridge) (server.Injector, error) {
 		return nil, err
 	}
 	return newInjectorWithBridge(bridge, nil, nil)
+}
+
+// NewShown returns the macOS injector as NewWithBridge does, placing the
+// pointer on what sel shows.
+func NewShown(bridge *rfb.Bridge, sel *display.Selector) (server.Injector, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	in, err := newInjectorWithBridge(bridge, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	in.sel = sel
+	return in, nil
 }
 
 func newInjectorWithBridge(bridge *rfb.Bridge, checkPerm func() bool, initNative func()) (*macInjector, error) {
@@ -288,8 +306,8 @@ func (in *macInjector) Text(text string) {
 	}
 }
 
-// Pointer moves the pointer to a pixel of the main display, the picture,
-// and presses and releases the buttons that changed there.
+// Pointer moves the pointer to a pixel of the picture, on the display it
+// shows, and presses and releases the buttons that changed there.
 func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 	in.x, in.y = x, y
 	if cli, locked := in.lockedClient(); locked {
@@ -302,7 +320,7 @@ func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 	if !in.ensureNative() {
 		return
 	}
-	next := point(x, y)
+	next := in.point(x, y)
 	dx, dy := pointerDelta(in.at, next, in.hasAt)
 	moved := !in.hasAt || next != in.at
 	in.at, in.hasAt = next, true
@@ -379,10 +397,9 @@ func (in *macInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
 		if !visible || !in.hasAt {
 			in.at, in.hasAt = cursorLocation(), true
 		}
-		id := macos.CGMainDisplayID()
-		b := macos.CGDisplayBounds(id)
+		b, w, h, clamp := in.displayAt(in.at)
 		pdx, pdy := float64(dx), float64(dy)
-		if w, h := macos.PixelSize(id); w > 0 && h > 0 {
+		if w > 0 && h > 0 {
 			pdx, pdy = pdx*b.Size.Width/float64(w), pdy*b.Size.Height/float64(h)
 		}
 		in.deltaX += pdx
@@ -391,7 +408,7 @@ func (in *macInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
 		in.deltaX -= mx
 		in.deltaY -= my
 		if visible {
-			in.at = clampPoint(macos.Point{X: in.at.X + pdx, Y: in.at.Y + pdy}, b)
+			in.at = clamp(macos.Point{X: in.at.X + pdx, Y: in.at.Y + pdy})
 		}
 		in.move(int64(mx), int64(my))
 	}
@@ -472,6 +489,39 @@ func (in *macInjector) move(dx, dy int64) {
 	}
 	cgEventSetFlags(ev, in.flags())
 	in.post(ev)
+}
+
+// point returns the global point of the picture's pixel at x, y, on the
+// display it shows, clamped to it.
+func (in *macInjector) point(x, y int) macos.Point {
+	if in.sel != nil {
+		if t, err := in.sel.Target(); err == nil {
+			gx, gy := t.ToGlobal(float64(x), float64(y))
+			return macos.Point{X: gx, Y: gy}
+		}
+	}
+	return point(x, y)
+}
+
+// displayAt returns the bounds and pixel size of the shown display at p, or
+// nearest it, and how to keep a point on the displays shown.
+func (in *macInjector) displayAt(p macos.Point) (b macos.Rect, w, h int, clamp func(macos.Point) macos.Point) {
+	if in.sel != nil {
+		if t, err := in.sel.Target(); err == nil {
+			if d, ok := t.Display(p.X, p.Y); ok {
+				b.Origin = macos.Point{X: d.Bounds.X, Y: d.Bounds.Y}
+				b.Size.Width, b.Size.Height = d.Bounds.W, d.Bounds.H
+				return b, d.Width, d.Height, func(p macos.Point) macos.Point {
+					x, y := t.Clamp(p.X, p.Y)
+					return macos.Point{X: x, Y: y}
+				}
+			}
+		}
+	}
+	id := macos.CGMainDisplayID()
+	b = macos.CGDisplayBounds(id)
+	w, h = macos.PixelSize(id)
+	return b, w, h, func(p macos.Point) macos.Point { return clampPoint(p, b) }
 }
 
 // point returns the global point of the main display's pixel at x, y,

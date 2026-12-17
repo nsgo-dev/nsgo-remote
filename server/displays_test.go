@@ -1,0 +1,343 @@
+package server_test
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/oneo-me/nsgo-remote/client"
+	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/oneo-me/nsgo-remote/server"
+)
+
+// desk is a fake server with several displays: it lists them, shows one or
+// all, and follows views with a journal of the modes it changed, as the
+// host's journal does.
+type desk struct {
+	mu      sync.Mutex
+	list    []server.DisplayInfo
+	modes   map[string]string // each display's mode
+	journal map[string]string // the modes before a session changed them
+	shows   []string
+	follows chan string
+}
+
+func newDesk() *desk {
+	return &desk{
+		list: []server.DisplayInfo{
+			{ID: "a", Name: "Left", Width: 2560, Height: 1440, Scale: 2, Primary: true},
+			{ID: "b", Name: "Right", X: 2560, Width: 1920, Height: 1080, Scale: 1},
+		},
+		modes:   map[string]string{"a": "2560x1440", "b": "1920x1080"},
+		journal: map[string]string{},
+		follows: make(chan string, 16),
+	}
+}
+
+func (d *desk) Displays() ([]server.DisplayInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.list), nil
+}
+
+func (d *desk) Show(id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if id != "" && id != server.AllDisplays && !slices.ContainsFunc(d.list, func(i server.DisplayInfo) bool { return i.ID == id }) {
+		return errors.New("no such display")
+	}
+	d.shows = append(d.shows, id)
+	return nil
+}
+
+func (d *desk) Follow(w, h int, scale float64) error {
+	return errors.New("a desk with displays follows by ID")
+}
+
+func (d *desk) FollowDisplay(id string, w, h int, scale float64) error {
+	d.mu.Lock()
+	if _, ok := d.journal[id]; !ok {
+		d.journal[id] = d.modes[id]
+	}
+	d.modes[id] = fmt.Sprintf("%dx%d", w, h)
+	d.mu.Unlock()
+	d.follows <- fmt.Sprintf("%s %dx%d@%g", id, w, h, scale)
+	return nil
+}
+
+func (d *desk) Restore() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	maps.Copy(d.modes, d.journal)
+	clear(d.journal)
+	return nil
+}
+
+func (d *desk) state() (modes, journal map[string]string, shows []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.modes), maps.Clone(d.journal), slices.Clone(d.shows)
+}
+
+func (d *desk) setList(list []server.DisplayInfo) {
+	d.mu.Lock()
+	d.list = list
+	d.mu.Unlock()
+}
+
+// deskFixture is a server on a desk and a client hearing its displays.
+func deskFixture(t *testing.T) (*fixture, *desk, *client.Session, chan client.DisplayList) {
+	t.Helper()
+	t.Cleanup(server.SetDisplayPoll(20 * time.Millisecond))
+	f := newFixture()
+	d := newDesk()
+	f.server = server.New(server.Config{
+		Capturer: f.capture, Encoders: f.encoders, Injector: f.injector,
+		Display: d, Displays: d,
+	})
+	lists := make(chan client.DisplayList, 16)
+	s, err := client.Connect(f.serve(), client.Config{
+		Decoders: f.decoders, Presenter: f.present, Width: 1280, Height: 800, Scale: 2,
+		OnDisplays: func(l client.DisplayList) { lists <- l },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return f, d, s, lists
+}
+
+func noFollow(t *testing.T, d *desk) {
+	t.Helper()
+	select {
+	case got := <-d.follows:
+		t.Errorf("followed %s, want no display to", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestDisplaysSwitch(t *testing.T) {
+	f, d, s, lists := deskFixture(t)
+	if !s.CanSelectDisplay() {
+		t.Fatal("a server with displays does not switch them")
+	}
+	l := receive(t, lists)
+	if len(l.Displays) != 2 || l.Shown != "a" || l.Displays[1] != (client.Display{ID: "b", Name: "Right", X: 2560, Width: 1920, Height: 1080, Scale: 1}) {
+		t.Fatalf("listed %+v, want both displays with the primary shown", l)
+	}
+	if got := s.Displays(); got.Shown != "a" || len(got.Displays) != 2 {
+		t.Errorf("Displays() = %+v", got)
+	}
+	// Only the display shown follows the view.
+	if got := receive(t, d.follows); got != "a 1280x800@2" {
+		t.Errorf("followed %s, want the primary display", got)
+	}
+	if modes, journal, _ := d.state(); modes["b"] != "1920x1080" || len(journal) != 1 {
+		t.Errorf("modes %v, journal %v: b changed or more than a journaled", modes, journal)
+	}
+
+	// Switching gives a its mode back and follows b alone.
+	s.SelectDisplay("b")
+	if got := receive(t, d.follows); got != "b 1280x800@2" {
+		t.Errorf("followed %s after switching, want b", got)
+	}
+	if l := receive(t, lists); l.Shown != "b" {
+		t.Errorf("shown %q after switching, want b", l.Shown)
+	}
+	if modes, journal, _ := d.state(); modes["a"] != "2560x1440" || len(journal) != 1 || journal["b"] != "1920x1080" {
+		t.Errorf("after switching: modes %v, journal %v", modes, journal)
+	}
+	s.Resize(1600, 900, 1)
+	if got := receive(t, d.follows); got != "b 1600x900@1" {
+		t.Errorf("followed %s, want b", got)
+	}
+
+	// Showing all keeps every display's mode, restoring b's.
+	s.SelectDisplay(client.AllDisplays)
+	if l := receive(t, lists); l.Shown != client.AllDisplays {
+		t.Errorf("shown %q, want all", l.Shown)
+	}
+	if modes, journal, _ := d.state(); modes["a"] != "2560x1440" || modes["b"] != "1920x1080" || len(journal) != 0 {
+		t.Errorf("showing all: modes %v, journal %v", modes, journal)
+	}
+	s.Resize(1280, 720, 1)
+	noFollow(t, d)
+
+	// The primary display by its ID, then the session ends: every display
+	// is as it was.
+	s.SelectDisplay("a")
+	if got := receive(t, d.follows); got != "a 1280x720@1" {
+		t.Errorf("followed %s, want a", got)
+	}
+	receive(t, lists)
+	s.Close()
+	if err := receive(t, f.served); err != nil {
+		t.Errorf("Serve: %v", err)
+	}
+	modes, journal, shows := d.state()
+	if modes["a"] != "2560x1440" || modes["b"] != "1920x1080" || len(journal) != 0 {
+		t.Errorf("after the session: modes %v, journal %v", modes, journal)
+	}
+	if want := []string{"", "b", server.AllDisplays, "a"}; !slices.Equal(shows, want) {
+		t.Errorf("showed %q, want %q", shows, want)
+	}
+}
+
+func TestDisplaysRefusedAndSame(t *testing.T) {
+	_, d, s, lists := deskFixture(t)
+	receive(t, lists)
+	receive(t, d.follows)
+	// A display the server does not list changes nothing, and the client
+	// hears what is shown.
+	s.SelectDisplay("gone")
+	if l := receive(t, lists); l.Shown != "a" {
+		t.Errorf("shown %q after a refused choice, want a", l.Shown)
+	}
+	// Choosing the primary display while it shows changes nothing either.
+	s.SelectDisplay("a")
+	if l := receive(t, lists); l.Shown != "a" {
+		t.Errorf("shown %q, want a", l.Shown)
+	}
+	noFollow(t, d)
+	if modes, journal, shows := d.state(); modes["a"] != "1280x800" || len(journal) != 1 || len(shows) != 1 {
+		t.Errorf("modes %v, journal %v, shows %q: a refused or same choice changed something", modes, journal, shows)
+	}
+}
+
+func TestDisplaysChange(t *testing.T) {
+	_, d, _, lists := deskFixture(t)
+	receive(t, lists)
+	// The same displays are not sent again.
+	select {
+	case l := <-lists:
+		t.Fatalf("listed %+v again unchanged", l)
+	case <-time.After(80 * time.Millisecond):
+	}
+	d.setList([]server.DisplayInfo{{ID: "a", Name: "Left", Width: 2560, Height: 1440, Primary: true}})
+	if l := receive(t, lists); len(l.Displays) != 1 {
+		t.Errorf("after b went away: %+v", l)
+	}
+}
+
+// A server picks the primary display back for each session, so one session's
+// choice never outlives it.
+func TestDisplaysEachSessionStartsOnPrimary(t *testing.T) {
+	f, d, s, lists := deskFixture(t)
+	receive(t, lists)
+	receive(t, d.follows)
+	s.SelectDisplay("b")
+	receive(t, lists)
+	receive(t, d.follows)
+	s.Close()
+	receive(t, f.served)
+	s2, err := client.Connect(f.serve(), client.Config{Decoders: f.decoders, Width: 1280, Height: 800, Scale: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if got := receive(t, d.follows); got != "a 1280x800@2" {
+		t.Errorf("the next session followed %s, want the primary display", got)
+	}
+	if _, _, shows := d.state(); shows[len(shows)-1] != "" {
+		t.Errorf("showed %q, want the primary display last", shows)
+	}
+}
+
+// A client from before displays hears no list and sees the primary display,
+// which alone follows its view.
+func TestDisplaysOldClient(t *testing.T) {
+	t.Cleanup(server.SetDisplayPoll(10 * time.Millisecond))
+	f := newFixture()
+	d := newDesk()
+	f.server = server.New(server.Config{Capturer: f.capture, Encoders: f.encoders, Injector: f.injector, Display: d, Displays: d})
+	conn, hello, err := wire.Open(f.serve(), wire.Hello{
+		Codecs: []string{"h264"}, View: wire.View{Width: 1280, Height: 800, Scale: 2},
+	}, wire.DefaultHeartbeats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close("test")
+	if !hello.Capabilities.Has(wire.CapDisplays) {
+		t.Error("a server with displays does not announce them")
+	}
+	if got := receive(t, d.follows); got != "a 1280x800@2" {
+		t.Errorf("followed %s, want the primary display", got)
+	}
+	got := make(chan wire.Message, 16)
+	go func() {
+		for {
+			m, err := conn.Receive()
+			if err != nil {
+				return
+			}
+			got <- m
+		}
+	}()
+	f.capture.frames <- &frame{n: 1, w: 64, h: 40, at: time.Now()}
+	deadline := time.After(100 * time.Millisecond)
+	for {
+		select {
+		case m := <-got:
+			if _, ok := m.(*wire.DisplayList); ok {
+				t.Fatal("a client from before displays was sent a display list")
+			}
+			continue
+		case <-deadline:
+		}
+		break
+	}
+}
+
+// A server from before displays leaves its client on its one picture.
+func TestDisplaysOldServer(t *testing.T) {
+	f := newFixture()
+	s := f.connect(t, f.serve())
+	if s.CanSelectDisplay() {
+		t.Error("a server without displays switches them")
+	}
+	if err := s.SelectDisplay("b"); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("SelectDisplay: %v, want ErrUnsupported", err)
+	}
+	if l := s.Displays(); len(l.Displays) != 0 || l.Shown != "" {
+		t.Errorf("Displays() = %+v", l)
+	}
+	if got := receive(t, f.display.follows); got != "1280x800@2" {
+		t.Errorf("followed %s", got)
+	}
+}
+
+// A Display without FollowDisplay follows only the primary display.
+func TestDisplaysWithoutFollower(t *testing.T) {
+	t.Cleanup(server.SetDisplayPoll(10 * time.Millisecond))
+	f := newFixture()
+	d := newDesk()
+	f.server = server.New(server.Config{Capturer: f.capture, Encoders: f.encoders, Injector: f.injector, Display: f.display, Displays: d})
+	lists := make(chan client.DisplayList, 16)
+	s, err := client.Connect(f.serve(), client.Config{
+		Decoders: f.decoders, Width: 1280, Height: 800, Scale: 2,
+		OnDisplays: func(l client.DisplayList) { lists <- l },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := receive(t, f.display.follows); got != "1280x800@2" {
+		t.Errorf("followed %s", got)
+	}
+	receive(t, lists)
+	s.SelectDisplay("b")
+	receive(t, lists)
+	s.Resize(800, 600, 1)
+	select {
+	case got := <-f.display.follows:
+		t.Errorf("followed %s showing b", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if n := f.display.restores.Load(); n != 1 {
+		t.Errorf("%d restores, want one as the primary display stopped showing", n)
+	}
+}

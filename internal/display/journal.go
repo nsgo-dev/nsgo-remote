@@ -26,9 +26,9 @@ type Backend interface {
 	// Modes returns every display's current mode, by an ID that names the
 	// display across processes.
 	Modes() (map[string]Mode, error)
-	// Follow sets the mode closest to a view of width × height physical
-	// pixels at scale.
-	Follow(width, height int, scale float64) error
+	// Follow sets display id's mode, the primary display's for "", closest
+	// to a view of width × height physical pixels at scale.
+	Follow(id string, width, height int, scale float64) error
 	// Set sets display id's mode.
 	Set(id string, mode Mode) error
 }
@@ -74,24 +74,60 @@ func stateDir() (string, error) {
 	return filepath.Join(home, ".local", "state"), nil
 }
 
-// Follow writes the journal unless one is left, then sets the mode closest
-// to the view. A journal left behind keeps the modes from before it, which
-// Restore sets back.
+// Follow follows the view with the primary display, journaling every
+// display's mode first, as FollowDisplay does.
 func (j *Journal) Follow(width, height int, scale float64) error {
+	return j.FollowDisplay("", width, height, scale)
+}
+
+// FollowDisplay writes display id's mode to the journal unless it holds the
+// display already, then sets the mode closest to the view, so the journal
+// keeps each display's mode from before its first change, and only the
+// displays that may have changed. For "", the primary display, it journals
+// every display, since which is primary is the backend's to say.
+func (j *Journal) FollowDisplay(id string, width, height int, scale float64) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if _, err := os.Stat(j.path); errors.Is(err, fs.ErrNotExist) {
+	journaled, err := j.read()
+	if err != nil {
+		return err
+	}
+	if _, ok := journaled[id]; !ok || id == "" {
 		modes, err := j.backend.Modes()
 		if err != nil {
 			return err
 		}
-		if err := j.write(modes); err != nil {
-			return err
+		if journaled == nil {
+			journaled = map[string]Mode{}
 		}
-	} else if err != nil {
-		return err
+		grew := false
+		for d, m := range modes {
+			if _, ok := journaled[d]; !ok && (id == "" || d == id) {
+				journaled[d], grew = m, true
+			}
+		}
+		if grew {
+			if err := j.write(journaled); err != nil {
+				return err
+			}
+		}
 	}
-	return j.backend.Follow(width, height, scale)
+	return j.backend.Follow(id, width, height, scale)
+}
+
+// read returns the journal's modes, or nil without a journal.
+func (j *Journal) read() (map[string]Mode, error) {
+	data, err := os.ReadFile(j.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var modes map[string]Mode
+	if err := json.Unmarshal(data, &modes); err != nil {
+		return nil, fmt.Errorf("display: reading the journal %s: %w", j.path, err)
+	}
+	return modes, nil
 }
 
 // write writes the journal to a temporary file and renames it into place, so
@@ -131,15 +167,9 @@ func (j *Journal) write(modes map[string]Mode) error {
 func (j *Journal) Restore() error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	data, err := os.ReadFile(j.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	modes, err := j.read()
+	if err != nil || modes == nil {
 		return err
-	}
-	var modes map[string]Mode
-	if err := json.Unmarshal(data, &modes); err != nil {
-		return fmt.Errorf("display: reading the journal %s: %w", j.path, err)
 	}
 	var errs []error
 	for _, id := range slices.Sorted(maps.Keys(modes)) {
