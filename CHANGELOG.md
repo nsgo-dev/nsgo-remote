@@ -25,4 +25,4 @@ The first version: a remote desktop over the channel you already have, in one ap
 - Client H.264 decoding through NSGo Media, and `client.View` drawing the picture with a local cursor (#40 by @oneo-me).
 - The public headless `host` package, with `Host.Serve` for caller-provided streams, and the reusable `client.SessionView` component (#51 by @oneo-me).
 - An optional `InvertScroll` callback on `client.View` and `client.SessionView` to negate mouse wheel deltas (#54 by @oneo-me).
-- An optional Windows HID driver, signed on each machine as it installs, through which the server types, pastes text and moves the mouse as a device, without `SendInput` or `SetCursorPos` (by @oneo-me).
+- An optional Windows HID driver, signed on each machine as it installs, through which the server types, pastes text and moves the mouse as a device, without `SendInput` or `SetCursorPos` (#67 by @oneo-me).
