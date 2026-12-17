@@ -19,7 +19,7 @@ A working remote desktop over the user's channel.
 ## M2 Comfort
 
 - Sound.
-- HEVC and AV1, chosen by what both ends support.
+- HEVC and AV1, chosen by what both ends support in hardware, or forced per connection.
 - Bit rate and frame rate following the link.
 - The statistics overlay.
 

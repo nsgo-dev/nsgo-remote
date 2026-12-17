@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,7 +90,12 @@ type Config struct {
 	// OnDisplays, when set, hears the server's displays and the one shown
 	// each time it lists them, from the session's receive worker; it must
 	// not block.
-	OnDisplays    func(DisplayList)
+	OnDisplays func(DisplayList)
+	// Codec, when set, forces the picture's codec, by FFmpeg's name such as
+	// hevc: the session offers the server only it, in software too where
+	// this device has no hardware for it, and fails with a CodecError when
+	// either end lacks it. Empty takes the best both ends have in hardware.
+	Codec         string
 	Width, Height int
 	Scale         float64
 }
@@ -101,8 +107,47 @@ type (
 	ClosedError = wire.ClosedError
 )
 
-// ErrTimeout reports a server that missed its heartbeats.
-var ErrTimeout = wire.ErrTimeout
+var (
+	// ErrTimeout reports a server that missed its heartbeats.
+	ErrTimeout = wire.ErrTimeout
+	// ErrNoCodec reports a server that encodes none of the codecs this end
+	// decodes.
+	ErrNoCodec = errors.New("client: no codec in common with the server")
+)
+
+// CodecError reports a forced codec one end lacks.
+type CodecError struct {
+	// Codec is the codec forced, by FFmpeg's name.
+	Codec string
+	// Local says this device decodes it not; otherwise the server encodes
+	// it not.
+	Local bool
+}
+
+func (e *CodecError) Error() string {
+	if e.Local {
+		return "client: this device does not decode " + e.Codec
+	}
+	return "client: the server does not encode " + e.Codec
+}
+
+func (e *CodecError) Unwrap() error { return ErrNoCodec }
+
+// offer lists the codecs the session offers: d's, or only the one forced.
+func offer(d Decoders, forced string) ([]string, error) {
+	codecs := d.Codecs()
+	if forced == "" {
+		return codecs, nil
+	}
+	ok := slices.Contains(codecs, forced)
+	if s, soft := d.(interface{ decodes(string) bool }); soft && !ok {
+		ok = s.decodes(forced)
+	}
+	if !ok {
+		return nil, &CodecError{Codec: forced, Local: true}
+	}
+	return []string{forced}, nil
+}
 
 // Session is a session with a server.
 type Session struct {
@@ -131,8 +176,13 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	if cfg.Decoders == nil {
 		cfg.Decoders = MediaDecoders()
 	}
+	codecs, err := offer(cfg.Decoders, cfg.Codec)
+	if err != nil {
+		stream.Close()
+		return nil, err
+	}
 	hello := wire.Hello{
-		Codecs:       cfg.Decoders.Codecs(),
+		Codecs:       codecs,
 		View:         wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
 		Capabilities: wire.CapFiles | wire.CapDisplays,
 	}
@@ -153,7 +203,15 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		return nil, err
 	}
 	// The server chooses the same codec, or ends the session for want of one.
-	codec, _ := wire.ChooseCodec(remote.Codecs, hello.Codecs)
+	codec, ok := wire.ChooseCodec(remote.Codecs, hello.Codecs)
+	if !ok {
+		err := ErrNoCodec
+		if cfg.Codec != "" {
+			err = &CodecError{Codec: cfg.Codec}
+		}
+		conn.Close(err.Error())
+		return nil, err
+	}
 	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{})}
 	s.startTransfers(hello.Capabilities)
 	go s.receive()

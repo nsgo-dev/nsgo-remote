@@ -87,6 +87,45 @@ func TestConnectionClipboard(t *testing.T) {
 	app.Find("text:From the server only")
 }
 
+// TestConnectionCodec saves the codec a connection forces and opens it
+// with that codec, none forced by default.
+func TestConnectionCodec(t *testing.T) {
+	app, opened := startConnections(t, `{"version":0,"value":[{"id":"a","name":"Mac","address":"mac:47100"}]}`)
+	app.Press("connection:a >> label:Edit")
+	app.Find("text:Automatic")
+	app.Press("id:codec")
+	app.Press("role:option HEVC")
+	app.Press("id:save")
+	app.WaitForGone("id:save", wait)
+	if v, _ := app.Storage().GetItem("connections"); !strings.Contains(v, `"codec":"hevc"`) {
+		t.Fatalf("stored %s", v)
+	}
+	app.Press("role:button Connect")
+	if len(*opened) != 1 || (*opened)[0].Codec != "hevc" {
+		t.Fatalf("opened %+v", *opened)
+	}
+	app.Press("connection:a >> label:Edit")
+	app.Find("text:HEVC")
+}
+
+// TestForcedCodecMissing says which end lacks a forced codec.
+func TestForcedCodecMissing(t *testing.T) {
+	t.Run("server", func(t *testing.T) {
+		mac := Connection{ID: "m", Name: "Mac", Address: "mac:47100", Codec: "h264"}
+		app, _ := startSession(t, mac, pipe(func(s net.Conn) {
+			if conn, _, err := wire.Open(s, wire.Hello{Codecs: []string{"hevc"}}, wire.DefaultHeartbeats); err == nil {
+				<-conn.Done()
+			}
+		}))
+		app.WaitFor("text:The server can't encode H.264.", wait)
+	})
+	t.Run("client", func(t *testing.T) {
+		mac := Connection{ID: "m", Name: "Mac", Address: "mac:47100", Codec: "av1"}
+		app, _ := startSession(t, mac, pipe(func(s net.Conn) { s.Close() }))
+		app.WaitFor("text:This device can't decode AV1.", wait)
+	})
+}
+
 func TestEditAndDeleteConnection(t *testing.T) {
 	app, _ := startConnections(t, `{"version":0,"value":[{"id":"a","name":"Mac","kind":"tcp","address":"[fd00::2]:7000"}]}`)
 	app.Press("connection:a >> label:Edit")

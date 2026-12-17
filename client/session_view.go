@@ -74,6 +74,8 @@ type SessionView struct {
 	Dial func(ctx context.Context) (io.ReadWriteCloser, error)
 	// Decoders decodes the server's picture; nil uses MediaDecoders().
 	Decoders Decoders
+	// Codec forces the picture's codec, as in Config.
+	Codec string
 	// Describe formats a connection or session error on the UI goroutine;
 	// handshake is true before the session starts. Nil uses default English
 	// descriptions.
@@ -271,6 +273,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 		w, h, scale := requestedViewSize(size, float64(cx.Env().PixelRatio()), effectivePictureScale(v.PictureScale))
 		cfg := Config{
 			Decoders: v.Decoders,
+			Codec:    v.Codec,
 			OnAuth: func(req AuthRequest) {
 				a.onAuth(req, deliverAuth)
 			},
@@ -585,7 +588,14 @@ func defaultDescribe(err error, handshake bool) string {
 	}
 	var closed *ClosedError
 	var version *VersionError
+	var forced *CodecError
 	switch {
+	case errors.As(err, &forced) && forced.Local:
+		return "This device can't decode " + CodecName(forced.Codec) + "."
+	case errors.As(err, &forced):
+		return "The server can't encode " + CodecName(forced.Codec) + "."
+	case errors.Is(err, ErrNoCodec):
+		return "The server and this device have no video codec in common."
 	case errors.As(err, &closed) && handshake:
 		return "The server refused the session: " + closed.Reason
 	case errors.As(err, &closed):

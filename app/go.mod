@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/nsgo-dev/nsgo v0.6.1-nightly.20261212.0.20261213143316-b875198d4bc2
-	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261210073613-f81a76f49c81
+	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261217161227-d84cc675f84d
 	github.com/oneo-me/nsgo-remote v0.0.0
 )
 

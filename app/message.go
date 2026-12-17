@@ -18,7 +18,14 @@ func describe(cx *core.Scope, err error, handshake bool) string {
 	var version *client.VersionError
 	var dial *dialError
 	var netErr net.Error
+	var forced *client.CodecError
 	switch {
+	case errors.As(err, &forced) && forced.Local:
+		return locales.CodecUndecodable(cx, client.CodecName(forced.Codec))
+	case errors.As(err, &forced):
+		return locales.CodecUnencodable(cx, client.CodecName(forced.Codec))
+	case errors.Is(err, client.ErrNoCodec):
+		return locales.NoCommonCodec(cx)
 	case errors.As(err, &closed) && handshake:
 		return locales.ServerRefused(cx, closed.Reason)
 	case errors.As(err, &closed):

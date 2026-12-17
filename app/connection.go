@@ -16,12 +16,14 @@ import (
 const defaultPort = "47100"
 
 // Connection is a saved connection: a name, the IP address and port it
-// dials as one address, and which way its clipboard goes.
+// dials as one address, which way its clipboard goes, and the codec it
+// forces, empty for the best both ends have.
 type Connection struct {
 	ID        string               `json:"id"`
 	Name      string               `json:"name"`
 	Address   string               `json:"address"`
 	Clipboard client.ClipboardMode `json:"clipboard,omitempty"`
+	Codec     string               `json:"codec,omitempty"`
 }
 
 // Host and Port are the address's parts.

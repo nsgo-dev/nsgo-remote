@@ -28,20 +28,45 @@ func New() (*Encoders, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode: %w", err)
 	}
-	e := &Encoders{names: map[string][]string{}}
-	for _, c := range caps {
-		names := e.names[c.Codec]
-		if names == nil {
-			e.codecs = append(e.codecs, c.Codec)
-		}
-		if !slices.Contains(names, c.Name) {
-			e.names[c.Codec] = append(names, c.Name)
-		}
-	}
+	e := &Encoders{}
+	e.codecs, e.names = order(caps)
 	if len(e.codecs) == 0 {
 		return nil, errors.New("encode: no supported video encoders found on this system")
 	}
 	return e, nil
+}
+
+// preference is the codecs best first at the same picture quality.
+var preference = []string{codec.AV1, codec.HEVC, codec.H264}
+
+// order lists the probed codecs as the server offers them: AV1 and HEVC
+// where hardware encodes them, then H.264 on any backend, then the rest
+// only software encodes, which a client takes only when forced to, since
+// every client decodes H.264. Each codec's backends keep the probe's order
+// with hardware first.
+func order(caps []codec.Capability) ([]string, map[string][]string) {
+	names := map[string][]string{}
+	hardware := map[string]bool{}
+	for _, hw := range []bool{true, false} {
+		for _, c := range caps {
+			if c.Hardware != hw || slices.Contains(names[c.Codec], c.Name) {
+				continue
+			}
+			names[c.Codec] = append(names[c.Codec], c.Name)
+			hardware[c.Codec] = hardware[c.Codec] || c.Hardware
+		}
+	}
+	var codecs, soft []string
+	for _, c := range preference {
+		switch {
+		case names[c] == nil:
+		case c == codec.H264 || hardware[c]:
+			codecs = append(codecs, c)
+		default:
+			soft = append(soft, c)
+		}
+	}
+	return append(codecs, soft...), names
 }
 
 // Codecs returns the available codec names, best first.
@@ -133,7 +158,8 @@ func (e *encoder) reopenAt() {
 	e.enc = enc
 }
 
-// Encode encodes frame into a single Annex B access unit. Keyframe requests
+// Encode encodes frame into a single access unit: Annex B for H.264 and
+// HEVC, a temporal unit of OBUs for AV1. Keyframe requests
 // are retained across empty outputs until an actual keyframe is emitted so
 // recovery after dropped frames or client requests is never lost.
 func (e *encoder) Encode(frame server.Frame, key bool) ([]byte, bool, error) {

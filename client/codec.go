@@ -12,6 +12,8 @@ type codecDecoders struct{}
 
 // MediaDecoders returns Decoders backed by NSGo Media's codec package,
 // preferring hardware decoding and falling back to software on failure.
+// They offer AV1 and HEVC only where hardware decodes them, so a server
+// with hardware encoders picks them only when both ends have hardware.
 func MediaDecoders() Decoders { return codecDecoders{} }
 
 func (codecDecoders) Codecs() []string {
@@ -19,10 +21,25 @@ func (codecDecoders) Codecs() []string {
 	if err != nil {
 		return nil
 	}
+	return hardwareCodecs(caps)
+}
+
+// decodes reports whether this device decodes name at all, in software
+// too, which a forced codec takes.
+func (codecDecoders) decodes(name string) bool {
+	caps, err := codec.Decoders()
+	return err == nil && slices.ContainsFunc(caps, func(c codec.Capability) bool { return c.Codec == name })
+}
+
+// hardwareCodecs lists AV1 then HEVC where hardware decodes them, then
+// H.264 in hardware or software.
+func hardwareCodecs(caps []codec.Capability) []string {
 	var names []string
-	for _, c := range caps {
-		if !slices.Contains(names, c.Codec) {
-			names = append(names, c.Codec)
+	for _, name := range []string{codec.AV1, codec.HEVC, codec.H264} {
+		if slices.ContainsFunc(caps, func(c codec.Capability) bool {
+			return c.Codec == name && (c.Hardware || name == codec.H264)
+		}) {
+			names = append(names, name)
 		}
 	}
 	return names

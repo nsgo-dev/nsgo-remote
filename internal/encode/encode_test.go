@@ -1,6 +1,8 @@
 package encode
 
 import (
+	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,24 +32,34 @@ func nv12Frame(w, h int, yVal, uVal, vVal byte, release func()) *capture.Frame {
 	}, time.Now(), release)
 }
 
-func TestEncodeAndDecodeNV12(t *testing.T) {
+// eachCodec runs test on each codec this machine encodes.
+func eachCodec(t *testing.T, test func(t *testing.T, encs *Encoders, name string)) {
 	encs, err := New()
 	if err != nil {
 		t.Skipf("no FFmpeg encoder available: %v", err)
 	}
-	codecs := encs.Codecs()
-	if len(codecs) == 0 || codecs[0] != codec.H264 {
-		t.Fatalf("Codecs() = %v, want %q first", codecs, codec.H264)
+	if !slices.Contains(encs.Codecs(), codec.H264) {
+		t.Errorf("Codecs() = %v, without %s", encs.Codecs(), codec.H264)
 	}
+	for _, name := range encs.Codecs() {
+		t.Run(name, func(t *testing.T) { test(t, encs, name) })
+	}
+}
 
+func TestEncodeAndDecodeNV12(t *testing.T) { eachCodec(t, encodeAndDecode) }
+
+func encodeAndDecode(t *testing.T, encs *Encoders, name string) {
+	if caps, _ := codec.Decoders(); !slices.ContainsFunc(caps, func(c codec.Capability) bool { return c.Codec == name }) {
+		t.Skipf("no %s decoder", name)
+	}
 	const w, h = 320, 180
-	enc, err := encs.New(codec.H264, w, h)
+	enc, err := encs.New(name, w, h)
 	if err != nil {
 		t.Fatalf("New encoder: %v", err)
 	}
 	defer enc.Close()
 
-	dec, err := codec.NewDecoder(codec.DecoderConfig{Codec: codec.H264})
+	dec, err := codec.NewDecoder(codec.DecoderConfig{Codec: name})
 	if err != nil {
 		t.Fatalf("NewDecoder: %v", err)
 	}
@@ -105,6 +117,9 @@ func TestEncodeAndDecodeNV12(t *testing.T) {
 	if img == nil {
 		t.Fatalf("recovery keyframe: decoded nil image")
 	}
+	if runtime.GOOS == "darwin" && !dec.Hardware() {
+		t.Error("decoding fell back to software")
+	}
 	if img.Bounds().Dx() != w || img.Bounds().Dy() != h {
 		t.Fatalf("recovery keyframe: decoded %dx%d, want %dx%d", img.Bounds().Dx(), img.Bounds().Dy(), w, h)
 	}
@@ -112,17 +127,15 @@ func TestEncodeAndDecodeNV12(t *testing.T) {
 
 // Each backend the probe found opens and encodes, and New goes past one
 // that fails to the next.
-func TestBackends(t *testing.T) {
-	encs, err := New()
-	if err != nil {
-		t.Skipf("no FFmpeg encoder available: %v", err)
-	}
-	names := encs.names[codec.H264]
+func TestBackends(t *testing.T) { eachCodec(t, backends) }
+
+func backends(t *testing.T, encs *Encoders, codecName string) {
+	names := encs.names[codecName]
 	t.Logf("backends, best first: %v", names)
 	const w, h = 1920, 1080
 	for _, name := range append([]string{"no_such_encoder"}, names...) {
-		one := &Encoders{codecs: encs.codecs, names: map[string][]string{codec.H264: {name}}}
-		enc, err := one.New(codec.H264, w, h)
+		one := &Encoders{codecs: encs.codecs, names: map[string][]string{codecName: {name}}}
+		enc, err := one.New(codecName, w, h)
 		if name == "no_such_encoder" {
 			if err == nil {
 				enc.Close()
@@ -146,8 +159,8 @@ func TestBackends(t *testing.T) {
 			t.Errorf("%s: a keyframe of %d bytes, key %v, err %v", name, len(unit), key, err)
 		}
 	}
-	fallback := &Encoders{codecs: encs.codecs, names: map[string][]string{codec.H264: append([]string{"no_such_encoder"}, names...)}}
-	enc, err := fallback.New(codec.H264, w, h)
+	fallback := &Encoders{codecs: encs.codecs, names: map[string][]string{codecName: append([]string{"no_such_encoder"}, names...)}}
+	enc, err := fallback.New(codecName, w, h)
 	if err != nil {
 		t.Fatalf("New did not fall back past a failing backend: %v", err)
 	}
@@ -156,13 +169,11 @@ func TestBackends(t *testing.T) {
 
 // A lower bit rate makes smaller units of a picture full of detail, which
 // the session relies on to follow a slow link.
-func TestSetBitRate(t *testing.T) {
-	encs, err := New()
-	if err != nil {
-		t.Skipf("no FFmpeg encoder available: %v", err)
-	}
+func TestSetBitRate(t *testing.T) { eachCodec(t, setBitRate) }
+
+func setBitRate(t *testing.T, encs *Encoders, name string) {
 	const w, h = 640, 360
-	enc, err := encs.New(codec.H264, w, h)
+	enc, err := encs.New(name, w, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,8 +230,67 @@ func TestSetBitRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	low := mean(40)
-	t.Logf("%s: %d bytes a unit at %d bps, %d at a sixteenth", encs.names[codec.H264][0], full, rate.MaxBitRate(), low)
+	t.Logf("%s: %d bytes a unit at %d bps, %d at a sixteenth", encs.names[name][0], full, rate.MaxBitRate(), low)
 	if low*2 > full {
 		t.Errorf("units of %d bytes at a sixteenth of the bit rate, from %d", low, full)
+	}
+}
+
+func TestOrder(t *testing.T) {
+	hw := func(c, name string) codec.Capability { return codec.Capability{Codec: c, Name: name, Hardware: true} }
+	sw := func(c, name string) codec.Capability { return codec.Capability{Codec: c, Name: name} }
+	for _, tc := range []struct {
+		name   string
+		caps   []codec.Capability
+		codecs []string
+		names  map[string][]string
+	}{
+		{
+			name:   "macOS",
+			caps:   []codec.Capability{hw("h264", "h264_videotoolbox"), hw("hevc", "hevc_videotoolbox")},
+			codecs: []string{"hevc", "h264"},
+			names:  map[string][]string{"h264": {"h264_videotoolbox"}, "hevc": {"hevc_videotoolbox"}},
+		},
+		{
+			name: "Windows with NVENC",
+			caps: []codec.Capability{
+				hw("h264", "h264_nvenc"), hw("h264", "h264_mf"), sw("h264", "libopenh264"),
+				hw("hevc", "hevc_nvenc"), sw("hevc", "hevc_mf"), hw("av1", "av1_nvenc"),
+			},
+			codecs: []string{"av1", "hevc", "h264"},
+			names: map[string][]string{
+				"h264": {"h264_nvenc", "h264_mf", "libopenh264"}, "hevc": {"hevc_nvenc", "hevc_mf"}, "av1": {"av1_nvenc"},
+			},
+		},
+		{
+			name:   "software HEVC after H.264",
+			caps:   []codec.Capability{sw("h264", "h264_mf"), sw("hevc", "hevc_mf")},
+			codecs: []string{"h264", "hevc"},
+			names:  map[string][]string{"h264": {"h264_mf"}, "hevc": {"hevc_mf"}},
+		},
+		{
+			name:   "hardware first",
+			caps:   []codec.Capability{sw("h264", "libopenh264"), hw("h264", "h264_vaapi"), hw("av1", "av1_vaapi")},
+			codecs: []string{"av1", "h264"},
+			names:  map[string][]string{"h264": {"h264_vaapi", "libopenh264"}, "av1": {"av1_vaapi"}},
+		},
+		{
+			name:   "unknown codecs dropped",
+			caps:   []codec.Capability{sw("h264", "libopenh264"), hw("vp9", "vp9_qsv")},
+			codecs: []string{"h264"},
+			names:  map[string][]string{"h264": {"libopenh264"}, "vp9": {"vp9_qsv"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			codecs, names := order(tc.caps)
+			if !slices.Equal(codecs, tc.codecs) {
+				t.Errorf("codecs %v, want %v", codecs, tc.codecs)
+			}
+			for c, want := range tc.names {
+				if !slices.Equal(names[c], want) {
+					t.Errorf("%s backends %v, want %v", c, names[c], want)
+				}
+			}
+		})
 	}
 }

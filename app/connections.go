@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-media/codec"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -92,15 +93,16 @@ func connectionRow(cx *core.Scope, item func() Connection, connect, edit, remove
 type draft struct {
 	Name, Host, Port string
 	Clipboard        client.ClipboardMode
+	Codec            string
 }
 
 func (d draft) connection(id string) Connection {
-	return Connection{ID: id, Name: d.Name, Address: joinAddress(d.Host, d.Port), Clipboard: d.Clipboard}
+	return Connection{ID: id, Name: d.Name, Address: joinAddress(d.Host, d.Port), Clipboard: d.Clipboard, Codec: d.Codec}
 }
 
 // editDialog edits c, a new connection when it has no ID.
 func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func()) core.Node {
-	d := core.NewSignal(cx, draft{Name: c.Name, Host: c.Host(), Port: c.Port(), Clipboard: c.Clipboard})
+	d := core.NewSignal(cx, draft{Name: c.Name, Host: c.Host(), Port: c.Port(), Clipboard: c.Clipboard, Codec: c.Codec})
 	set := func(fn func(*draft)) {
 		d.Update(func(v draft) draft { fn(&v); return v })
 	}
@@ -153,6 +155,16 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 					{Value: client.ClipboardClientToServer, Label: locales.ClipboardToServer(cx)},
 					{Value: client.ClipboardServerToClient, Label: locales.ClipboardFromServer(cx)},
 					{Value: client.ClipboardOff, Label: locales.ClipboardOff(cx)},
+				}}),
+			labeled(locales.Codec(cx), ui.Select[string]{TestID: "codec", Label: locales.Codec(cx),
+				Style:    core.Style{Width: core.Pct(100)},
+				Value:    func() string { return d.Get().Codec },
+				OnChange: func(name string) { set(func(v *draft) { v.Codec = name }) },
+				Options: []ui.Option[string]{
+					{Value: "", Label: locales.CodecAuto(cx)},
+					{Value: codec.H264, Label: "H.264"},
+					{Value: codec.HEVC, Label: "HEVC"},
+					{Value: codec.AV1, Label: "AV1"},
 				}}),
 		}}},
 		Footer: []core.Node{

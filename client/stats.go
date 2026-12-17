@@ -167,7 +167,7 @@ func statsOverlay(cx *core.Scope, s *Session, labels SessionLabels) core.Node {
 			row("latency", labels.Latency, func(st Stats) string { return formatMillis(st.Latency) }),
 			row("fps", labels.FrameRate, func(st Stats) string { return fmt.Sprintf("%.0f fps", st.FPS) }),
 			row("bitrate", labels.BitRate, func(st Stats) string { return formatBitRate(st.BitRate) }),
-			row("codec", labels.Codec, func(st Stats) string { return codecName(st.Codec) }),
+			row("codec", labels.Codec, func(st Stats) string { return CodecName(st.Codec) }),
 			row("dropped", labels.Dropped, func(st Stats) string { return strconv.FormatUint(st.Dropped, 10) }),
 		},
 	}
@@ -189,8 +189,9 @@ func formatBitRate(bps float64) string {
 	return fmt.Sprintf("%.0f kbps", bps/1e3)
 }
 
-// codecName writes an FFmpeg codec name as people know it.
-func codecName(codec string) string {
+// CodecName writes an FFmpeg codec name as people know it, such as HEVC
+// for hevc.
+func CodecName(codec string) string {
 	switch codec {
 	case "h264":
 		return "H.264"

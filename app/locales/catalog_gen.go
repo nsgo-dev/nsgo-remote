@@ -61,6 +61,8 @@ var Parameters = map[string][]string{
 	"TransferProgress": {"done", "total"},
 	"TransferFailed":   {"error_"},
 	"CancelTransfer":   {"name", "percent"},
+	"CodecUndecodable": {"codec"},
+	"CodecUnencodable": {"codec"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -82,6 +84,8 @@ type Translation struct {
 	TransferProgress func(done string, total string) string
 	TransferFailed   func(error_ string) string
 	CancelTransfer   func(name string, percent string) string
+	CodecUndecodable func(codec string) string
+	CodecUnencodable func(codec string) string
 }
 
 var supplyMu sync.Mutex
@@ -142,6 +146,8 @@ const (
 	textFrameRate
 	textBitRate
 	textCodec
+	textCodecAuto
+	textNoCommonCodec
 	textDroppedFrames
 	numTexts
 )
@@ -201,25 +207,27 @@ var keyOfText = [numTexts]string{
 	"frameRate",
 	"bitRate",
 	"codec",
+	"codecAuto",
+	"noCommonCodec",
 	"droppedFrames",
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecDropped frames",
+var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecAutomaticThe server and this device have no video codec in common.Dropped frames",
 	[]uint16{
 		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
 		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 9,
 		9, 18, 20, 3, 16, 16, 16, 10, 13, 13, 4, 6, 10, 7, 12, 10,
-		7, 10, 8, 5, 14,
+		7, 10, 8, 5, 9, 57, 14,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码丢帧",
+var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码自动服务端和本设备没有共同支持的视频编码。丢帧",
 	[]uint16{
 		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
 		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 9,
 		6, 21, 21, 6, 15, 18, 18, 12, 15, 12, 6, 6, 12, 9, 15, 12,
-		6, 6, 6, 6, 6,
+		6, 6, 6, 6, 6, 57, 6,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -340,6 +348,12 @@ func Supply(lang string, t Translation) {
 	}
 	if t.CancelTransfer != nil {
 		s.CancelTransfer = t.CancelTransfer
+	}
+	if t.CodecUndecodable != nil {
+		s.CodecUndecodable = t.CodecUndecodable
+	}
+	if t.CodecUnencodable != nil {
+		s.CodecUnencodable = t.CodecUnencodable
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -1071,6 +1085,72 @@ func Codec(cx *core.Scope) string { return textFor(cx, textCodec) }
 
 // Codec is the package's Codec in the language of msgs.
 func (msgs Messages) Codec() string { return msgs.text(textCodec) }
+
+// CodecAuto says "Automatic"
+// in the language the app shows under cx.
+//
+// The codec setting that takes the best both ends have in hardware.
+func CodecAuto(cx *core.Scope) string { return textFor(cx, textCodecAuto) }
+
+// CodecAuto is the package's CodecAuto in the language of msgs.
+func (msgs Messages) CodecAuto() string { return msgs.text(textCodecAuto) }
+
+// CodecUndecodable says "This device can't decode {codec}."
+// in the language the app shows under cx.
+func CodecUndecodable(cx *core.Scope, codec string) string { return For(cx).CodecUndecodable(codec) }
+
+// CodecUndecodable is the package's CodecUndecodable in the language of msgs.
+func (msgs Messages) CodecUndecodable(codec string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.CodecUndecodable(codec))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if s != nil {
+			if f := (*s)[lang].CodecUndecodable; f != nil {
+				return f(codec)
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "This device can't decode " + msgs.arg(codec) + "."
+		case "zh-Hans":
+			return "本设备无法解码 " + codec + "。"
+		}
+	}
+}
+
+// CodecUnencodable says "The server can't encode {codec}."
+// in the language the app shows under cx.
+func CodecUnencodable(cx *core.Scope, codec string) string { return For(cx).CodecUnencodable(codec) }
+
+// CodecUnencodable is the package's CodecUnencodable in the language of msgs.
+func (msgs Messages) CodecUnencodable(codec string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.CodecUnencodable(codec))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if s != nil {
+			if f := (*s)[lang].CodecUnencodable; f != nil {
+				return f(codec)
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "The server can't encode " + msgs.arg(codec) + "."
+		case "zh-Hans":
+			return "服务端无法编码 " + codec + "。"
+		}
+	}
+}
+
+// NoCommonCodec says "The server and this device have no video codec in common."
+// in the language the app shows under cx.
+func NoCommonCodec(cx *core.Scope) string { return textFor(cx, textNoCommonCodec) }
+
+// NoCommonCodec is the package's NoCommonCodec in the language of msgs.
+func (msgs Messages) NoCommonCodec() string { return msgs.text(textNoCommonCodec) }
 
 // DroppedFrames says "Dropped frames"
 // in the language the app shows under cx.
