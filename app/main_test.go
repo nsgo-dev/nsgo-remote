@@ -265,3 +265,71 @@ func testSessionStats(t *testing.T, os core.OS) {
 	app.Key(statsKey)
 	app.WaitFor("id:stats", wait)
 }
+
+// A server of several displays gets a menu of them in the bar and the View
+// menu, which switches the one shown; one of a single display gets none.
+func TestSessionDisplays(t *testing.T) {
+	selected := make(chan string, 4)
+	twin := []wire.DisplayInfo{{ID: "a", Name: "LG", Primary: true}, {ID: "b", Name: "LG"}, {ID: "c", Name: "Built-in"}}
+	app, _ := startSession(t, mac, pipe(func(s net.Conn) {
+		conn, _, err := wire.Open(s, wire.Hello{Codecs: []string{"h264"}, Capabilities: wire.CapDisplays}, wire.DefaultHeartbeats)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.Send(&wire.DisplayList{Displays: twin, Shown: "a"})
+		for {
+			m, err := conn.Receive()
+			if err != nil {
+				return
+			}
+			if m, ok := m.(*wire.SelectDisplay); ok {
+				selected <- m.ID
+				conn.Send(&wire.DisplayList{Displays: twin, Shown: m.ID})
+			}
+		}
+	}), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.WaitFor("id:display", wait)
+	// The menu names the display shown.
+	app.Find("text:LG 1")
+	app.Press("id:display")
+	app.WaitFor("id:display-*", wait)
+	app.Find("text:Built-in")
+	app.Press("id:display-*")
+	if id := receiveID(t, selected); id != client.AllDisplays {
+		t.Errorf("chose %q, want all", id)
+	}
+	app.WaitUntil(wait, func() bool { return !app.Exists("id:display-*") && app.Exists("text:All displays") })
+	app.ChooseMenu("View", "Display", "LG 2")
+	if id := receiveID(t, selected); id != "b" {
+		t.Errorf("chose %q from the View menu, want b", id)
+	}
+	app.WaitFor("text:LG 2", wait)
+}
+
+func receiveID(t *testing.T, c chan string) string {
+	t.Helper()
+	select {
+	case id := <-c:
+		return id
+	case <-time.After(wait):
+		t.Fatal("the server heard no choice")
+		return ""
+	}
+}
+
+func TestSessionOneDisplayNoMenu(t *testing.T) {
+	app, _ := startSession(t, mac, pipe(func(s net.Conn) {
+		conn, _, err := wire.Open(s, wire.Hello{Codecs: []string{"h264"}, Capabilities: wire.CapDisplays}, wire.DefaultHeartbeats)
+		if err != nil {
+			return
+		}
+		conn.Send(&wire.DisplayList{Displays: []wire.DisplayInfo{{ID: "a", Name: "LG", Primary: true}}, Shown: "a"})
+		<-conn.Done()
+	}))
+	app.WaitFor("id:session", wait)
+	app.Advance(100 * time.Millisecond)
+	if app.Exists("id:display") {
+		t.Error("a server of one display has a display menu")
+	}
+}

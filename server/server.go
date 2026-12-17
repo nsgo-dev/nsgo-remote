@@ -1,9 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -132,6 +134,42 @@ type Display interface {
 	Restore() error
 }
 
+// DisplayFollower is an optional interface a Display may implement to follow
+// the view with one display of several, the one a session shows, by the ID
+// Displays lists it under. Without it, only the primary display follows.
+type DisplayFollower interface {
+	// FollowDisplay sets display id's mode closest to a view of width ×
+	// height physical pixels at scale, journaling its old mode before its
+	// first change.
+	FollowDisplay(id string, width, height int, scale float64) error
+}
+
+// AllDisplays is the ID that shows every display at once, side by side as
+// the server's system arranges them.
+const AllDisplays = wire.AllDisplays
+
+// DisplayInfo is one of the server's displays: Width × Height is its mode in
+// physical pixels, and X, Y its place in the picture of all displays.
+type DisplayInfo struct {
+	ID, Name      string
+	X, Y          int
+	Width, Height int
+	Scale         float64
+	Primary       bool
+}
+
+// Displays lists the server's displays and chooses which the session's
+// Capturer, Injector and Cursor show: they share the choice, as the
+// backends of one system do.
+type Displays interface {
+	// Displays returns the displays, by IDs that name them across
+	// processes.
+	Displays() ([]DisplayInfo, error)
+	// Show shows display id, the primary one for "", or every display for
+	// AllDisplays, failing for a display it does not list.
+	Show(id string) error
+}
+
 // Cursor reports the cursor's shape and position.
 type Cursor interface {
 	// Next returns the cursor's state once it changes, or when ctx is done.
@@ -172,6 +210,10 @@ type Config struct {
 	// OnTransfer, when set, hears the progress of each file transfer from
 	// the session's goroutines. It must not block.
 	OnTransfer func(Transfer)
+	// Displays, when set, lets a client list the displays and choose one,
+	// or all; without it, or with a client from before displays, sessions
+	// show the primary display.
+	Displays Displays
 }
 
 type (
@@ -216,6 +258,9 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 	if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
 		caps |= wire.CapPointerDelta
 	}
+	if s.cfg.Displays != nil {
+		caps |= wire.CapDisplays
+	}
 	conn, hello, err := wire.Open(stream, wire.Hello{Codecs: codecs, Capabilities: caps}, wire.DefaultHeartbeats)
 	if err != nil {
 		return err
@@ -256,6 +301,13 @@ type session struct {
 	files    *transfer.Manager
 	clip     *transfer.ClipboardSync
 	clipDone chan struct{}
+
+	// dispMu guards the display shown, by ID or AllDisplays with "" for
+	// the primary one, the last view and the last display list sent.
+	dispMu sync.Mutex
+	shown  string
+	view   wire.View
+	sent   *wire.DisplayList
 }
 
 // end ends the session with err, unless it has already ended.
@@ -314,11 +366,19 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	defer s.setAuthRequester(nil)
 	s.startTransfers(ctx, s.peer)
 	s.srv.cur.Store(s)
+	if s.cfg.Displays != nil {
+		// A session starts on the primary display, whatever the last one
+		// showed.
+		s.cfg.Displays.Show("")
+	}
 	var workers sync.WaitGroup
 	workers.Go(func() { s.receive(view) })
 	workers.Go(func() { s.stream(ctx) })
 	if s.cfg.Cursor != nil {
 		workers.Go(func() { s.cursor(ctx) })
+	}
+	if s.cfg.Displays != nil && s.peer.Has(wire.CapDisplays) {
+		workers.Go(func() { s.watchDisplays(ctx) })
 	}
 	select {
 	case <-ctx.Done():
@@ -379,6 +439,10 @@ func (s *session) receive(view wire.View) {
 			} else if sas, ok := inj.(SASInjector); ok {
 				sas.SendSAS()
 			}
+		case *wire.SelectDisplay:
+			if s.cfg.Displays != nil {
+				s.selectDisplay(m.ID)
+			}
 		case *wire.AuthResponse:
 			s.authMu.Lock()
 			ch := s.authWait
@@ -393,10 +457,127 @@ func (s *session) receive(view wire.View) {
 	}
 }
 
-// follow sets the display for the view. A mode it cannot set leaves the
-// picture at the display's mode, which the client fits to its view.
+// follow sets the display shown for the view. A mode it cannot set leaves
+// the picture at the display's mode, which the client fits to its view.
 func (s *session) follow(v *wire.View) {
-	s.cfg.Display.Follow(int(v.Width), int(v.Height), float64(v.Scale))
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	s.view = *v
+	s.followShown()
+}
+
+// followShown follows the last view with the display shown, and only it:
+// every display keeps its mode while all are shown, so their layout stays
+// the system's. Without Displays, the Display follows with the primary one.
+// The caller holds dispMu.
+func (s *session) followShown() {
+	v := s.view
+	if v.Width == 0 || v.Height == 0 || s.shown == AllDisplays {
+		return
+	}
+	w, h, scale := int(v.Width), int(v.Height), float64(v.Scale)
+	f, ok := s.cfg.Display.(DisplayFollower)
+	if !ok || s.cfg.Displays == nil {
+		if s.shown == "" {
+			s.cfg.Display.Follow(w, h, scale)
+		}
+		return
+	}
+	id := s.shown
+	if id == "" {
+		list, err := s.cfg.Displays.Displays()
+		if err != nil {
+			return
+		}
+		if id = primaryOf(list); id == "" {
+			return
+		}
+	}
+	f.FollowDisplay(id, w, h, scale)
+}
+
+// primaryOf returns the ID of list's primary display, or its first.
+func primaryOf(list []DisplayInfo) string {
+	for _, d := range list {
+		if d.Primary {
+			return d.ID
+		}
+	}
+	if len(list) > 0 {
+		return list[0].ID
+	}
+	return ""
+}
+
+// displayPoll is how often a session lists the displays for a change to
+// tell the client, a time.Duration; tests shorten it.
+var displayPoll atomic.Int64
+
+func init() { displayPoll.Store(int64(time.Second)) }
+
+// selectDisplay shows display id, or all of them, for the client. The
+// display shown before gets back its mode, as the journal kept it, and the
+// new one follows the view. The client hears the displays either way, so a
+// refused choice shows it what is shown.
+func (s *session) selectDisplay(id string) {
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	shown := s.shown
+	if shown == "" || id == "" {
+		// The primary display goes by "" until the client names it.
+		if list, err := s.cfg.Displays.Displays(); err == nil {
+			shown, id = cmp.Or(shown, primaryOf(list)), cmp.Or(id, primaryOf(list))
+		}
+	}
+	if id != shown && s.cfg.Displays.Show(id) == nil {
+		s.cfg.Display.Restore()
+		s.shown = id
+		s.followShown()
+		s.keyframe.Store(true)
+	}
+	s.sendDisplays(true)
+}
+
+// watchDisplays tells the client the displays as the session starts and
+// whenever they change.
+func (s *session) watchDisplays(ctx context.Context) {
+	t := time.NewTicker(time.Duration(displayPoll.Load()))
+	defer t.Stop()
+	for {
+		s.dispMu.Lock()
+		s.sendDisplays(false)
+		s.dispMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// sendDisplays sends the display list when it changed since the last sent,
+// or always. The caller holds dispMu.
+func (s *session) sendDisplays(always bool) {
+	list, err := s.cfg.Displays.Displays()
+	if err != nil {
+		return
+	}
+	m := &wire.DisplayList{Displays: make([]wire.DisplayInfo, 0, len(list)), Shown: s.shown}
+	if m.Shown == "" {
+		m.Shown = primaryOf(list)
+	}
+	for _, d := range list {
+		m.Displays = append(m.Displays, wire.DisplayInfo{
+			ID: d.ID, Name: d.Name, X: int32(d.X), Y: int32(d.Y),
+			Width: uint32(d.Width), Height: uint32(d.Height), Scale: float32(d.Scale), Primary: d.Primary,
+		})
+	}
+	if !always && s.sent != nil && reflect.DeepEqual(s.sent, m) {
+		return
+	}
+	if s.conn.Send(m) == nil {
+		s.sent = m
+	}
 }
 
 // adaptConfig tunes how the stream follows the link; tests shorten it.

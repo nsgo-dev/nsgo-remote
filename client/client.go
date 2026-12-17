@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -85,8 +86,12 @@ type Config struct {
 	// OnClipboardSkip, when set, hears a clipboard copy whose files were
 	// too large to send, from the session's goroutines; it must not block.
 	OnClipboardSkip func(ClipboardSkip)
-	Width, Height   int
-	Scale           float64
+	// OnDisplays, when set, hears the server's displays and the one shown
+	// each time it lists them, from the session's receive worker; it must
+	// not block.
+	OnDisplays    func(DisplayList)
+	Width, Height int
+	Scale         float64
 }
 
 type (
@@ -114,6 +119,9 @@ type Session struct {
 	files *transfer.Manager
 	clip  *transfer.ClipboardSync
 	inbox clipboardInbox
+
+	displayMu sync.Mutex
+	displays  DisplayList
 }
 
 // Connect runs the handshake on stream and starts a session on it, which
@@ -126,7 +134,7 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	hello := wire.Hello{
 		Codecs:       cfg.Decoders.Codecs(),
 		View:         wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
-		Capabilities: wire.CapFiles,
+		Capabilities: wire.CapFiles | wire.CapDisplays,
 	}
 	if cfg.NoClipboard {
 		cfg.Clipboard = ClipboardOff
@@ -321,6 +329,8 @@ func (s *Session) receive() {
 			if p != nil {
 				p.CursorPosition(int(m.X), int(m.Y), m.Visible)
 			}
+		case *wire.DisplayList:
+			s.displayList(m)
 		case *wire.AuthRequest:
 			if s.cfg.OnAuth != nil {
 				s.cfg.OnAuth(AuthRequest{NeedUsername: m.NeedUsername, Message: m.Message})

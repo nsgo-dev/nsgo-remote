@@ -7,6 +7,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/windows"
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -24,6 +25,7 @@ const (
 	keyExtended, keyUp, keyUnicode, keyScanCode = 0x1, 0x2, 0x4, 0x8
 
 	mouseMove, mouseAbsolute = 0x1, 0x8000
+	mouseVirtualDesk         = 0x4000
 	mouseWheel, mouseHWheel  = 0x800, 0x1000
 	mouseXDown, mouseXUp     = 0x80, 0x100
 	xButton1, xButton2       = 1, 2
@@ -112,6 +114,8 @@ type winInjector struct {
 	screenSizeFn    func() (int, int)
 	setCursorPosFn  func(x, y int)
 	nowFn           func() time.Time
+
+	placer
 }
 
 var (
@@ -134,6 +138,22 @@ func New() (server.Injector, error) {
 		return nil, err
 	}
 	return &winInjector{}, nil
+}
+
+// NewShown returns the injector as New does, placing the pointer on what sel
+// shows.
+func NewShown(sel *display.Selector) (server.Injector, error) {
+	in, err := New()
+	if err != nil {
+		return nil, err
+	}
+	switch in := in.(type) {
+	case *hidInjector:
+		in.sel = sel
+	case *winInjector:
+		in.sel = sel
+	}
+	return in, nil
 }
 
 func (in *winInjector) do(fn func()) {
@@ -291,37 +311,42 @@ func (in *winInjector) Text(text string) {
 	})
 }
 
-// Pointer moves the pointer to a pixel of the primary monitor, the picture,
-// and presses and releases the buttons that changed there, in one batch so
-// nothing comes between the move and the clicks.
+// Pointer moves the pointer to a pixel of the picture, on the display it
+// shows, and presses and releases the buttons that changed there, in one
+// batch so nothing comes between the move and the clicks.
 func (in *winInjector) Pointer(x, y int, pressed server.Buttons) {
 	in.do(func() {
 		in.prepare(pressed != in.buttons)
-		w, h := in.screenSize()
-		inputs := pointerInputs(x, y, w, h, in.buttons, pressed, in.cursorHidden())
+		px, py, w, h, ox, oy, virtual := in.place(x, y, in.screenSize)
+		inputs := pointerInputs(px, py, w, h, in.buttons, pressed, in.cursorHidden(), virtual)
 		in.buttons = pressed
 		if in.sendWithRetry(inputs...) == 0 {
 			if w > 0 {
-				x = max(0, min(x, w-1))
+				px = max(0, min(px, w-1))
 			}
 			if h > 0 {
-				y = max(0, min(y, h-1))
+				py = max(0, min(py, h-1))
 			}
-			in.setCursorPos(x, y)
+			in.setCursorPos(ox+px, oy+py)
 		}
 	})
 }
 
 // pointerInputs builds the SendInput batch for moving to (x, y) on a w×h
-// screen and applying button changes. When wakeCursor is true, a 1-pixel
-// relative move precedes the absolute move so Windows unhides a vanished or
-// suppressed cursor before landing on (x, y).
-func pointerInputs(x, y, w, h int, prev, pressed server.Buttons, wakeCursor bool) []input {
+// screen, the virtual desktop when virtual says so, and applying button
+// changes. When wakeCursor is true, a 1-pixel relative move precedes the
+// absolute move so Windows unhides a vanished or suppressed cursor before
+// landing on (x, y).
+func pointerInputs(x, y, w, h int, prev, pressed server.Buttons, wakeCursor, virtual bool) []input {
 	inputs := make([]input, 0, 2+len(buttonFlags))
 	if wakeCursor {
 		inputs = append(inputs, mouse(mouseInput{dx: 1, dy: 0, flags: mouseMove}))
 	}
-	inputs = append(inputs, mouse(mouseInput{dx: absolute(x, w), dy: absolute(y, h), flags: mouseMove | mouseAbsolute}))
+	flags := uint32(mouseMove | mouseAbsolute)
+	if virtual {
+		flags |= mouseVirtualDesk
+	}
+	inputs = append(inputs, mouse(mouseInput{dx: absolute(x, w), dy: absolute(y, h), flags: flags}))
 	return buttonInputs(inputs, prev, pressed)
 }
 

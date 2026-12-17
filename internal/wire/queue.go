@@ -44,17 +44,18 @@ func (q *sendQueue) signal() {
 	}
 }
 
-// push queues a control or input message. A heartbeat, a view or the
-// cursor's shape or position replaces the one of its type still waiting, and
-// a pointer move replaces a waiting move with the same buttons just before
-// it, so their latest state goes without growing the queue. A pointer delta
+// push queues a control or input message. A heartbeat, a view, the
+// display list or the cursor's shape or position replaces the one of its
+// type still waiting, and a pointer move replaces a waiting move with the
+// same buttons just before it, so their latest state goes without growing
+// the queue. A pointer delta
 // adds to one with the same buttons just before it instead, since every
 // delta is motion; nothing merges across a button change.
 func (q *sendQueue) push(m Message) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	switch m.Type() {
-	case TypeHeartbeat, TypeView, TypeCursorShape, TypeCursorPosition:
+	case TypeHeartbeat, TypeView, TypeCursorShape, TypeCursorPosition, TypeDisplayList:
 		for i, w := range q.control {
 			if w.Type() == m.Type() {
 				q.control[i] = m

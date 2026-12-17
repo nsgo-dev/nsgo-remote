@@ -1,6 +1,14 @@
 # Display
 
-The server's display follows the client's view while a session lasts, and returns to its old mode when it ends. Read this before changing how modes are chosen, set or restored.
+The server's display follows the client's view while a session lasts, and returns to its old mode when it ends. Read this before changing how displays are shown, or how modes are chosen, set or restored.
+
+## Choosing a display
+
+The client shows one display at a time, the primary one first, or all of them in one picture. Capture, the cursor and input share the choice, so each places what it handles on the display shown; switching reopens capture and the cursor without ending the session.
+
+All displays are drawn into one picture at their places in the desktop, at the finest display's pixel density, scaled down to what hardware encoders take, at most 4096 pixels a side. A pointer position maps to the display under it, so the cursor and input cross from one display to the next as at the machine. Composing copies each display's frame on the CPU, so this mode costs more than a single display.
+
+Only the display shown follows the client's view; all displays at once follow nothing, since one view cannot fit several displays' modes.
 
 ## Choosing a mode
 
@@ -14,11 +22,15 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 | --- | --- |
 | Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it; the scale stays Windows' own for each size, since setting one writes the registry, so the requested pixel size is scaled by the monitor-to-client DPI ratio to preserve logical UI size |
 | macOS | `CGDisplaySetDisplayMode` on the display's modes, HiDPI ones included; a mode it sets outlives the process, so only the journal restores it |
-| Linux on wlroots | wlr-output-management on the output at the layout's origin, at its own scale or the client's where that divides the mode into whole logical pixels; Hyprland applies a change only as it next draws, so the server nudges the pointer until it does |
-| Linux on X11 | RANDR on the primary output's CRTC, resizing the screen to hold every CRTC; X11 has no scale of an output's own, so only the size follows |
+| Linux on wlroots | wlr-output-management on the output shown, at its own scale or the client's where that divides the mode into whole logical pixels; Hyprland applies a change only as it next draws, so the server nudges the pointer until it does |
+| Linux on X11 | RANDR on the primary output's CRTC, the only display an X11 server shows, resizing the screen to hold every CRTC; X11 has no scale of an output's own, so only the size follows |
 
 ## Restoring
 
-Before the first change in a session, the server writes each display's mode to a journal file. When the session ends, normally or not, it sets them back and deletes the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try.
+Before it first changes a display, the server writes that display's mode to a journal file. Switching to another display, or the session ending normally or not, sets every journaled display back and deletes the journal. A server starting with a journal left behind, after a crash or a killed process, restores it before serving. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try.
 
 A user may change the mode themselves during a session; restoring still sets the journal's mode, as the session began.
+
+## Input on several displays
+
+Each system takes pointer positions in its own desktop space: points on macOS, logical pixels on wlroots, which places a virtual pointer on each output, and the virtual desktop on Windows. Windows' HID driver is assumed to span the virtual desktop as SendInput does; that is untested on more than one monitor.

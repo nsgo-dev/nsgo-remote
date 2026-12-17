@@ -12,7 +12,7 @@ Optional features are capabilities rather than versions: an end sends a feature'
 | --- | --- |
 | Client to server | View size and scale, input events, Secure Attention Sequence (`TypeSAS`), unlock credentials (`TypeAuthResponse`), keyframe requests, heartbeats |
 | Server to client | Encoded access units with their picture size and capture time, cursor shape and position, unlock credential requests (`TypeAuthRequest`), heartbeats, the reason a session ends |
-| Both ways, by capability | Clipboard content, file transfers and their results |
+| Both ways, by capability | Clipboard content, file transfers and their results; the server's displays and the client's choice of one |
 
 Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.
 
@@ -23,7 +23,7 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 ## Send queue
 
 - Input, cursor and control messages go first, ahead of any picture data not yet written.
-- A newer view, cursor shape or position, or heartbeat replaces the one still waiting, so state never piles up; input that piles up past a bound means the stream has stopped, and the session ends.
+- A newer view, display list, cursor shape or position, or heartbeat replaces the one still waiting, so state never piles up; input that piles up past a bound means the stream has stopped, and the session ends.
 - A pointer position replaces the one just before it with the same buttons, and a delta adds to it; neither merges across a button change, so clicks keep their place among the moves.
 - At most one picture frame waits; a newer one replaces it, and the encoder learns that it was dropped.
 - A dropped frame breaks the decoder's references, so the units after a drop are dropped too until a keyframe, which the encoder is asked for. Refreshing only the lost references instead is a goal.
@@ -38,6 +38,10 @@ Both ends send heartbeats that carry the sender's clock and echo the other end's
 ## Input
 
 Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view. A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does. Deltas are the client's mouse motion in its physical pixels, one for one, so a game's sensitivity never changes with the window or the picture's scale.
+
+## Displays
+
+A server with more than one display lists them, with their place in the desktop and the one shown, to a client whose hello asks for it, and again when they change. The client picks one, or all of them as a single picture, mid-session; a server or client from before shows only the primary display. A session starts on the primary, since a display shown in the last may be gone. Pointer positions stay in the picture's pixels whichever is shown, so the server alone maps them onto its desktop.
 
 ## Locked screens
 

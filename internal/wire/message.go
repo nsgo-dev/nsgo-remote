@@ -196,6 +196,9 @@ func newMessage(t Type) Message {
 	if m := newFileMessage(t); m != nil {
 		return m
 	}
+	if m := newDisplayMessage(t); m != nil {
+		return m
+	}
 	return nil
 }
 

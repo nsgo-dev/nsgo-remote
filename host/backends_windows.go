@@ -12,22 +12,34 @@ import (
 
 // backends returns the Windows backends.
 func backends() (server.Config, display.Backend, error) {
-	cap, err := capture.New()
+	sel := display.NewSelector(display.List)
+	// The primary display's capturer, made now so a server without a
+	// desktop fails as it starts, serves its first session.
+	first, err := capture.NewDisplay("")
 	if err != nil {
 		return server.Config{}, nil, err
 	}
+	cap := capture.NewShown(sel, func(id string, lead bool) (server.Capturer, error) {
+		if c := first; c != nil && id == "" {
+			first = nil
+			return c, nil
+		}
+		return capture.NewDisplay(id)
+	})
 	enc, err := encode.New()
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	inj, err := inject.New()
+	inj, err := inject.NewShown(sel)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	cur, err := cursor.New()
-	if err != nil {
+	if _, err := cursor.New(); err != nil {
 		return server.Config{}, nil, err
 	}
+	cur := cursor.NewShown(sel, func(id string, lead bool) (server.Cursor, error) {
+		return cursor.NewDisplay(id)
+	})
 	modes, err := display.New()
 	if err != nil {
 		return server.Config{}, nil, err
@@ -37,6 +49,7 @@ func backends() (server.Config, display.Backend, error) {
 		Encoders: enc,
 		Injector: inj,
 		Cursor:   cur,
+		Displays: shownDisplays{sel},
 		// A clipboard out of reach leaves the session without one.
 		Clipboard: clipboardOrNil(sysclip.New()),
 	}, modes, nil

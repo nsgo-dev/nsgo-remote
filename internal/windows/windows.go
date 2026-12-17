@@ -89,6 +89,16 @@ func ScreenSize() (width, height int) {
 	return int(int32(w)), int(int32(h))
 }
 
+// VirtualScreen returns the bounds of every monitor together on the desktop,
+// in physical pixels.
+func VirtualScreen() (x, y, width, height int) {
+	vx, _, _ := getSystemMetrics.Call(76) // SM_XVIRTUALSCREEN
+	vy, _, _ := getSystemMetrics.Call(77) // SM_YVIRTUALSCREEN
+	w, _, _ := getSystemMetrics.Call(78)  // SM_CXVIRTUALSCREEN
+	h, _, _ := getSystemMetrics.Call(79)  // SM_CYVIRTUALSCREEN
+	return int(int32(vx)), int(int32(vy)), int(int32(w)), int(int32(h))
+}
+
 // CurrentThreadDesktop returns the calling OS thread's desktop handle, which
 // must not be closed by the caller.
 func CurrentThreadDesktop() uintptr {

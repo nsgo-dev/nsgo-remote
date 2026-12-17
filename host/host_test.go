@@ -32,12 +32,16 @@ import (
 const (
 	childServe   = "NSGO_REMOTE_TEST_SERVE"
 	childDisplay = "NSGO_REMOTE_TEST_DISPLAY"
-	childReal    = "NSGO_REMOTE_TEST_REAL"
+	// childDesk names the file of a fake desk of two displays instead.
+	childDesk = "NSGO_REMOTE_TEST_DESK"
+	childReal = "NSGO_REMOTE_TEST_REAL"
 )
 
 func TestMain(m *testing.M) {
 	if _, ok := os.LookupEnv(childServe); ok {
 		switch {
+		case os.Getenv(childDesk) != "":
+			useDesk(os.Getenv(childDesk))
 		case os.Getenv(childDisplay) != "":
 			usePlatform(os.Getenv(childDisplay))
 		case os.Getenv(childReal) == "":

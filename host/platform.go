@@ -28,6 +28,15 @@ type DisplayBackend interface {
 	Set(id string, mode DisplayMode) error
 }
 
+// DisplayFollower is an optional interface a DisplayBackend may implement
+// to follow the view with any display a session shows, by the ID its Modes
+// gives it. Without it, only the primary display follows.
+type DisplayFollower interface {
+	// FollowDisplay sets display id's mode closest to a view of width ×
+	// height physical pixels at scale.
+	FollowDisplay(id string, width, height int, scale float64) error
+}
+
 // platform returns this system's capture, encoders, injection and cursor,
 // and the display modes the journal follows views through. It fails on a
 // system whose capture and encoding are yet to be built.
@@ -61,7 +70,11 @@ func (d displayFromInternal) Modes() (map[string]DisplayMode, error) {
 }
 
 func (d displayFromInternal) Follow(width, height int, scale float64) error {
-	return d.b.Follow(width, height, scale)
+	return d.b.Follow("", width, height, scale)
+}
+
+func (d displayFromInternal) FollowDisplay(id string, width, height int, scale float64) error {
+	return d.b.Follow(id, width, height, scale)
 }
 
 func (d displayFromInternal) Set(id string, mode DisplayMode) error {
@@ -83,8 +96,14 @@ func (d displayToInternal) Modes() (map[string]display.Mode, error) {
 	return out, nil
 }
 
-func (d displayToInternal) Follow(width, height int, scale float64) error {
-	return d.b.Follow(width, height, scale)
+func (d displayToInternal) Follow(id string, width, height int, scale float64) error {
+	if id == "" {
+		return d.b.Follow(width, height, scale)
+	}
+	if f, ok := d.b.(DisplayFollower); ok {
+		return f.FollowDisplay(id, width, height, scale)
+	}
+	return fmt.Errorf("host: the display backend follows only the primary display, not %s", id)
 }
 
 func (d displayToInternal) Set(id string, mode display.Mode) error {
@@ -97,3 +116,28 @@ type noopDisplay struct{}
 
 func (noopDisplay) Follow(int, int, float64) error { return nil }
 func (noopDisplay) Restore() error                 { return nil }
+
+// shownDisplays lists a selector's displays for sessions, each at its place
+// in the picture of all, and shows the one a client chooses.
+type shownDisplays struct{ sel *display.Selector }
+
+func (d shownDisplays) Displays() ([]server.DisplayInfo, error) {
+	list, err := d.sel.List()
+	if err != nil {
+		return nil, err
+	}
+	all, err := display.NewTarget(list, display.AllDisplays)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]server.DisplayInfo, 0, len(list))
+	for _, p := range all.Shown {
+		out = append(out, server.DisplayInfo{
+			ID: p.ID, Name: p.Name, X: p.Place.Min.X, Y: p.Place.Min.Y,
+			Width: p.Width, Height: p.Height, Scale: p.Scale, Primary: p.Primary,
+		})
+	}
+	return out, nil
+}
+
+func (d shownDisplays) Show(id string) error { return d.sel.Show(id) }

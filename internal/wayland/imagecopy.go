@@ -4,6 +4,7 @@ package wayland
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -52,6 +53,12 @@ const (
 // the one the server shows, as Primary chooses, with its name. It reads
 // events, so it must come before another goroutine dispatches them.
 func (c *Conn) PrimaryOutput() (id uint32, name string, err error) {
+	return c.Output("")
+}
+
+// Output binds the compositor's outputs and returns the wl_output of the
+// one named name, the primary one for "", as PrimaryOutput does.
+func (c *Conn) Output(want string) (id uint32, name string, err error) {
 	var ids []uint32
 	var list []Output
 	for _, g := range c.Globals() {
@@ -74,7 +81,13 @@ func (c *Conn) PrimaryOutput() (id uint32, name string, err error) {
 		return 0, "", err
 	}
 	i := Primary(list)
+	if want != "" {
+		i = slices.IndexFunc(list, func(o Output) bool { return o.Name == want })
+	}
 	if i < 0 {
+		if want != "" {
+			return 0, "", fmt.Errorf("wayland: the compositor has no output %s", want)
+		}
 		return 0, "", errNoOutput
 	}
 	return ids[i], list[i].Name, nil

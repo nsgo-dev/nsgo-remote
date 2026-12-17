@@ -45,6 +45,8 @@ type hidInjector struct {
 	sendSASFn      func() error
 	nowFn          func() time.Time
 	sleepFn        func(time.Duration)
+
+	placer
 }
 
 type hidSubmitter interface{ submit([]byte) error }
@@ -114,8 +116,8 @@ func (in *hidInjector) Key(usage Usage, down bool) {
 	}
 }
 
-// Pointer places the absolute mouse at a pixel of the primary monitor,
-// then presses and releases the buttons that changed there on the relative
+// Pointer places the absolute mouse at a pixel of the picture, on the
+// display it shows, then presses and releases the buttons that changed there on the relative
 // mouse, in one write, so the clicks land where it moved.
 func (in *hidInjector) Pointer(x, y int, pressed server.Buttons) {
 	in.mu.Lock()
@@ -126,8 +128,8 @@ func (in *hidInjector) Pointer(x, y int, pressed server.Buttons) {
 		// cursor before it lands.
 		b = pointerReport(b, reportRelative, in.buttons, 1, 0, 0, 0)
 	}
-	w, h := in.screenSize()
-	b = pointerReport(b, reportAbsolute, 0, hidAbsolute(x, w), hidAbsolute(y, h), 0, 0)
+	px, py, w, h, _, _, _ := in.place(x, y, in.screenSize)
+	b = pointerReport(b, reportAbsolute, 0, hidAbsolute(px, w), hidAbsolute(py, h), 0, 0)
 	if pressed != in.buttons {
 		b = pointerReport(b, reportRelative, pressed, 0, 0, 0, 0)
 		in.buttons = pressed

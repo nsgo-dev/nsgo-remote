@@ -63,3 +63,39 @@ func TestWlrModes(t *testing.T) {
 		t.Errorf("Modes() = %v, %v, want %s at %+v", all, err, h.name, cur)
 	}
 }
+
+// TestWlrList lists the outputs as sessions show them, the primary one
+// first.
+func TestWlrList(t *testing.T) {
+	// GNOME and KDE offer no output management.
+	if s, err := open(); err != nil {
+		t.Skip(err)
+	} else {
+		s.conn.Close()
+	}
+	list, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) == 0 || !list[0].Primary {
+		t.Fatalf("outputs %+v, want the primary one first", list)
+	}
+	for _, d := range list {
+		t.Logf("%+v", d)
+		if d.Name == "" || d.Width <= 0 || d.Bounds.W <= 0 {
+			t.Errorf("%s: %+v", d.ID, d)
+		}
+	}
+}
+
+func TestDisplayName(t *testing.T) {
+	for desc, want := range map[string]string{
+		"Dell Inc. DELL U2720Q 1234 (DP-1)": "Dell Inc. DELL U2720Q 1234",
+		"":                                  "DP-1",
+		"Headless output 1":                 "Headless output 1",
+	} {
+		if got := displayName(&head{name: "DP-1", description: desc}); got != want {
+			t.Errorf("%q names %q, want %q", desc, got, want)
+		}
+	}
+}

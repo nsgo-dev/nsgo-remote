@@ -38,16 +38,20 @@ func backends() (server.Config, display.Backend, error) {
 func wlrootsBackends() (server.Config, display.Backend, error) {
 	// A compositor without ext-image-copy-capture's cursor session paints
 	// the cursor into the picture instead.
-	cur, curErr := cursor.New()
-	cap, err := capture.New(curErr != nil)
-	if err != nil {
+	_, curErr := cursor.New()
+	paint := curErr != nil
+	if _, err := capture.New(paint); err != nil {
 		return server.Config{}, nil, err
 	}
+	sel := display.NewSelector(display.List)
+	cap := capture.NewShown(sel, func(id string, lead bool) (server.Capturer, error) {
+		return capture.NewDisplay(paint, id)
+	})
 	enc, err := encode.New()
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	inj, err := inject.New()
+	inj, err := inject.NewShown(sel)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -57,11 +61,14 @@ func wlrootsBackends() (server.Config, display.Backend, error) {
 	}
 	cfg := server.Config{
 		Capturer: cap, Encoders: enc, Injector: inj,
+		Displays: shownDisplays{sel},
 		// A compositor without data control leaves the session without one.
 		Clipboard: clipboardOrNil(sysclip.New()),
 	}
 	if curErr == nil {
-		cfg.Cursor = cur
+		cfg.Cursor = cursor.NewShown(sel, func(id string, lead bool) (server.Cursor, error) {
+			return cursor.NewDisplay(id)
+		})
 	}
 	return cfg, modes, nil
 }

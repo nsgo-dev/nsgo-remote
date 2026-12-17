@@ -18,6 +18,13 @@ var (
 	cgDisplayModeUsableForGUI   func(mode uintptr) bool
 	cgDisplayCreateUUID         func(display uint32) uintptr
 	cfUUIDCreateString          func(alloc, uuid uintptr) uintptr
+	cfDictionaryGetCount        func(dict uintptr) int
+	cfDictionaryGetTypeID       func() uintptr
+	cfDictionaryGetKeysValues   func(dict uintptr, keys, values *uintptr)
+	cgDisplayIsBuiltin          func(display uint32) bool
+	// displayInfo is CoreDisplay's CoreDisplay_DisplayCreateInfoDictionary,
+	// the source of displays' names on Apple silicon; nil where missing.
+	displayInfo func(display uint32) uintptr
 
 	// allModes asks for every mode, the HiDPI ones included, which macOS
 	// otherwise lists only at their low resolution.
@@ -40,6 +47,7 @@ func load() error {
 			"CGDisplayModeGetWidth":              &cgDisplayModeGetWidth,
 			"CGDisplayModeGetRefreshRate":        &cgDisplayModeGetRefreshRate,
 			"CGDisplayModeIsUsableForDesktopGUI": &cgDisplayModeUsableForGUI,
+			"CGDisplayIsBuiltin":                 &cgDisplayIsBuiltin,
 		}, map[string]*uintptr{
 			"kCGDisplayShowDuplicateLowResolutionModes": &showDuplicates,
 		})
@@ -56,8 +64,17 @@ func load() error {
 			loadErr = err
 			return
 		}
-		if loadErr = macos.Bind(cf, map[string]any{"CFUUIDCreateString": &cfUUIDCreateString}, nil); loadErr != nil {
+		if loadErr = macos.Bind(cf, map[string]any{
+			"CFUUIDCreateString":           &cfUUIDCreateString,
+			"CFDictionaryGetCount":         &cfDictionaryGetCount,
+			"CFDictionaryGetTypeID":        &cfDictionaryGetTypeID,
+			"CFDictionaryGetKeysAndValues": &cfDictionaryGetKeysValues,
+		}, nil); loadErr != nil {
 			return
+		}
+		if cd, err := macos.Open("CoreDisplay"); err == nil {
+			// A name is a nicety: without CoreDisplay, displays go by number.
+			macos.Bind(cd, map[string]any{"CoreDisplay_DisplayCreateInfoDictionary": &displayInfo}, nil)
 		}
 		if loadErr = macos.Bind(cs, map[string]any{"CGDisplayCreateUUIDFromDisplayID": &cgDisplayCreateUUID}, nil); loadErr != nil {
 			return
@@ -97,12 +114,96 @@ func (macDisplays) Modes() (map[string]Mode, error) {
 	return modes, nil
 }
 
-// Follow sets the main display's mode, the display sessions show.
-func (macDisplays) Follow(width, height int, scale float64) error {
-	id := macos.CGMainDisplayID()
+// List returns the active displays, the main one first, with their bounds
+// in global points.
+func List() ([]Info, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	ids, err := active()
+	if err != nil {
+		return nil, err
+	}
+	main := macos.CGMainDisplayID()
+	var list []Info
+	for n, id := range ids {
+		m := macos.CGDisplayCopyDisplayMode(id)
+		if m == 0 {
+			continue
+		}
+		mode := modeOf(m)
+		macos.CFRelease(m)
+		b := macos.CGDisplayBounds(id)
+		d := Info{
+			ID: uuid(id), Name: name(id, n), Primary: id == main,
+			Bounds: Rect{b.Origin.X, b.Origin.Y, b.Size.Width, b.Size.Height},
+			Width:  mode.Width, Height: mode.Height, Scale: mode.Scale,
+		}
+		if d.Primary {
+			list = append([]Info{d}, list...)
+		} else {
+			list = append(list, d)
+		}
+	}
+	return list, nil
+}
+
+// DisplayID returns the CGDirectDisplayID of the active display uuid names,
+// the main display's for "".
+func DisplayID(uuidName string) (uint32, bool) {
+	if load() != nil {
+		return 0, false
+	}
+	if uuidName == "" {
+		return macos.CGMainDisplayID(), true
+	}
+	ids, err := active()
+	if err != nil {
+		return 0, false
+	}
+	for _, id := range ids {
+		if uuid(id) == uuidName {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+// name returns the display's product name, as System Settings shows it, or
+// one by its place in the list.
+func name(id uint32, n int) string {
+	if displayInfo != nil {
+		if info := displayInfo(id); info != 0 {
+			defer macos.CFRelease(info)
+			key := macos.CFString("DisplayProductName")
+			names := macos.CFDictionaryGetValue(info, key)
+			macos.CFRelease(key)
+			// The names by locale: any will do, as most displays have one.
+			if names != 0 && macos.CFGetTypeID(names) == cfDictionaryGetTypeID() && cfDictionaryGetCount(names) > 0 {
+				count := cfDictionaryGetCount(names)
+				keys, values := make([]uintptr, count), make([]uintptr, count)
+				cfDictionaryGetKeysValues(names, &keys[0], &values[0])
+				if s := macos.GoString(values[0]); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	if cgDisplayIsBuiltin(id) {
+		return "Built-in Display"
+	}
+	return fmt.Sprintf("Display %d", n+1)
+}
+
+// Follow sets display name's mode, the main display's for "".
+func (macDisplays) Follow(name string, width, height int, scale float64) error {
+	id, ok := DisplayID(name)
+	if !ok {
+		return fmt.Errorf("display: no display %s", name)
+	}
 	cur := macos.CGDisplayCopyDisplayMode(id)
 	if cur == 0 {
-		return errors.New("display: the main display has no mode")
+		return errors.New("display: the display has no mode")
 	}
 	current := modeOf(cur)
 	macos.CFRelease(cur)

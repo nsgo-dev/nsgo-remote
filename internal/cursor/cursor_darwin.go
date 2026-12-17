@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/macos"
 	"github.com/oneo-me/nsgo-remote/internal/rfb"
 	"github.com/oneo-me/nsgo-remote/server"
@@ -53,6 +54,8 @@ const (
 )
 
 type macCursor struct {
+	// display is the UUID of the display followed, the main one for "".
+	display     string
 	mu          sync.Mutex
 	cid         uint32
 	sent        bool
@@ -82,6 +85,16 @@ func NewWithBridge(bridge *rfb.Bridge) (server.Cursor, error) {
 		return nil, err
 	}
 	return &macCursor{cid: cgsMainConnectionID(), bridge: bridge}, nil
+}
+
+// NewDisplay returns the cursor over display id, by its UUID or the main
+// display for "", in its pixels, with bridge for the locked screen when
+// set.
+func NewDisplay(bridge *rfb.Bridge, id string) (server.Cursor, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	return &macCursor{cid: cgsMainConnectionID(), bridge: bridge, display: id}, nil
 }
 
 // Next returns the cursor's state once its position, visibility or shape
@@ -200,8 +213,8 @@ func (c *macCursor) sample() (server.CursorState, bool) {
 	}, true
 }
 
-// cursorPixelPos returns the cursor's position in the main display's
-// physical pixels and whether it lies inside the main display.
+// cursorPixelPos returns the cursor's position in the display's physical
+// pixels and whether it lies inside the display.
 func (c *macCursor) cursorPixelPos() (x, y int, onMain bool) {
 	ev := cgEventCreate(0)
 	if ev == 0 {
@@ -212,9 +225,11 @@ func (c *macCursor) cursorPixelPos() (x, y int, onMain bool) {
 
 	now := time.Now()
 	if c.dispW <= 0 || now.Sub(c.dispChecked) >= displayRefreshInterval {
-		id := macos.CGMainDisplayID()
-		c.dispBounds = macos.CGDisplayBounds(id)
-		c.dispW, c.dispH = macos.PixelSize(id)
+		c.dispBounds, c.dispW, c.dispH = macos.Rect{}, 0, 0
+		if id, ok := display.DisplayID(c.display); ok {
+			c.dispBounds = macos.CGDisplayBounds(id)
+			c.dispW, c.dispH = macos.PixelSize(id)
+		}
 		c.dispChecked = now
 	}
 	return pointToPixel(pt, c.dispBounds, c.dispW, c.dispH)

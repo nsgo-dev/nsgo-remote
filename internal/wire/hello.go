@@ -55,6 +55,11 @@ const (
 	CapServerFiles Capabilities = 1 << 11
 )
 
+// CapDisplays lists the server's displays and switches the one shown, by
+// DisplayList and SelectDisplay. Without it on both ends, the session shows
+// the server's primary display.
+const CapDisplays Capabilities = 1 << 12
+
 // Has reports whether c holds every feature of f.
 func (c Capabilities) Has(f Capabilities) bool { return c&f == f }
 

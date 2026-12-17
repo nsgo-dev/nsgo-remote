@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/windows"
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -65,6 +67,9 @@ type frameSource interface {
 // DuplicateOutput is unavailable, it falls back to GDI capture on the active
 // input desktop while periodically retrying DXGI.
 type winCapturer struct {
+	// display is the ID of the display captured, as display.List names it,
+	// the primary one for "".
+	display string
 	// mu serializes the immediate context between Next and frames' Done.
 	mu   sync.Mutex
 	dup  frameSource
@@ -101,6 +106,31 @@ func New() (server.Capturer, error) {
 		return nil, fmt.Errorf("capture: %w", err)
 	}
 	return &winCapturer{}, nil
+}
+
+// NewDisplay returns the capturer of display id, as display.List names it,
+// the primary display for "".
+func NewDisplay(id string) (server.Capturer, error) {
+	c, err := New()
+	if err != nil {
+		return nil, err
+	}
+	c.(*winCapturer).display = id
+	return c, nil
+}
+
+// target returns the GDI device of the display captured, "" for the
+// primary one, and its bounds on the desktop.
+func (c *winCapturer) target() (device string, x, y, w, h int) {
+	if c.display != "" {
+		list, err := display.List()
+		if i := display.Find(list, c.display); err == nil && i >= 0 && !list[i].Primary {
+			d := list[i]
+			return d.Device, int(d.Bounds.X), int(d.Bounds.Y), d.Width, d.Height
+		}
+	}
+	w, h = c.screenSize()
+	return "", 0, 0, w, h
 }
 
 func (c *winCapturer) now() time.Time {
@@ -163,7 +193,8 @@ func (c *winCapturer) openDuplicate() (frameSource, error) {
 	if c.duplicateFn != nil {
 		return c.duplicateFn()
 	}
-	return duplicate()
+	device, _, _, _, _ := c.target()
+	return duplicate(device)
 }
 
 func (c *winCapturer) screenSize() (int, int) {
@@ -173,11 +204,11 @@ func (c *winCapturer) screenSize() (int, int) {
 	return windows.ScreenSize()
 }
 
-func (c *winCapturer) gdiFrame(w, h int) (*Frame, error) {
+func (c *winCapturer) gdiFrame(x, y, w, h int) (*Frame, error) {
 	if c.gdiFrameFn != nil {
 		return c.gdiFrameFn(w, h)
 	}
-	return screenFrame(w, h)
+	return screenFrame(x, y, w, h)
 }
 
 // Next returns the desktop once it changes, at most about 60 times a
@@ -313,10 +344,10 @@ func (c *winCapturer) step() (*Frame, time.Duration, error) {
 
 // stepGDI captures a frame with GDI on the attached input desktop.
 func (c *winCapturer) stepGDI() (*Frame, time.Duration, error) {
-	w, h := c.screenSize()
+	_, x, y, w, h := c.target()
 	w, h = w&^1, h&^1
 	if w > 0 && h > 0 {
-		if f, err := c.gdiFrame(w, h); err == nil && f != nil {
+		if f, err := c.gdiFrame(x, y, w, h); err == nil && f != nil {
 			return f, 0, nil
 		}
 	}
@@ -427,9 +458,11 @@ func lost(err error) bool {
 type duplication struct {
 	device, context *com
 	dupl            *com
-	// width and height are the picture's, even; rotation and scale are the
-	// output's, scale bringing an HDR desktop back to SDR.
+	// width and height are the picture's, even, at x, y of the desktop;
+	// rotation and scale are the output's, scale bringing an HDR desktop
+	// back to SDR.
 	width, height int
+	x, y          int
 	rotation      uint32
 	scale         float32
 	fresh         bool
@@ -447,14 +480,15 @@ type staging struct {
 	mapped       bool
 }
 
-// duplicate duplicates the primary output, the one at the desktop's origin.
-func duplicate() (_ *duplication, err error) {
+// duplicate duplicates the output of GDI device, the primary one at the
+// desktop's origin for "".
+func duplicate(device string) (_ *duplication, err error) {
 	var factory *com
 	if hr := hresult(callProc(createDXGIFactory1, uintptr(unsafe.Pointer(&iidDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))); hr.failed() {
 		return nil, fmt.Errorf("capture: CreateDXGIFactory1: %w", hr)
 	}
 	defer factory.release()
-	adapter, output, desc, err := primaryOutput(factory)
+	adapter, output, desc, err := findOutput(factory, device)
 	if err != nil {
 		return nil, err
 	}
@@ -469,8 +503,9 @@ func duplicate() (_ *duplication, err error) {
 	}()
 	w, h := int(desc.coords.right-desc.coords.left), int(desc.coords.bottom-desc.coords.top)
 	d.width, d.height = w&^1, h&^1
+	d.x, d.y = int(desc.coords.left), int(desc.coords.top)
 	if d.width <= 0 || d.height <= 0 {
-		return nil, errors.New("capture: the primary output has no desktop")
+		return nil, errors.New("capture: the output has no desktop")
 	}
 	levels := [...]uint32{0xb100, 0xb000} // D3D_FEATURE_LEVEL 11_1 and 11_0
 	hr := hresult(callProc(d3d11CreateDevice, uintptr(unsafe.Pointer(adapter)), 0, 0, createBGRASupport,
@@ -516,9 +551,9 @@ func duplicate() (_ *duplication, err error) {
 	return d, nil
 }
 
-// primaryOutput returns the output at the desktop's origin, its adapter and
-// its description.
-func primaryOutput(factory *com) (adapter, output *com, desc outputDesc, err error) {
+// findOutput returns the output of GDI device, the one at the desktop's
+// origin for "", its adapter and its description.
+func findOutput(factory *com, device string) (adapter, output *com, desc outputDesc, err error) {
 	for i := 0; ; i++ {
 		var a *com
 		if hr := factory.call(factoryEnumAdapters1, uintptr(i), uintptr(unsafe.Pointer(&a))); hr == errNotFound {
@@ -532,12 +567,20 @@ func primaryOutput(factory *com) (adapter, output *com, desc outputDesc, err err
 				break
 			}
 			o.call(outputGetDesc, uintptr(unsafe.Pointer(&desc)))
-			if desc.attached != 0 && desc.coords.left == 0 && desc.coords.top == 0 {
+			if desc.attached == 0 {
+				o.release()
+				continue
+			}
+			if device == "" && desc.coords.left == 0 && desc.coords.top == 0 ||
+				device != "" && strings.EqualFold(syscall.UTF16ToString(desc.name[:]), device) {
 				return a, o, desc, nil
 			}
 			o.release()
 		}
 		a.release()
+	}
+	if device != "" {
+		return nil, nil, desc, fmt.Errorf("capture: no output is %s", device)
 	}
 	return nil, nil, desc, errors.New("capture: no output shows the desktop's origin")
 }
@@ -612,7 +655,7 @@ func (d *duplication) frame(mu *sync.Mutex) (*Frame, error) {
 func (d *duplication) screen() (*Frame, error) {
 	fn := d.screenFn
 	if fn == nil {
-		fn = screenFrame
+		fn = func(w, h int) (*Frame, error) { return screenFrame(d.x, d.y, w, h) }
 	}
 	f, err := fn(d.width, d.height)
 	if err != nil {
@@ -702,9 +745,9 @@ func (d *duplication) close() {
 	}
 }
 
-// screenFrame copies the primary monitor's w × h pixels with GDI, which
+// screenFrame copies the desktop's w × h pixels at x, y with GDI, which
 // leaves the cursor out as duplication does.
-func screenFrame(w, h int) (*Frame, error) {
+func screenFrame(x, y, w, h int) (*Frame, error) {
 	at := time.Now()
 	screen, _, _ := getDC.Call(0)
 	if screen == 0 {
@@ -732,7 +775,7 @@ func screenFrame(w, h int) (*Frame, error) {
 	}
 	old, _, _ := selectObject.Call(mem, dib)
 	const srcCopy = 0x00CC0020
-	ok, _, err := bitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), screen, 0, 0, srcCopy)
+	ok, _, err := bitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), screen, uintptr(x), uintptr(y), srcCopy)
 	selectObject.Call(mem, old)
 	if ok == 0 {
 		deleteObject.Call(dib)

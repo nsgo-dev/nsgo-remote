@@ -5,6 +5,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/windows"
 	"github.com/oneo-me/nsgo-remote/server"
 )
@@ -78,7 +79,7 @@ func TestInputLayout(t *testing.T) {
 
 func TestPointerInputs(t *testing.T) {
 	// Normal visible cursor: only absolute move + button transition.
-	got := pointerInputs(100, 200, 1920, 1080, 0, server.ButtonLeft, false)
+	got := pointerInputs(100, 200, 1920, 1080, 0, server.ButtonLeft, false, false)
 	if len(got) != 2 {
 		t.Fatalf("len(inputs) = %d, want 2", len(got))
 	}
@@ -90,7 +91,7 @@ func TestPointerInputs(t *testing.T) {
 	}
 
 	// Hidden/suppressed cursor: relative wake move precedes absolute move in the same batch.
-	got = pointerInputs(100, 200, 1920, 1080, server.ButtonLeft, 0, true)
+	got = pointerInputs(100, 200, 1920, 1080, server.ButtonLeft, 0, true, false)
 	if len(got) != 3 {
 		t.Fatalf("len(inputs) = %d, want 3", len(got))
 	}
@@ -302,5 +303,33 @@ func TestWinInjectorReleaseAll(t *testing.T) {
 	in.Pointer(100, 200, 0)
 	if len(batches) != 1 || len(batches[0]) != 1 {
 		t.Errorf("after the release, released again or moved with button changes: %+v", batches)
+	}
+}
+
+// With a selector, the pointer lands on the display shown, across the
+// virtual desktop of every monitor.
+func TestPointerOnShownDisplay(t *testing.T) {
+	list := []display.Info{
+		{ID: "a", Primary: true, Bounds: display.Rect{W: 1920, H: 1080}, Width: 1920, Height: 1080},
+		{ID: "b", Bounds: display.Rect{X: -1280, Y: 100, W: 1280, H: 1024}, Width: 1280, Height: 1024},
+	}
+	sel := display.NewSelector(func() ([]display.Info, error) { return list, nil })
+	p := placer{sel: sel, virtualScreenFn: func() (int, int, int, int) { return -1280, 0, 3200, 1124 }}
+	primary := func() (int, int) { return 1920, 1080 }
+	sel.Show("b")
+	if px, py, w, h, ox, oy, virtual := p.place(10, 20, primary); px != 10 || py != 120 || w != 3200 || h != 1124 || ox != -1280 || oy != 0 || !virtual {
+		t.Errorf("b's 10,20 at %d,%d of %dx%d at %d,%d %v", px, py, w, h, ox, oy, virtual)
+	}
+	sel.Show(display.AllDisplays)
+	// The picture of all starts with b, left of the primary display.
+	if px, py, _, _, _, _, _ := p.place(1280+5, 7, primary); px != 1285 || py != 7 {
+		t.Errorf("a's 5,7 at %d,%d", px, py)
+	}
+	if px, py, w, h, _, _, virtual := (placer{}).place(10, 20, primary); px != 10 || py != 20 || w != 1920 || h != 1080 || virtual {
+		t.Errorf("without a selector: %d,%d of %dx%d %v", px, py, w, h, virtual)
+	}
+	in := pointerInputs(1285, 7, 3200, 1124, 0, 0, false, true)
+	if in[0].mi.flags != mouseMove|mouseAbsolute|mouseVirtualDesk {
+		t.Errorf("flags %#x, want the virtual desktop's", in[0].mi.flags)
 	}
 }
