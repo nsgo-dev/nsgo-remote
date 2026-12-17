@@ -1073,3 +1073,46 @@ func TestWindowsMouselookHidesCursor(t *testing.T) {
 	d.PointerDelta(0, 0, 0)
 	visible(true, 0)
 }
+
+// TestWindowsReleaseAfterBrokenStream breaks the stream while the client
+// holds Ctrl and the left button in the edit window: the server releases
+// both, which Windows would otherwise keep down.
+func TestWindowsReleaseAfterBrokenStream(t *testing.T) {
+	s := windowsPC(t)
+	const vkLButton, vkLControl = 0x01, 0xA2
+	down := func(vk uintptr) bool { r, _, _ := getAsyncKeyState.Call(vk); return r&0x8000 != 0 }
+	held := func() (ctrl, left bool) { return down(vkLControl), down(vkLButton) }
+	if ctrl, left := held(); ctrl || left {
+		t.Skipf("Ctrl (%v) or the left button (%v) is already held on this PC", ctrl, left)
+	}
+	e := newEditor(t)
+	// The server injects on this PC, with no picture, so the test needs no
+	// FFmpeg.
+	inj, err := inject.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.New(server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: inj, Display: noopDisplay{}})
+	a, b := net.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), b) }()
+	in := &input{t: t, c: s.connect(t, a, s.before), e: e}
+	target := point{windowX + windowWidth/2, windowY + windowHeight/2}
+	in.click(target, 1, client.ButtonLeft)
+	waitFor(t, "the edit window to come to the front", e.front)
+
+	in.pointer(target, client.ButtonLeft)
+	in.c.Key(inject.KeyLeftCtrl, true)
+	waitFor(t, "Ctrl and the left button to be held", func() bool { ctrl, left := held(); return ctrl && left })
+
+	a.Close()
+	select {
+	case err := <-served:
+		if err == nil {
+			t.Error("Serve returned nil for a broken stream")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session outlived its broken stream")
+	}
+	waitFor(t, "Ctrl and the left button to be released", func() bool { ctrl, left := held(); return !ctrl && !left })
+}

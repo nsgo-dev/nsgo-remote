@@ -78,6 +78,15 @@ type PointerDeltaInjector interface {
 	PointerDelta(dx, dy int, buttons Buttons)
 }
 
+// ReleaseInjector is an optional interface an Injector may implement to
+// release every key and pointer button it pressed and has not released. A
+// session calls it once its input stops, before Serve returns, so a session
+// that ends while the client holds them, as a broken stream, missed
+// heartbeats or a killed client end it, leaves none held on the server.
+type ReleaseInjector interface {
+	ReleaseAll()
+}
+
 // SASInjector is an optional interface an Injector may implement to send the
 // Secure Attention Sequence (Ctrl+Alt+Del).
 type SASInjector interface {
@@ -315,12 +324,16 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	return s.err
 }
 
-// receive follows the view and injects input until the connection ends.
+// receive follows the view and injects input until the connection ends,
+// then releases what the input holds.
 func (s *session) receive(view wire.View) {
+	inj := s.cfg.Injector
+	if r, ok := inj.(ReleaseInjector); ok {
+		defer r.ReleaseAll()
+	}
 	if view.Width > 0 && view.Height > 0 {
 		s.follow(&view)
 	}
-	inj := s.cfg.Injector
 	for {
 		m, err := s.conn.Receive()
 		if err != nil {

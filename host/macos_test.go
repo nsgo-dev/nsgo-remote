@@ -678,3 +678,60 @@ func TestMacOSPointerDelta(t *testing.T) {
 		t.Errorf("20 deltas of 6, -4 pixels moved the pointer from %d,%d to %d,%d, by %d, %d; want about 120, -80", sx, sy, ex, ey, dx, dy)
 	}
 }
+
+// TestMacOSReleaseAfterBrokenStream breaks the stream while the client
+// holds Control and the left button in TextEdit: the server releases both.
+func TestMacOSReleaseAfterBrokenStream(t *testing.T) {
+	s := macOS(t)
+	var (
+		flagsState  func(state int32) uint64
+		buttonState func(state int32, button uint32) bool
+	)
+	if err := macos.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := macos.Bind(macos.CoreGraphics, map[string]any{
+		"CGEventSourceFlagsState":  &flagsState,
+		"CGEventSourceButtonState": &buttonState,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	const hidSystemState, flagControl = 1, 0x40000
+	held := func() (ctrl, left bool) {
+		return flagsState(hidSystemState)&flagControl != 0, buttonState(hidSystemState, 0)
+	}
+	if ctrl, left := held(); ctrl || left {
+		t.Skipf("Control (%v) or the left button (%v) is already held on this Mac", ctrl, left)
+	}
+	textEdit(t, "activate")
+	textEdit(t, "make new document")
+	t.Cleanup(func() { textEdit(t, "close front document saving no") })
+	waitFor(t, "TextEdit to come to the front", func() bool { return frontmost(t) })
+	x, y, _ := window(t)
+
+	// The server injects on this Mac, with no picture, so the test needs no
+	// FFmpeg.
+	inj, err := inject.New()
+	if err != nil {
+		t.Skip(err)
+	}
+	srv := server.New(server.Config{Capturer: capturer{}, Encoders: encoders{}, Injector: inj, Display: noopDisplay{}})
+	a, b := net.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(context.Background(), b) }()
+	in := &input{t: t, c: s.connect(t, a, s.before), scale: s.before.Scale}
+	in.pointer(x, y, client.ButtonLeft)
+	in.c.Key(inject.KeyLeftCtrl, true)
+	waitFor(t, "Control and the left button to be held", func() bool { ctrl, left := held(); return ctrl && left })
+
+	a.Close()
+	select {
+	case err := <-served:
+		if err == nil {
+			t.Error("Serve returned nil for a broken stream")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session outlived its broken stream")
+	}
+	waitFor(t, "Control and the left button to be released", func() bool { ctrl, left := held(); return !ctrl && !left })
+}

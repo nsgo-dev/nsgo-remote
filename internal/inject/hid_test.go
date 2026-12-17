@@ -1,6 +1,9 @@
 package inject
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestUsages checks the constants against HID Usage Tables' keyboard page.
 func TestUsages(t *testing.T) {
@@ -47,5 +50,22 @@ func TestModifiers(t *testing.T) {
 	m.Update(KeyLeftShift, false)
 	if m.Shift() || !m.Has(KeyRightGUI) {
 		t.Errorf("after releasing shift, modifiers %08b", m)
+	}
+}
+
+func TestHeld(t *testing.T) {
+	var h held
+	h.update(KeyLeftCtrl, true)
+	h.update(KeyLeftShift, true)
+	h.update(KeyA, true)
+	h.update(KeyA, true) // a repeat holds it once
+	h.update(KeyLeftShift, false)
+	h.update(KeyB, false) // never pressed
+	h.update(KeyRightAlt, true)
+	if got, want := h.release(), []Usage{KeyRightAlt, KeyA, KeyLeftCtrl}; !slices.Equal(got, want) {
+		t.Errorf("released %#x, want %#x newest first", got, want)
+	}
+	if got := h.release(); len(got) != 0 {
+		t.Errorf("released %#x again, want none", got)
 	}
 }

@@ -52,7 +52,10 @@ var evdevButtons = [...]uint32{0x110, 0x111, 0x112, 0x113, 0x114}
 // libinput reports a mouse's.
 const notchDistance = 15
 
-var _ server.PointerDeltaInjector = (*wlInjector)(nil)
+var (
+	_ server.PointerDeltaInjector = (*wlInjector)(nil)
+	_ server.ReleaseInjector      = (*wlInjector)(nil)
+)
 
 // fallbackKeymap is the US layout, for a seat that offers no keyboard's.
 const fallbackKeymap = `xkb_keymap {
@@ -82,6 +85,7 @@ type wlInjector struct {
 
 	keymap []byte
 	state  *xkbState
+	keys   held
 
 	buttons        server.Buttons
 	wheelX, wheelY int
@@ -258,6 +262,7 @@ func (in *wlInjector) Key(usage Usage, down bool) {
 	if !ok {
 		return
 	}
+	in.keys.update(usage, down)
 	state := uint32(0)
 	if down {
 		state = 1
@@ -400,6 +405,19 @@ func (in *wlInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
 	}
 	in.buttonChanges(pressed)
 	in.conn.Request(in.pointer, vpFrame)
+}
+
+// ReleaseAll releases the buttons and then the keys still held, newest
+// first, which the compositor would otherwise keep down, as the virtual
+// devices outlive the session.
+func (in *wlInjector) ReleaseAll() {
+	if in.buttons != 0 {
+		in.buttonChanges(0)
+		in.conn.Request(in.pointer, vpFrame)
+	}
+	for _, usage := range in.keys.release() {
+		in.Key(usage, false)
+	}
 }
 
 // Wheel scrolls by 120ths of a notch, as discrete notches once they add up

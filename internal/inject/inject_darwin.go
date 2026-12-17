@@ -91,7 +91,10 @@ const (
 // order of Modifiers' bits, which tell left keys from right ones.
 var sideFlags = [8]uint64{0x1, 0x2, 0x20, 0x8, 0x2000, 0x4, 0x40, 0x10}
 
-var _ server.PointerDeltaInjector = (*macInjector)(nil)
+var (
+	_ server.PointerDeltaInjector = (*macInjector)(nil)
+	_ server.ReleaseInjector      = (*macInjector)(nil)
+)
 
 // buttons are the pointer's buttons in CGMouseButton's order.
 var buttons = [...]server.Buttons{server.ButtonLeft, server.ButtonRight, server.ButtonMiddle, server.ButtonBack, server.ButtonForward}
@@ -104,9 +107,12 @@ const notchPoints = 40
 type macInjector struct {
 	source  uintptr
 	mods    Modifiers
+	keys    held
 	buttons server.Buttons
-	at      macos.Point
-	hasAt   bool
+	// rfbButtons are the buttons pressed through Screen Sharing.
+	rfbButtons server.Buttons
+	at         macos.Point
+	hasAt      bool
 	// x and y are the pointer's pixel, for the locked screen's Screen
 	// Sharing, which takes positions only.
 	x, y   int
@@ -225,6 +231,7 @@ func (in *macInjector) post(event uintptr) {
 // Key posts the key with the modifiers the client holds, keeping the flags
 // macOS gives arrow and function keys.
 func (in *macInjector) Key(usage Usage, down bool) {
+	in.keys.update(usage, down)
 	if cli, locked := in.lockedClient(); locked {
 		if cli != nil {
 			cli.Key(usage, down)
@@ -288,6 +295,7 @@ func (in *macInjector) Pointer(x, y int, pressed server.Buttons) {
 	if cli, locked := in.lockedClient(); locked {
 		if cli != nil {
 			cli.Pointer(x, y, pressed)
+			in.rfbButtons = pressed
 		}
 		return
 	}
@@ -356,6 +364,7 @@ func (in *macInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
 			// Its client clamps to the far edges.
 			in.x, in.y = max(0, in.x+dx), max(0, in.y+dy)
 			cli.Pointer(in.x, in.y, pressed)
+			in.rfbButtons = pressed
 		}
 		return
 	}
@@ -387,6 +396,24 @@ func (in *macInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
 		in.move(int64(mx), int64(my))
 	}
 	in.press(pressed)
+}
+
+// ReleaseAll releases the buttons and then the keys still held, newest
+// first: the HID system keeps a button down until its release, and the
+// modifiers' flags would go on to the next session's events.
+func (in *macInjector) ReleaseAll() {
+	if cli, locked := in.lockedClient(); locked {
+		if cli != nil && in.rfbButtons != 0 {
+			cli.Pointer(in.x, in.y, 0)
+		}
+	} else if in.buttons != 0 {
+		in.press(0)
+	}
+	in.rfbButtons = 0
+	for _, usage := range in.keys.release() {
+		in.Key(usage, false)
+	}
+	in.mods = 0
 }
 
 // cursorLocation is where the cursor is, in global points.

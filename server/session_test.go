@@ -394,6 +394,53 @@ func TestPointerDelta(t *testing.T) {
 	})
 }
 
+type releaseInjector struct{ *injector }
+
+func (r releaseInjector) ReleaseAll() { r.events <- "release" }
+
+// TestReleaseAll ends sessions while the client holds a modifier and the
+// left button: the injector releases them after the last input, before
+// Serve returns.
+func TestReleaseAll(t *testing.T) {
+	useHeartbeats(t, fast)
+	for _, tc := range []struct {
+		name string
+		end  func(s *client.Session, stream net.Conn, l *link)
+	}{
+		{"closed", func(s *client.Session, _ net.Conn, _ *link) { s.Close() }},
+		{"broken_stream", func(_ *client.Session, stream net.Conn, _ *link) { stream.Close() }},
+		{"missed_heartbeats", func(_ *client.Session, _ net.Conn, l *link) { l.cut.Store(true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			f.server = server.New(server.Config{
+				Capturer: f.capture, Encoders: f.encoders, Injector: releaseInjector{f.injector},
+				Display: f.display, Cursor: f.cursor,
+			})
+			stream := f.serve()
+			l := newLink(stream)
+			s := f.connect(t, l.client)
+			s.Key(0xE0, true)
+			s.Pointer(10, 20, client.ButtonLeft)
+			for _, want := range []string{"key 0xe0 true", "pointer 10,20 1"} {
+				if got := receive(t, f.injector.events); got != want {
+					t.Errorf("injected %q, want %q", got, want)
+				}
+			}
+			tc.end(s, stream, l)
+			f.ended(t)
+			select {
+			case got := <-f.injector.events:
+				if got != "release" {
+					t.Errorf("injected %q as the session ended, want the release", got)
+				}
+			default:
+				t.Error("Serve returned before the injector released the held input")
+			}
+		})
+	}
+}
+
 type sasInjector struct {
 	*injector
 	sas chan struct{}

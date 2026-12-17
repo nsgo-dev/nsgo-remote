@@ -57,7 +57,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB. Files and folders dropped on the client's view go to the server's drop folder, its user's desktop unless the host names another; the host can also name the folder of clipboard files and adjust each received file, such as giving it the signed-in user as owner ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
 
-**End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server restores every mode in the journal and clears it. A server starting with a journal left behind restores it first.
+**End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server releases the keys and buttons the client held, so none stays down for the user at the machine, then restores every mode in the journal and clears it. A server starting with a journal left behind restores it first.
 
 ## Data and state
 
