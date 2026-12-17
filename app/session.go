@@ -228,6 +228,7 @@ func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *
 		Dial:      func(ctx context.Context) (io.ReadWriteCloser, error) { return openStream(ctx, c) },
 		Decoders:  decoders,
 		Clipboard: c.Clipboard,
+		Codec:     c.Codec,
 		Describe:  func(err error, handshake bool) string { return describe(cx, err, handshake) },
 		Labels: client.SessionLabels{
 			Connecting: locales.Connecting(cx, c.Name),

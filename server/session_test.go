@@ -752,14 +752,32 @@ func TestBusy(t *testing.T) {
 func TestNoCodec(t *testing.T) {
 	f := newFixture()
 	f.decoders.codecs = []string{"vp9"}
-	s := f.connect(t, f.serve())
+	_, err := client.Connect(f.serve(), client.Config{Decoders: f.decoders, Width: 1280, Height: 800, Scale: 2})
+	if !errors.Is(err, client.ErrNoCodec) {
+		t.Errorf("Connect: %v, want %v", err, client.ErrNoCodec)
+	}
 	if err := f.ended(t); err != server.ErrNoCodec {
 		t.Errorf("Serve: %v, want %v", err, server.ErrNoCodec)
 	}
-	<-s.Done()
-	var closed *client.ClosedError
-	if !errors.As(s.Err(), &closed) {
-		t.Errorf("the client's error: %v, want the server's reason", s.Err())
+
+	// A client that leaves the choice to the server, as one before HEVC and
+	// AV1 did, hears its reason.
+	f = newFixture()
+	conn, _, err := wire.Open(f.serve(), wire.Hello{Codecs: []string{"vp9"}}, wire.DefaultHeartbeats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err = conn.Receive(); err != nil {
+			break
+		}
+	}
+	var closed *wire.ClosedError
+	if !errors.As(err, &closed) || closed.Reason != server.ErrNoCodec.Error() {
+		t.Errorf("the client's error: %v, want the server's reason", err)
+	}
+	if err := f.ended(t); err != server.ErrNoCodec {
+		t.Errorf("Serve: %v, want %v", err, server.ErrNoCodec)
 	}
 }
 

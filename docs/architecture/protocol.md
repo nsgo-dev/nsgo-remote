@@ -4,7 +4,7 @@ The protocol runs over one reliable, ordered byte stream the user provides: a pi
 
 ## Shape
 
-Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version, codecs and capabilities, and the session uses what both support. A version neither end can speak to ends the session with a message saying why.
+Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version, codecs and capabilities, and the session uses what both support: the first of the server's codecs the client offers, so both ends choose it without another message. A version neither end can speak to ends the session with a message saying why.
 
 Optional features are capabilities rather than versions: an end sends a feature's messages only to a peer whose hello lists it, so a peer from before the feature keeps working without it. Capabilities come last in the hello, so an end that predates them reads none.
 

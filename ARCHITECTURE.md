@@ -15,7 +15,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/capture` | Frames of the display shown, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlroots ext-image-copy-capture or else wlr-screencopy, the desktop portal's PipeWire stream, and X11 MIT-SHM or else GetImage as DAMAGE reports changes; all displays composed into one picture |
 | `internal/portal` | GNOME and KDE through xdg-desktop-portal: a RemoteDesktop session per server session, its PipeWire stream carrying picture and cursor; input calls wait for replies, as the portal reorders pending ones |
 | `internal/dbus`, `internal/pipewire` | A D-Bus client on the wire protocol, and PipeWire's video streams through libpipewire |
-| `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
+| `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package, offering AV1 and HEVC where hardware encodes them, then H.264 |
 | `internal/adapt` | Following the link with the bit rate and frame rate |
 | `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard, the desktop portal, and XTEST, typing text through spare key codes |
 | `internal/display` | Listing displays and their places, the one shown and how its pixels map onto the desktop, setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
@@ -54,7 +54,7 @@ NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and th
 
 **Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Embedded callers can hand the host any byte stream; it starts the backends on first use and refuses the stream if they fail. Closing the app window keeps the app and its server running in the tray; quitting ends the session and restores the display.
 
-**Connect.** The client dials a saved connection's address over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
+**Connect.** The client dials a saved connection's address over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. The server offers AV1, HEVC and H.264 in that order and the client the ones its hardware decodes, so the session takes the best both have in hardware, else H.264; a connection may force one codec, and the session fails saying which end lacks it. A server that already has a session refuses the new one.
 
 **Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the shown display's mode and sets the closest one it offers; the picture's units carry its new size, and the client fits the picture to its view.
 
@@ -85,6 +85,8 @@ End-to-end latency is measured by `client`'s `TestLatency`, from each picture's 
 | Omarchy's Hyprland in a QEMU VM without VAAPI | the Mac | `libopenh264` | 1920×1080 | 56 fps | 27.3 ms | 39.5 ms |
 
 Each app's client also showed the other two servers, and every display returned to its old mode after its sessions.
+
+On the M1 Max, VideoToolbox's HEVC matched H.264's picture at about half the bit rate: for 1920×1080 of scrolling text beside a moving gradient, 38.6 dB of luma PSNR at 2.7 Mbps against H.264's 39.0 dB at 6.0 Mbps.
 
 Capture, injection and display modes are tested on real machines:
 

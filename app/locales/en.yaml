@@ -85,4 +85,10 @@ latency: Latency
 frameRate: Frame rate
 bitRate: Bit rate
 codec: Codec
+codecAuto:
+  message: Automatic
+  description: The codec setting that takes the best both ends have in hardware.
+codecUndecodable: "This device can't decode {codec}."
+codecUnencodable: "The server can't encode {codec}."
+noCommonCodec: The server and this device have no video codec in common.
 droppedFrames: Dropped frames

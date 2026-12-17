@@ -68,10 +68,10 @@ func TestStatsFormatting(t *testing.T) {
 		{formatBitRate(0), "0 kbps"},
 		{formatBitRate(640e3), "640 kbps"},
 		{formatBitRate(12.34e6), "12.3 Mbps"},
-		{codecName("h264"), "H.264"},
-		{codecName("hevc"), "HEVC"},
-		{codecName("av1"), "AV1"},
-		{codecName(""), "–"},
+		{CodecName("h264"), "H.264"},
+		{CodecName("hevc"), "HEVC"},
+		{CodecName("av1"), "AV1"},
+		{CodecName(""), "–"},
 	} {
 		if c.got != c.want {
 			t.Errorf("got %q, want %q", c.got, c.want)
