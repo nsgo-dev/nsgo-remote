@@ -587,6 +587,89 @@ func paint(t *testing.T, x, y, size int, color func(i int) uint32) {
 	time.Sleep(settle)
 }
 
+var (
+	initTouchInjection = user32.NewProc("InitializeTouchInjection")
+	injectTouchInput   = user32.NewProc("InjectTouchInput")
+	getCursorInfo      = user32.NewProc("GetCursorInfo")
+)
+
+// pointerTouchInfo is POINTER_TOUCH_INFO with the POINTER_INFO it starts with.
+type pointerTouchInfo struct {
+	pointerType, pointerID, frameID, pointerFlags uint32
+	sourceDevice, hwndTarget                      uintptr
+	pixel, himetric, pixelRaw, himetricRaw        point
+	time, historyCount                            uint32
+	inputData                                     int32
+	keyStates                                     uint32
+	performanceCount                              uint64
+	buttonChangeType                              int32
+	_                                             int32 // POINTER_INFO's padding
+	touchFlags, touchMask                         uint32
+	contact, contactRaw                           [4]int32
+	orientation, pressure                         uint32
+}
+
+// suppressCursor taps a window of its own with injected touch, after which
+// Windows reports the cursor as CURSOR_SUPPRESSED with no handle until the
+// mouse moves, the state in which #47's sessions never showed the cursor.
+func suppressCursor(t *testing.T) {
+	t.Helper()
+	const (
+		x, y, size                            = 400, 200, 40
+		ptTouch, feedbackNone                 = 2, 3 // PT_TOUCH, TOUCH_FEEDBACK_NONE
+		inRange, inContact                    = 0x2, 0x4
+		pointerDown, pointerUpdate, pointerUp = 0x10000, 0x20000, 0x40000
+		cursorSuppressed                      = 0x2 // CURSOR_SUPPRESSED
+	)
+	if n := unsafe.Sizeof(pointerTouchInfo{}); n != 144 {
+		t.Fatalf("pointerTouchInfo is %d bytes, POINTER_TOUCH_INFO 144", n)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	name, _ := syscall.UTF16PtrFromString("STATIC")
+	hwnd, _, err := createWindowEx.Call(wsExTopmost|wsExToolWindow|wsExNoActivate,
+		uintptr(unsafe.Pointer(name)), 0, wsPopup|wsVisible, x, y, size, size, 0, 0, 0, 0)
+	if hwnd == 0 {
+		t.Fatalf("creating the window to touch: %v", err)
+	}
+	defer destroyWindow.Call(hwnd)
+	pump := func() {
+		var msg [48]byte
+		for {
+			if ok, _, _ := peekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmRemove); ok == 0 {
+				return
+			}
+			dispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		}
+	}
+	pump()
+	time.Sleep(settle)
+	if r, _, err := initTouchInjection.Call(1, feedbackNone); r == 0 {
+		t.Fatalf("InitializeTouchInjection: %v", err)
+	}
+	at := point{x + size/2, y + size/2}
+	for _, flags := range []uint32{pointerDown | inRange | inContact, pointerUpdate | inRange | inContact, pointerUp} {
+		ti := pointerTouchInfo{pointerType: ptTouch, pointerFlags: flags, pixel: at,
+			contact: [4]int32{at.X - 2, at.Y - 2, at.X + 2, at.Y + 2}}
+		if r, _, err := injectTouchInput.Call(1, uintptr(unsafe.Pointer(&ti))); r == 0 {
+			t.Fatalf("InjectTouchInput(%#x): %v", flags, err)
+		}
+		pump()
+		time.Sleep(30 * time.Millisecond)
+	}
+	var ci struct {
+		size, flags uint32
+		cursor      uintptr
+		at          point
+	}
+	waitFor(t, "touch to suppress the cursor", func() bool {
+		pump()
+		ci.size = uint32(unsafe.Sizeof(ci))
+		r, _, _ := getCursorInfo.Call(uintptr(unsafe.Pointer(&ci)))
+		return r != 0 && ci.flags&cursorSuppressed != 0
+	})
+}
+
 // near reports whether c is within a few levels of r, g, b, the error H.264
 // and the range conversions leave in a flat area.
 func near(c color.RGBA, r, g, b uint8) bool {
@@ -597,6 +680,9 @@ func near(c color.RGBA, r, g, b uint8) bool {
 func TestWindowsStreamAndCursor(t *testing.T) {
 	s := windowsPC(t)
 	paint(t, swatchX, swatchY, swatchSize, func(int) uint32 { return swatchB<<16 | swatchG<<8 | swatchR })
+	// The session starts with the cursor suppressed, as after touch or pen
+	// input, so it must still send the cursor and show it once moved.
+	suppressCursor(t)
 	cmd, stream := childEnv(t, "LOCALAPPDATA="+s.home, childReal+"=1")
 	p := &streamPresenter{sample: image.Pt(swatchX+swatchSize/2, swatchY+swatchSize/2)}
 	c, err := client.Connect(stream, client.Config{

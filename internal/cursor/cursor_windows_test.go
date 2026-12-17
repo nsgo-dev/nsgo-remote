@@ -89,24 +89,45 @@ func TestWinCursorSample(t *testing.T) {
 	arrowShape := &server.CursorShape{Width: 1, Height: 1, Pixels: []byte{255, 255, 255, 255}}
 	ibeamShape := &server.CursorShape{Width: 1, Height: 1, Pixels: []byte{0, 0, 0, 255}}
 
-	t.Run("suppressed_and_null_handle_fallback", func(t *testing.T) {
+	// Issue #47: after touch or pen input, Windows reports the cursor as
+	// CURSOR_SUPPRESSED with no handle. Read as hidden and shapeless, a
+	// session starting then sent neither a shape nor a visible cursor,
+	// even once the injected pointer showed it again.
+	t.Run("session_starts_with_touch_suppressed_cursor", func(t *testing.T) {
+		info := cursorInfo{flags: cursorSuppressed, x: 1050, y: 550}
 		cur := &winCursor{
-			screenSizeFn: func() (int, int) { return 1920, 1080 },
-			loadArrowFn:  func() uintptr { return arrow },
+			screenSizeFn:    func() (int, int) { return 1280, 800 },
+			loadArrowFn:     func() uintptr { return arrow },
+			attachDesktopFn: func() (string, bool, error) { return "Default", false, nil },
 			readShapeFn: func(h uintptr) *server.CursorShape {
 				if h == arrow {
 					return arrowShape
 				}
 				return nil
 			},
-			cursorInfoFn: func() (cursorInfo, bool) {
-				return cursorInfo{flags: cursorSuppressed, cursor: 0, x: 50, y: 60}, true
-			},
+			cursorInfoFn: func() (cursorInfo, bool) { return info, true },
 		}
-		st, ok := cur.sample()
-		if !ok || !st.Visible || st.X != 50 || st.Y != 60 || st.Shape != arrowShape {
-			t.Fatalf("sample = (%+v, %v), want visible arrow at (50,60)", st, ok)
+		ctx, cancel := context.WithCancel(context.Background())
+		if st, err := cur.Next(ctx); err != nil || !st.Visible || st.X != 1050 || st.Y != 550 || st.Shape != arrowShape {
+			t.Fatalf("first Next = (%+v, %v), want a visible arrow at (1050,550)", st, err)
 		}
+		// The injected move shows the cursor at the client's pointer.
+		info = cursorInfo{flags: cursorShowing, cursor: arrow, x: 260, y: 260}
+		if st, err := cur.Next(ctx); err != nil || !st.Visible || st.X != 260 || st.Y != 260 || st.Shape != nil {
+			t.Fatalf("Next after the move = (%+v, %v), want visible at (260,260) with no new shape", st, err)
+		}
+		cancel()
+		if _, err := cur.Next(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Next after the session = %v, want context.Canceled", err)
+		}
+		// The next session gets the still cursor's shape and position at once.
+		ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if st, err := cur.Next(ctx); err != nil || !st.Visible || st.X != 260 || st.Y != 260 || st.Shape != arrowShape {
+			t.Fatalf("first Next of the next session = (%+v, %v), want a visible arrow at (260,260)", st, err)
+		}
+		cancel()
+		cur.Next(ctx)
 	})
 
 	// A game hiding the cursor with SetCursor(NULL), as in WM_SETCURSOR
