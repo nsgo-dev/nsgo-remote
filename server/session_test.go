@@ -347,6 +347,53 @@ func TestSession(t *testing.T) {
 	}
 }
 
+type deltaInjector struct{ *injector }
+
+func (d deltaInjector) PointerDelta(dx, dy int, b server.Buttons) {
+	d.events <- fmt.Sprintf("delta %d,%d %d", dx, dy, b)
+}
+
+func TestPointerDelta(t *testing.T) {
+	t.Run("injector_without_deltas", func(t *testing.T) {
+		f := newFixture()
+		s := f.connect(t, f.serve())
+		if s.CanPointerDelta() {
+			t.Error("the client may send deltas to a server whose injector takes none")
+		}
+		if err := s.PointerDelta(1, 2, 0); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("PointerDelta to a server without them: %v", err)
+		}
+		s.Close()
+		f.ended(t)
+	})
+
+	t.Run("in_order_with_moves_and_buttons", func(t *testing.T) {
+		f := newFixture()
+		f.server = server.New(server.Config{
+			Capturer: f.capture, Encoders: f.encoders, Injector: deltaInjector{f.injector},
+			Display: f.display, Cursor: f.cursor,
+		})
+		s := f.connect(t, f.serve())
+		if !s.CanPointerDelta() {
+			t.Fatal("the server did not announce deltas")
+		}
+		s.Pointer(10, 20, client.ButtonRight)
+		s.PointerDelta(-3, 4, client.ButtonRight)
+		s.PointerDelta(0, 0, client.ButtonRight|client.ButtonLeft)
+		s.PointerDelta(5, 0, client.ButtonLeft)
+		s.Pointer(11, 20, 0)
+		for _, want := range []string{"pointer 10,20 2", "delta -3,4 2", "delta 0,0 3", "delta 5,0 1", "pointer 11,20 0"} {
+			if got := receive(t, f.injector.events); got != want {
+				t.Errorf("injected %q, want %q", got, want)
+			}
+		}
+		s.Close()
+		if err := f.ended(t); err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	})
+}
+
 type sasInjector struct {
 	*injector
 	sas chan struct{}

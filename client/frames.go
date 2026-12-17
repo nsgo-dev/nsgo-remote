@@ -162,7 +162,10 @@ type cursorSnapshot struct {
 	hotY    int
 	x, y    int
 	visible bool
-	seq     uint64
+	// hidden says the server reported its cursor hidden, as a game does
+	// while it turns the camera.
+	hidden bool
+	seq    uint64
 }
 
 func (fs *frameStore) cursor() cursorSnapshot {
@@ -178,6 +181,7 @@ func (fs *frameStore) cursor() cursorSnapshot {
 		x:       fs.cursorX,
 		y:       fs.cursorY,
 		visible: fs.cursorVisible && fs.cursorHasPos && fs.cursorImg != nil,
+		hidden:  fs.cursorHasPos && !fs.cursorVisible,
 		seq:     fs.cursorSeq,
 	}
 }

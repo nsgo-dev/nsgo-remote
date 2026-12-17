@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -633,5 +634,47 @@ func TestMacOSStream60FPS(t *testing.T) {
 
 	if fps < 55 {
 		t.Errorf("decoded frame rate = %.1f fps, want ~60 fps (>= 55)", fps)
+	}
+}
+
+// TestMacOSPointerDelta moves the visible pointer by deltas: it lands as
+// far from where it was as the deltas add up to, buttons and all.
+func TestMacOSPointerDelta(t *testing.T) {
+	s := macOS(t)
+	inj, err := inject.New()
+	if err != nil {
+		t.Skip(err)
+	}
+	cur, err := cursor.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ok := inj.(server.PointerDeltaInjector)
+	if !ok {
+		t.Fatal("the macOS injector takes no deltas")
+	}
+	at := func() (int, int) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		var x, y int
+		for {
+			st, err := cur.Next(ctx)
+			if err != nil {
+				return x, y
+			}
+			x, y = st.X, st.Y
+		}
+	}
+	x0, y0 := s.before.Width/2, s.before.Height/2
+	inj.Pointer(x0, y0, 0)
+	time.Sleep(100 * time.Millisecond)
+	sx, sy := at()
+	for range 20 {
+		d.PointerDelta(6, -4, 0)
+	}
+	time.Sleep(100 * time.Millisecond)
+	ex, ey := at()
+	if dx, dy := ex-sx, ey-sy; math.Abs(float64(dx-120)) > 2 || math.Abs(float64(dy+80)) > 2 {
+		t.Errorf("20 deltas of 6, -4 pixels moved the pointer from %d,%d to %d,%d, by %d, %d; want about 120, -80", sx, sy, ex, ey, dx, dy)
 	}
 }

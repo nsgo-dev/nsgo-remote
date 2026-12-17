@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"reflect"
 	"strings"
@@ -42,7 +43,7 @@ func open(t *testing.T, hb Heartbeats) (client, server *Conn) {
 
 func everyMessage() []Message {
 	return []Message{
-		&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264", "hevc"}, View: View{Width: 2560, Height: 1600, Scale: 2}},
+		&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264", "hevc"}, View: View{Width: 2560, Height: 1600, Scale: 2}, Capabilities: CapPointerDelta},
 		&Bye{Reason: "closed"},
 		&Heartbeat{Time: 3, Echo: 2, Held: 1},
 		&View{Width: 1920, Height: 1080, Scale: 1.25},
@@ -57,6 +58,7 @@ func everyMessage() []Message {
 		&SAS{},
 		&AuthRequest{NeedUsername: true, Message: "Authentication failed"},
 		&AuthResponse{Username: "alice", Password: "secret"},
+		&PointerDelta{DX: -3, DY: 70000, Buttons: ButtonRight},
 	}
 }
 
@@ -115,6 +117,29 @@ func TestSASTypeBackwardCompatible(t *testing.T) {
 	}
 }
 
+func TestHelloCapabilitiesCompatible(t *testing.T) {
+	if TypePointerDelta != 16 {
+		t.Fatalf("TypePointerDelta = %d, want 16", TypePointerDelta)
+	}
+	// A hello of a build before capabilities ends after its view.
+	old := &Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264"}, View: View{Width: 8, Height: 6, Scale: 1}}
+	payload := marshal(old)
+	payload = payload[:len(payload)-1]
+	m, err := unmarshal(TypeHello, payload)
+	if err != nil {
+		t.Fatalf("a hello without capabilities: %v", err)
+	}
+	if !reflect.DeepEqual(m, old) {
+		t.Errorf("a hello without capabilities: %+v, want %+v", m, old)
+	}
+	// What an older build reads of a newer hello: everything up to the view,
+	// ignoring the capabilities after it.
+	cut := marshal(&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264"}, Capabilities: CapPointerDelta})
+	if cut[len(cut)-1] != byte(CapPointerDelta) {
+		t.Errorf("capabilities do not follow the view: %x", cut)
+	}
+}
+
 func TestFrameLimits(t *testing.T) {
 	huge := binary.BigEndian.AppendUint32([]byte{byte(TypeAccessUnit)}, maxFrame+1)
 	if _, _, err := newFrameReader(bytes.NewReader(huge)).next(); !errors.Is(err, errTooLarge) {
@@ -135,7 +160,7 @@ func TestHandshake(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		c, remote, err := Open(b, Hello{Codecs: []string{"hevc", "h264"}}, fast)
+		c, remote, err := Open(b, Hello{Codecs: []string{"hevc", "h264"}, Capabilities: CapPointerDelta}, fast)
 		done <- result{c, remote, err}
 	}()
 	client, remote, err := Open(a, Hello{Codecs: []string{"h264"}, View: View{Width: 800, Height: 600, Scale: 2}}, fast)
@@ -156,6 +181,9 @@ func TestHandshake(t *testing.T) {
 	}
 	if want := (View{Width: 800, Height: 600, Scale: 2}); r.remote.View != want {
 		t.Errorf("the server heard view %+v, want %+v", r.remote.View, want)
+	}
+	if remote.Capabilities != CapPointerDelta || r.remote.Capabilities != 0 {
+		t.Errorf("capabilities heard %b and %b, want %b and 0", remote.Capabilities, r.remote.Capabilities, CapPointerDelta)
 	}
 	if c, ok := ChooseCodec(remote.Codecs, r.remote.Codecs); !ok || c != "h264" {
 		t.Errorf("ChooseCodec = %q, %v; want h264", c, ok)
@@ -461,6 +489,35 @@ func TestSendQueueCoalesces(t *testing.T) {
 		if m := q.pop(true); !reflect.DeepEqual(m, w) {
 			t.Errorf("popped %+v, want %+v", m, w)
 		}
+	}
+	// Deltas with the same buttons add up; a button change, a move or a key
+	// between them keeps them apart and in order.
+	q.push(&PointerDelta{DX: 1, DY: -2})
+	q.push(&PointerDelta{DX: 3, DY: -4})
+	q.push(&PointerDelta{DX: 5, Buttons: ButtonRight})
+	q.push(&PointerDelta{DX: 7, DY: 1, Buttons: ButtonRight})
+	q.push(&Key{Usage: 4, Down: true})
+	q.push(&PointerDelta{DX: 1, Buttons: ButtonRight})
+	q.push(&Pointer{X: 9, Buttons: ButtonRight})
+	q.push(&PointerDelta{DY: 2, Buttons: ButtonRight})
+	q.push(&PointerDelta{DX: math.MaxInt32, Buttons: ButtonRight})
+	q.push(&PointerDelta{})
+	want = []Message{
+		&PointerDelta{DX: 4, DY: -6},
+		&PointerDelta{DX: 12, DY: 1, Buttons: ButtonRight},
+		&Key{Usage: 4, Down: true},
+		&PointerDelta{DX: 1, Buttons: ButtonRight},
+		&Pointer{X: 9, Buttons: ButtonRight},
+		&PointerDelta{DX: math.MaxInt32, DY: 2, Buttons: ButtonRight},
+		&PointerDelta{},
+	}
+	for _, w := range want {
+		if m := q.pop(true); !reflect.DeepEqual(m, w) {
+			t.Errorf("popped %+v, want %+v", m, w)
+		}
+	}
+	if m := q.pop(true); m != nil {
+		t.Errorf("popped %+v after the last", m)
 	}
 	for range maxControl {
 		q.push(&Key{})

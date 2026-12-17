@@ -67,11 +67,17 @@ type wirePeer struct {
 
 func connectPipe(t *testing.T, dec Decoders, cfg Config) (*Session, *wirePeer) {
 	t.Helper()
+	return connectPipeCaps(t, dec, cfg, 0)
+}
+
+// connectPipeCaps connects to a server announcing caps.
+func connectPipeCaps(t *testing.T, dec Decoders, cfg Config, caps wire.Capabilities) (*Session, *wirePeer) {
+	t.Helper()
 	a, b := net.Pipe()
 	peerCh := make(chan *wire.Conn, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		conn, _, err := wire.Open(b, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+		conn, _, err := wire.Open(b, wire.Hello{Codecs: []string{"h264"}, Capabilities: caps}, wire.DefaultHeartbeats)
 		if err != nil {
 			errCh <- err
 			return
@@ -460,7 +466,7 @@ func TestKeyframeRequestOnFailureAndDrop(t *testing.T) {
 
 func isInputMsg(m wire.Message) bool {
 	switch m.(type) {
-	case *wire.Pointer, *wire.Key, *wire.Text, *wire.Wheel:
+	case *wire.Pointer, *wire.PointerDelta, *wire.Key, *wire.Text, *wire.Wheel:
 		return true
 	}
 	return false

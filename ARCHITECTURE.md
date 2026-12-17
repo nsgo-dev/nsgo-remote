@@ -49,7 +49,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Stream.** Capture delivers the newest frame when the screen changes; the encoder turns it into an access unit tuned for latency, with no B-frames. A frame the send queue cannot take yet is replaced by the next one. When the client's decoder fails or frames were dropped, it asks for a keyframe.
 
-**Input.** The client view turns keys into physical key codes and typed text, and touches into mouse actions. The server injects them into its session in order.
+**Input.** The client view turns keys into physical key codes and typed text, touches into mouse actions, and the mouse into positions or, while a game hides the server's cursor, motion. The server injects them into its session in order.
 
 **End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server restores every mode in the journal and clears it. A server starting with a journal left behind restores it first.
 

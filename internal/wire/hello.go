@@ -18,14 +18,26 @@ const (
 const magic = "NSGR"
 
 // Hello opens a session from each end: the versions it speaks, the codecs it
-// supports in its order of preference, and, from the client, its view. Its
-// magic and versions come first in every version, so any version can read
-// them; what follows is the lowest version's.
+// supports in its order of preference, from the client its view, and the
+// capabilities it has. Its magic and versions come first in every version,
+// so any version can read them; what follows is the lowest version's.
 type Hello struct {
 	MinVersion, MaxVersion uint16
 	Codecs                 []string
 	View                   View
+	// Capabilities follow the view, so an end that predates them reads none
+	// and the other ignores them.
+	Capabilities Capabilities
 }
+
+// Capabilities are optional features of one end, which the other uses only
+// when announced, so ends of one version need not have the same.
+type Capabilities uint64
+
+const (
+	// CapPointerDelta says the server injects PointerDelta.
+	CapPointerDelta Capabilities = 1 << iota
+)
 
 func (m *Hello) appendTo(b []byte) []byte {
 	b = append(b, magic...)
@@ -35,7 +47,8 @@ func (m *Hello) appendTo(b []byte) []byte {
 	for _, c := range m.Codecs {
 		b = appendString(b, c)
 	}
-	return m.View.appendTo(b)
+	b = m.View.appendTo(b)
+	return binary.AppendUvarint(b, uint64(m.Capabilities))
 }
 
 func (m *Hello) decode(d *decoder) {
@@ -58,6 +71,7 @@ func (m *Hello) decode(d *decoder) {
 		m.Codecs = append(m.Codecs, d.string())
 	}
 	m.View.decode(d)
+	m.Capabilities = Capabilities(d.optionalUvarint())
 }
 
 // version returns the highest version both hellos speak.

@@ -113,7 +113,10 @@ type winInjector struct {
 	nowFn           func() time.Time
 }
 
-var _ server.SASInjector = (*winInjector)(nil)
+var (
+	_ server.SASInjector          = (*winInjector)(nil)
+	_ server.PointerDeltaInjector = (*winInjector)(nil)
+)
 
 // New returns the injector into this session, which must have the signed-in
 // user's desktop.
@@ -312,6 +315,35 @@ func pointerInputs(x, y, w, h int, prev, pressed server.Buttons, wakeCursor bool
 		inputs = append(inputs, mouse(mouseInput{dx: 1, dy: 0, flags: mouseMove}))
 	}
 	inputs = append(inputs, mouse(mouseInput{dx: absolute(x, w), dy: absolute(y, h), flags: mouseMove | mouseAbsolute}))
+	return buttonInputs(inputs, prev, pressed)
+}
+
+// PointerDelta moves the pointer by dx, dy as a mouse does, without
+// MOUSEEVENTF_ABSOLUTE, so raw input reads the delta itself rather than the
+// distance from where a game warped its hidden cursor, then presses and
+// releases the buttons that changed, in one batch.
+func (in *winInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
+	in.do(func() {
+		in.prepare(pressed != in.buttons)
+		inputs := deltaInputs(dx, dy, in.buttons, pressed)
+		in.buttons = pressed
+		in.sendWithRetry(inputs...)
+	})
+}
+
+// deltaInputs builds the SendInput batch for a relative move of dx, dy and
+// the button changes after it. Unlike pointerInputs it never wakes the
+// cursor, whose hiding is the game's.
+func deltaInputs(dx, dy int, prev, pressed server.Buttons) []input {
+	inputs := make([]input, 0, 1+len(buttonFlags))
+	if dx != 0 || dy != 0 {
+		inputs = append(inputs, mouse(mouseInput{dx: int32(dx), dy: int32(dy), flags: mouseMove}))
+	}
+	return buttonInputs(inputs, prev, pressed)
+}
+
+// buttonInputs appends the presses and releases from prev to pressed.
+func buttonInputs(inputs []input, prev, pressed server.Buttons) []input {
 	changed := pressed ^ prev
 	for _, b := range buttonFlags {
 		if changed&b.button == 0 {

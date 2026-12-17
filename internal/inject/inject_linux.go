@@ -19,6 +19,7 @@ const (
 
 	outputGeometry = 0
 	outputMode     = 1
+	outputScale    = 3
 	outputName     = 4
 
 	vkCreate    = 0
@@ -28,6 +29,7 @@ const (
 
 	vpCreate           = 0
 	vpCreateWithOutput = 2
+	vpMotion           = 0
 	vpMotionAbsolute   = 1
 	vpButton           = 2
 	vpAxis             = 3
@@ -49,6 +51,8 @@ var evdevButtons = [...]uint32{0x110, 0x111, 0x112, 0x113, 0x114}
 // notchDistance is how far a wheel notch scrolls in wl_pointer's units, as
 // libinput reports a mouse's.
 const notchDistance = 15
+
+var _ server.PointerDeltaInjector = (*wlInjector)(nil)
 
 // fallbackKeymap is the US layout, for a seat that offers no keyboard's.
 const fallbackKeymap = `xkb_keymap {
@@ -93,6 +97,9 @@ type output struct {
 	name                string
 	x, y, width, height int
 	transform           int32
+	// scale is the output's pixels in a logical unit, which relative
+	// motion counts in.
+	scale int
 }
 
 func (o *output) size() (int, int) {
@@ -217,6 +224,8 @@ func (in *wlInjector) onOutput(o *output, e *wayland.Event) {
 		if e.Uint()&modeCurrent != 0 {
 			o.width, o.height = int(e.Int()), int(e.Int())
 		}
+	case outputScale:
+		o.scale = int(e.Int())
 	case outputName:
 		o.name = e.String()
 	}
@@ -354,6 +363,12 @@ func (in *wlInjector) Pointer(x, y int, pressed server.Buttons) {
 		x, y = max(0, min(x, w-1)), max(0, min(y, h-1))
 		in.conn.Request(in.pointer, vpMotionAbsolute, in.time(), uint32(x), uint32(y), uint32(w), uint32(h))
 	}
+	in.buttonChanges(pressed)
+	in.conn.Request(in.pointer, vpFrame)
+}
+
+// buttonChanges presses and releases the buttons from in.buttons to pressed.
+func (in *wlInjector) buttonChanges(pressed server.Buttons) {
 	changed := pressed ^ in.buttons
 	for i, button := range evdevButtons {
 		b := server.Buttons(1) << i
@@ -367,6 +382,23 @@ func (in *wlInjector) Pointer(x, y int, pressed server.Buttons) {
 		in.conn.Request(in.pointer, vpButton, in.time(), button, state)
 	}
 	in.buttons = pressed
+}
+
+// PointerDelta moves the pointer by dx, dy pixels as a mouse does, in the
+// output's logical units, so the compositor passes the motion to clients
+// that lock the pointer, then presses and releases the buttons that changed.
+func (in *wlInjector) PointerDelta(dx, dy int, pressed server.Buttons) {
+	in.mu.Lock()
+	scale := 1
+	if in.output != nil && in.output.scale > 0 {
+		scale = in.output.scale
+	}
+	in.mu.Unlock()
+	if dx != 0 || dy != 0 {
+		in.conn.Request(in.pointer, vpMotion, in.time(),
+			wayland.Fixed(float64(dx)/float64(scale)), wayland.Fixed(float64(dy)/float64(scale)))
+	}
+	in.buttonChanges(pressed)
 	in.conn.Request(in.pointer, vpFrame)
 }
 

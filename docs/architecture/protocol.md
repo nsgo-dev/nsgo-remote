@@ -4,7 +4,7 @@ The protocol runs over one reliable, ordered byte stream the user provides: a pi
 
 ## Shape
 
-Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version and capabilities, and the session uses what both support. A version neither end can speak to ends the session with a message saying why.
+Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version and capabilities, and the session uses what both support. Capabilities come last in the hello, so an end that predates them reads none. A version neither end can speak to ends the session with a message saying why.
 
 | Direction | Messages |
 | --- | --- |
@@ -21,6 +21,7 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 
 - Input, cursor and control messages go first, ahead of any picture data not yet written.
 - A newer view, cursor shape or position, or heartbeat replaces the one still waiting, so state never piles up; input that piles up past a bound means the stream has stopped, and the session ends.
+- A pointer position replaces the one just before it with the same buttons, and a delta adds to it; neither merges across a button change, so clicks keep their place among the moves.
 - At most one picture frame waits; a newer one replaces it, and the encoder learns that it was dropped.
 - A dropped frame breaks the decoder's references, so the units after a drop are dropped too until a keyframe, which the encoder is asked for. Refreshing only the lost references instead is a goal.
 - Large frames are written in chunks, so a click waits at most for one chunk.
@@ -31,7 +32,7 @@ Both ends send heartbeats that carry the sender's clock and echo the other end's
 
 ## Input
 
-Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view.
+Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view. A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does.
 
 ## Locked screens
 

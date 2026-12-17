@@ -1,6 +1,9 @@
 package wire
 
-import "sync"
+import (
+	"math"
+	"sync"
+)
 
 // maxControl bounds the control and input messages waiting; a stream that
 // lets this many pile up has stopped, and the session ends.
@@ -31,7 +34,9 @@ func (q *sendQueue) signal() {
 // push queues a control or input message. A heartbeat, a view or the
 // cursor's shape or position replaces the one of its type still waiting, and
 // a pointer move replaces a waiting move with the same buttons just before
-// it, so their latest state goes without growing the queue.
+// it, so their latest state goes without growing the queue. A pointer delta
+// adds to one with the same buttons just before it instead, since every
+// delta is motion; nothing merges across a button change.
 func (q *sendQueue) push(m Message) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -47,6 +52,14 @@ func (q *sendQueue) push(m Message) error {
 		if n := len(q.control); n > 0 {
 			if p, ok := q.control[n-1].(*Pointer); ok && p.Buttons == m.(*Pointer).Buttons {
 				q.control[n-1] = m
+				return nil
+			}
+		}
+	case TypePointerDelta:
+		if n := len(q.control); n > 0 {
+			d := m.(*PointerDelta)
+			if p, ok := q.control[n-1].(*PointerDelta); ok && p.Buttons == d.Buttons {
+				q.control[n-1] = &PointerDelta{DX: addDelta(p.DX, d.DX), DY: addDelta(p.DY, d.DY), Buttons: d.Buttons}
 				return nil
 			}
 		}
@@ -111,4 +124,9 @@ func (q *sendQueue) pop(picture bool) Message {
 		return m
 	}
 	return nil
+}
+
+// addDelta sums two deltas, saturating at int32's bounds.
+func addDelta(a, b int32) int32 {
+	return int32(max(math.MinInt32, min(math.MaxInt32, int64(a)+int64(b))))
 }

@@ -23,7 +23,10 @@ const maxZoom = 5.0
 // view sizes back to the server. Children draw above the picture and cursor.
 // Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
 // drag holds the left button, two fingers scroll and a pinch zooms the
-// picture, which a pinch back out and a new view size restore.
+// picture, which a pinch back out and a new view size restore. When the
+// server hides its cursor after a press, as a game turning its camera does,
+// the view locks the pointer and sends its motion until the cursor shows
+// again, Escape is pressed or the view loses the focus.
 type View struct {
 	Session *Session
 	// PictureScale, when set, scales the picture's size relative to the view
@@ -66,12 +69,49 @@ func (v View) Render(cx *core.Scope) core.Node {
 		stopFrame    func()
 		stopResize   func() bool
 		stopped      bool
+		rel          relativePointer
+		unlockRel    func()
+		frameTime    time.Time
 	)
 
 	var lastW, lastH int
 	var lastScale float64
 	if s != nil {
 		lastW, lastH, lastScale = s.cfg.Width, s.cfg.Height, s.cfg.Scale
+	}
+
+	endRelative := func() {
+		if !rel.locked {
+			return
+		}
+		rel.unlock()
+		if unlockRel != nil {
+			unlock := unlockRel
+			unlockRel = nil
+			unlock()
+		}
+	}
+
+	// followRelative starts and ends relative mode as the server's cursor
+	// hides and shows.
+	followRelative := func(c cursorSnapshot) {
+		select {
+		case <-s.Done():
+			endRelative()
+			return
+		default:
+		}
+		if rel.locked {
+			if !c.hidden {
+				endRelative()
+			}
+			return
+		}
+		available := s.CanPointerDelta() && cx.Env().CanLockPointer() && ref.HoldsFocus()
+		if rel.shouldLock(frameTime, c, buttons != 0, available) {
+			unlockRel = ref.LockPointer()
+			rel.lock()
+		}
 	}
 
 	tick := func() {
@@ -98,6 +138,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		if hideLocalCursor.GetUntracked() != wantHide {
 			hideLocalCursor.Set(wantHide)
 		}
+		followRelative(curCursor)
 	}
 
 	if s != nil {
@@ -110,10 +151,11 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 
 		var loop func(time.Time)
-		loop = func(time.Time) {
+		loop = func(t time.Time) {
 			if stopped {
 				return
 			}
+			frameTime = t
 			tick()
 			stopFrame = cx.RequestAnimationFrame(loop)
 		}
@@ -169,6 +211,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 
 	cx.Cleanup(func() {
 		stopped = true
+		endRelative()
 		if stopFrame != nil {
 			stopFrame()
 			stopFrame = nil
@@ -209,6 +252,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 
 	sendPointer := func(pos core.Point) {
 		if s == nil {
+			return
+		}
+		if rel.locked {
+			// The locked pointer stays put; only its buttons change, so the
+			// server's pointer stays where the game warped it.
+			_ = s.PointerDelta(0, 0, buttons)
 			return
 		}
 		pw, ph := picSize(false)
@@ -267,12 +316,17 @@ func (v View) Render(cx *core.Scope) core.Node {
 			_ = s.Key(u, false)
 			delete(heldKeys, u)
 		}
-		if buttons != 0 && hasLastPos {
+		switch {
+		case buttons != 0 && rel.locked:
+			buttons = 0
+			_ = s.PointerDelta(0, 0, 0)
+		case buttons != 0 && hasLastPos:
 			buttons = 0
 			_ = s.Pointer(lastPX, lastPY, 0)
-		} else {
+		default:
 			buttons = 0
 		}
+		endRelative()
 	}
 
 	touches := newTouchGestures(touchActions{
@@ -414,6 +468,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 		OnMouseDown: func(e core.MouseButtonEvent) {
 			ref.Focus()
 			syncModifiers(e.Modifiers, 0)
+			if s != nil {
+				rel.press(s.frames.cursor().seq)
+			}
 			buttons |= mouseButton(e.Button)
 			sendPointer(e.Position)
 		},
@@ -424,7 +481,24 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		OnMouseMove: func(e core.MouseEvent) {
 			syncModifiers(e.Modifiers, 0)
-			sendPointer(e.Position)
+			if !rel.locked {
+				sendPointer(e.Position)
+			}
+		},
+		OnPointerDelta: func(dx, dy float64) {
+			if s == nil || !rel.locked {
+				return
+			}
+			pw, ph := picSize(false)
+			unit := motionUnitsPerPoint(cx.Env().OS(), float64(cx.Env().PixelRatio()))
+			if x, y := rel.delta(dx, dy, placed(false), pw, ph, unit); x != 0 || y != 0 {
+				_ = s.PointerDelta(x, y, buttons)
+			}
+		},
+		OnPointerUnlock: func() {
+			// Escape, the window's focus or the platform ended the lock.
+			unlockRel = nil
+			rel.unlock()
 		},
 		OnWheel: func(e core.WheelEvent) {
 			if s == nil {
