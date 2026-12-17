@@ -46,10 +46,6 @@ const (
 	sourceWheel    = 0
 )
 
-// evdev's pointer buttons, in server.Buttons' order: BTN_LEFT, BTN_RIGHT,
-// BTN_MIDDLE, BTN_SIDE and BTN_EXTRA.
-var evdevButtons = [...]uint32{0x110, 0x111, 0x112, 0x113, 0x114}
-
 // notchDistance is how far a wheel notch scrolls in wl_pointer's units, as
 // libinput reports a mouse's.
 const notchDistance = 15

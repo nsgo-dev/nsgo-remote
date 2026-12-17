@@ -24,6 +24,7 @@ The first version: a remote desktop over the channel you already have, in one ap
 - Smooth camera turns in games: while a game hides the server's cursor after a press, the client locks its pointer and sends its mouse motion one for one, whatever the window's size, which Windows, macOS and wlroots servers inject as a mouse does (#57 by @oneo-me).
 - The clipboard's text, images and files kept in step both ways with Windows and macOS servers, and files and folders dropped on the session sent to the server's desktop, with progress and cancel for embedders (#58 by @oneo-me).
 - The clipboard on Linux wlroots servers such as Hyprland, and a setting on each connection to keep it both ways, one way or off (#65 by @oneo-me).
+- Linux servers on GNOME and KDE through the desktop portal, confirmed once, with the display following (#69 by @oneo-me).
 - Files and folders of any size sent both ways: picked in the session window or dropped on it for the server's desktop, and sent from the server's tray or `host.Host.SendFiles` to the client's downloads, with progress and cancel on both ends (#63 by @oneo-me).
 - The protocol, and the library's server and client sessions over any byte stream (#30 by @oneo-me).
 - Several displays on Windows, macOS and wlroots servers: the session window's bar and View menu switch between them or show all at once mid-session, only the display shown follows the view, and every display changed is restored, through `Session.Displays` and `Session.SelectDisplay` for embedders (#68 by @oneo-me).

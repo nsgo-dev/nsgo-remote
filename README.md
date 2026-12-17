@@ -71,6 +71,7 @@ go run ./drivers/winhid/cmd/winhid install  # on Windows, elevated: install the 
 drivers\winhid\driver\build.cmd  # on Windows with the WDK: rebuild the driver package into drivers/winhid/amd64
 NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop, change the output's mode and use the clipboard
 NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # on the X11 display DISPLAY names, with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: inject into windows, stream the display, change the primary output's mode (which Xvfb cannot) and use the clipboard, with xclip where installed
+NSGO_REMOTE_PORTAL=1 go test ./host -run Portal  # on GNOME or KDE with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: share the desktop once in the portal's dialog, then type and click into foot, stream the desktop and change the monitor's mode
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included

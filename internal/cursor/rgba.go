@@ -1,9 +1,9 @@
 package cursor
 
-// straightRGBA returns rows of premultiplied 4-byte pixels, in B, G, R, A
+// StraightRGBA returns rows of premultiplied 4-byte pixels, in B, G, R, A
 // order when bgra and R, G, B, A otherwise, as straight RGBA, and whether
 // any pixel shows. Without alpha every pixel is opaque.
-func straightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]byte, bool) {
+func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]byte, bool) {
 	out := make([]byte, width*height*4)
 	opaque := false
 	for y := range height {

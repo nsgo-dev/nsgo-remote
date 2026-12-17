@@ -526,7 +526,7 @@ func (s *stream) captured(b *wayland.Buffer) bool {
 func (s *stream) deliver(b *wayland.Buffer, at time.Time, yInvert bool) {
 	s.failures = 0
 	if b.Format == wayland.FormatXBGR8888 || b.Format == wayland.FormatABGR8888 {
-		swapRB(b.Data, b.Width, b.Height, b.Stride)
+		SwapRB(b.Data, b.Width, b.Height, b.Stride)
 	}
 	if yInvert {
 		flipRows(b.Data, b.Height, b.Stride)

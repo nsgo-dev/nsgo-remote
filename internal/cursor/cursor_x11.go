@@ -178,7 +178,7 @@ func (s *xSession) state() (server.CursorState, bool, error) {
 			s.opaque = false
 			if im.Width > 0 && im.Height > 0 {
 				var pixels []byte
-				pixels, s.opaque = straightRGBA(im.Pixels, im.Width, im.Height, im.Width*4, true, true)
+				pixels, s.opaque = StraightRGBA(im.Pixels, im.Width, im.Height, im.Width*4, true, true)
 				shape = &server.CursorShape{
 					Width: im.Width, Height: im.Height, Pixels: pixels,
 					HotX: max(0, min(im.HotX, im.Width-1)), HotY: max(0, min(im.HotY, im.Height-1)),
