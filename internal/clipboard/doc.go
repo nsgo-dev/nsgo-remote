@@ -1,5 +1,6 @@
 // Package clipboard reaches the server session's clipboard on each system:
-// the Win32 clipboard and macOS's general pasteboard. Linux has none yet.
+// the Win32 clipboard, macOS's general pasteboard and, on wlroots
+// compositors, the Wayland selection through data control.
 package clipboard
 
 import "strings"

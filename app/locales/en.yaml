@@ -43,6 +43,11 @@ right: Right
 settings: Settings
 allowRemoteControl: Allow remote control of this computer
 port: Port
+clipboard: Clipboard
+clipboardBoth: Both ways
+clipboardToServer: To the server only
+clipboardFromServer: From the server only
+clipboardOff: Off
 startAtSignIn: Start at sign-in
 openApp: Open NSGo Remote
 connectedFrom: "Connected: {address}"

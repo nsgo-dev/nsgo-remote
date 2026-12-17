@@ -21,6 +21,7 @@ type hostClipboard struct {
 	count  int64
 	c      server.ClipboardContent
 	writes []server.ClipboardContent
+	reads  int
 }
 
 func (h *hostClipboard) ChangeCount() (int64, bool) {
@@ -32,6 +33,7 @@ func (h *hostClipboard) ChangeCount() (int64, bool) {
 func (h *hostClipboard) Read() (server.ClipboardContent, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reads++
 	return h.c, nil
 }
 
@@ -250,5 +252,91 @@ func TestFileURLPath(t *testing.T) {
 	}
 	if _, err := fileURLPath("https://example.com/a"); err == nil {
 		t.Error("an https URL passed")
+	}
+}
+
+// TestClipboardModes copies text and an image on each end in every mode,
+// and checks each reaches the other only the way the mode lets it.
+func TestClipboardModes(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		cfg          Config
+		toServer     bool
+		toClient     bool
+		syncs, sends bool
+	}{
+		{"Both", Config{}, true, true, true, true},
+		{"Off", Config{Clipboard: ClipboardOff}, false, false, false, false},
+		{"NoClipboard", Config{NoClipboard: true, Clipboard: ClipboardClientToServer}, false, false, false, false},
+		{"ClientToServer", Config{Clipboard: ClipboardClientToServer}, true, false, true, true},
+		{"ServerToClient", Config{Clipboard: ClipboardServerToClient}, false, true, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			clip := &hostClipboard{}
+			clip.set(server.ClipboardContent{Text: "from host"})
+			srv := server.New(server.Config{
+				Capturer: idleCapturer{}, Encoders: h264Encoders{}, Injector: nopInjector{}, Display: nopDisplay{},
+				Clipboard: clip,
+			})
+			a, b := net.Pipe()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go srv.Serve(ctx, b)
+			cfg := c.cfg
+			cfg.Decoders, cfg.Width, cfg.Height, cfg.Scale = h264Decoders{}, 100, 100, 1
+			s, err := Connect(a, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if s.SyncsClipboard() != c.syncs || s.SendsClipboard() != c.sends {
+				t.Fatalf("syncs %v and sends %v, want %v and %v", s.SyncsClipboard(), s.SendsClipboard(), c.syncs, c.sends)
+			}
+
+			// The text the host starts with, then an image copied there.
+			var got []clipboardContent
+			take := func() bool {
+				if c, ok := s.inbox.take(); ok {
+					got = append(got, c)
+				}
+				return len(got) > 0 && len(got[len(got)-1].PNG) > 0
+			}
+			if c.toClient {
+				eventually(t, "the host's text", func() bool { take(); return len(got) > 0 })
+			}
+			hostImage := server.ClipboardContent{Text: "host image", PNG: []byte{1, 2, 3}}
+			clip.set(hostImage)
+			if c.toClient {
+				eventually(t, "the host's image", take)
+				if got[0].Text != "from host" || got[len(got)-1].Text != "host image" || !slices.Equal(got[len(got)-1].PNG, hostImage.PNG) {
+					t.Errorf("client got %+v", got)
+				}
+			} else {
+				time.Sleep(700 * time.Millisecond) // past the host's polls
+			}
+			// Then an image copied on the client.
+			s.clipboardChanged(clipboardContent{Text: "client image", PNG: []byte{4, 5}}, false)
+			if c.toServer {
+				eventually(t, "the client's image", func() bool { return len(clip.written()) > 0 })
+				if w := clip.written(); w[0].Text != "client image" || !slices.Equal(w[0].PNG, []byte{4, 5}) {
+					t.Errorf("host got %+v", w)
+				}
+			}
+			time.Sleep(700 * time.Millisecond) // past the host's polls
+			take()
+			if !c.toClient && len(got) > 0 {
+				t.Errorf("client got %+v against the mode", got)
+			}
+			if !c.toServer && len(clip.written()) > 0 {
+				t.Errorf("host got %+v against the mode", clip.written())
+			}
+			// A client taking nothing keeps the server from reading.
+			clip.mu.Lock()
+			defer clip.mu.Unlock()
+			if !c.toClient && clip.reads > 0 {
+				t.Errorf("the server read its clipboard %d times", clip.reads)
+			}
+		})
 	}
 }

@@ -113,7 +113,10 @@ func (s *session) startTransfers(ctx context.Context, peer wire.Capabilities) {
 		return
 	}
 	apply := make(chan transfer.Content, 1)
+	// A client keeping its clipboard one way takes none of this end's.
+	noSend := s.peer.Has(wire.CapClipboardSendOnly)
 	s.clip = transfer.NewClipboardSync(s.files, transfer.ClipboardOptions{
+		NoSend: noSend,
 		Apply: func(c transfer.Content) {
 			select {
 			case <-apply:
@@ -123,16 +126,20 @@ func (s *session) startTransfers(ctx context.Context, peer wire.Capabilities) {
 		},
 	})
 	s.clipDone = make(chan struct{})
-	go s.clipboard(ctx, apply)
+	go s.clipboard(ctx, apply, !noSend)
 }
 
-// clipboard follows the session's clipboard and writes what the client
-// sends to it, from one goroutine.
-func (s *session) clipboard(ctx context.Context, apply <-chan transfer.Content) {
+// clipboard writes what the client sends to the session's clipboard and,
+// with follow, follows the clipboard, from one goroutine.
+func (s *session) clipboard(ctx context.Context, apply <-chan transfer.Content, follow bool) {
 	defer close(s.clipDone)
 	cb := s.cfg.Clipboard
-	ticker := time.NewTicker(clipboardPoll)
-	defer ticker.Stop()
+	var tick <-chan time.Time
+	if follow {
+		ticker := time.NewTicker(clipboardPoll)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
 	last, known := int64(0), false
 	initial := true
 	for {
@@ -144,7 +151,7 @@ func (s *session) clipboard(ctx context.Context, apply <-chan transfer.Content) 
 				last, known = cb.ChangeCount()
 				initial = false
 			}
-		case <-ticker.C:
+		case <-tick:
 			n, ok := cb.ChangeCount()
 			if !ok || (known && n == last) {
 				continue

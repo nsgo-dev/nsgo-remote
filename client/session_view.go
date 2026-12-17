@@ -79,8 +79,10 @@ type SessionView struct {
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
-	// NoClipboard leaves the clipboards apart; by default the session
-	// keeps this end's and the server's in step.
+	// Clipboard says which way the session keeps this end's clipboard and
+	// the server's in step; both ways by default.
+	Clipboard ClipboardMode
+	// NoClipboard leaves the clipboards apart, as ClipboardOff does.
 	NoClipboard bool
 	// OnTransfer, when set, is called on the UI goroutine with the progress
 	// of each file transfer: files dropped on the view, which go to the
@@ -241,6 +243,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			Scale:       scale,
 			Width:       w,
 			Height:      h,
+			Clipboard:   v.Clipboard,
 			NoClipboard: v.NoClipboard,
 		}
 		if v.OnTransfer != nil {

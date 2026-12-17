@@ -231,12 +231,18 @@ func (c *Conn) fail(err error) error {
 	return c.err
 }
 
+// Sync calls done from the goroutine dispatching once the compositor has
+// handled every request sent before it.
+func (c *Conn) Sync(done func()) error {
+	cb := c.NewObject(func(*Event) { done() })
+	return c.Request(display, 0, cb) // wl_display.sync
+}
+
 // Roundtrip dispatches events until the compositor has handled every request
 // sent before it.
 func (c *Conn) Roundtrip() error {
 	done := false
-	cb := c.NewObject(func(*Event) { done = true })
-	if err := c.Request(display, 0, cb); err != nil { // wl_display.sync
+	if err := c.Sync(func() { done = true }); err != nil {
 		return err
 	}
 	for !done {

@@ -51,6 +51,9 @@ type ClipboardOptions struct {
 	// as they exceed MaxClipboard: copied on this end, or on the other
 	// when remote is set.
 	OnSkip func(size int64, remote bool)
+	// NoSend keeps this end's clipboard from the other end, and NoReceive
+	// the other's from this end, refusing its clipboard files.
+	NoSend, NoReceive bool
 }
 
 // ClipboardSync keeps this end's clipboard and the other's in step: it
@@ -78,7 +81,11 @@ func NewClipboardSync(m *Manager, opts ClipboardOptions) *ClipboardSync {
 	ctx, stop := context.WithCancel(context.Background())
 	s := &ClipboardSync{m: m, conn: m.conn, opts: opts, wake: make(chan struct{}, 1), stop: stop, done: make(chan struct{}), ctx: ctx}
 	m.mu.Lock()
-	m.clipboardFiles = s.applyFiles
+	if opts.NoReceive {
+		m.refuseClipboard = true
+	} else {
+		m.clipboardFiles = s.applyFiles
+	}
 	m.mu.Unlock()
 	go s.run()
 	return s
@@ -89,6 +96,9 @@ func NewClipboardSync(m *Manager, opts ClipboardOptions) *ClipboardSync {
 // session starts with goes as initial, without its files, so a stale copy
 // of large files does not travel each time a session starts.
 func (s *ClipboardSync) Changed(c Content, initial bool) {
+	if s.opts.NoSend {
+		return
+	}
 	if initial {
 		c.Files = nil
 	}
@@ -119,6 +129,9 @@ func (s *ClipboardSync) Handle(msg wire.Message) bool {
 	m, ok := msg.(*wire.Clipboard)
 	if !ok {
 		return false
+	}
+	if s.opts.NoReceive {
+		return true
 	}
 	if m.Skipped > 0 && s.opts.OnSkip != nil {
 		s.opts.OnSkip(int64(m.Skipped), true)

@@ -113,6 +113,11 @@ const (
 	textSettings
 	textAllowRemoteControl
 	textPort
+	textClipboard
+	textClipboardBoth
+	textClipboardToServer
+	textClipboardFromServer
+	textClipboardOff
 	textStartAtSignIn
 	textOpenApp
 	textQuit
@@ -153,25 +158,30 @@ var keyOfText = [numTexts]string{
 	"settings",
 	"allowRemoteControl",
 	"port",
+	"clipboard",
+	"clipboardBoth",
+	"clipboardToServer",
+	"clipboardFromServer",
+	"clipboardOff",
 	"startAtSignIn",
 	"openApp",
 	"quit",
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortStart at sign-inOpen NSGo RemoteQuit NSGo Remote",
+var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo Remote",
 	[]uint16{
 		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
-		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 16,
-		16, 16,
+		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 9,
+		9, 18, 20, 3, 16, 16, 16,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口登录时启动打开 NSGo Remote退出 NSGo Remote",
+var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote",
 	[]uint16{
 		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
-		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 15,
-		18, 18,
+		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 9,
+		6, 21, 21, 6, 15, 18, 18,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -719,6 +729,41 @@ func Port(cx *core.Scope) string { return textFor(cx, textPort) }
 
 // Port is the package's Port in the language of msgs.
 func (msgs Messages) Port() string { return msgs.text(textPort) }
+
+// Clipboard says "Clipboard"
+// in the language the app shows under cx.
+func Clipboard(cx *core.Scope) string { return textFor(cx, textClipboard) }
+
+// Clipboard is the package's Clipboard in the language of msgs.
+func (msgs Messages) Clipboard() string { return msgs.text(textClipboard) }
+
+// ClipboardBoth says "Both ways"
+// in the language the app shows under cx.
+func ClipboardBoth(cx *core.Scope) string { return textFor(cx, textClipboardBoth) }
+
+// ClipboardBoth is the package's ClipboardBoth in the language of msgs.
+func (msgs Messages) ClipboardBoth() string { return msgs.text(textClipboardBoth) }
+
+// ClipboardToServer says "To the server only"
+// in the language the app shows under cx.
+func ClipboardToServer(cx *core.Scope) string { return textFor(cx, textClipboardToServer) }
+
+// ClipboardToServer is the package's ClipboardToServer in the language of msgs.
+func (msgs Messages) ClipboardToServer() string { return msgs.text(textClipboardToServer) }
+
+// ClipboardFromServer says "From the server only"
+// in the language the app shows under cx.
+func ClipboardFromServer(cx *core.Scope) string { return textFor(cx, textClipboardFromServer) }
+
+// ClipboardFromServer is the package's ClipboardFromServer in the language of msgs.
+func (msgs Messages) ClipboardFromServer() string { return msgs.text(textClipboardFromServer) }
+
+// ClipboardOff says "Off"
+// in the language the app shows under cx.
+func ClipboardOff(cx *core.Scope) string { return textFor(cx, textClipboardOff) }
+
+// ClipboardOff is the package's ClipboardOff in the language of msgs.
+func (msgs Messages) ClipboardOff() string { return msgs.text(textClipboardOff) }
 
 // StartAtSignIn says "Start at sign-in"
 // in the language the app shows under cx.

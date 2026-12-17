@@ -38,6 +38,28 @@ type ClipboardSkip struct {
 	Remote bool
 }
 
+// ClipboardMode says which way a session keeps the clipboards in step.
+type ClipboardMode uint8
+
+const (
+	// ClipboardBoth sends each end's copies to the other.
+	ClipboardBoth ClipboardMode = iota
+	// ClipboardOff leaves the clipboards apart.
+	ClipboardOff
+	// ClipboardClientToServer sends this end's copies to the server and
+	// takes none of its.
+	ClipboardClientToServer
+	// ClipboardServerToClient takes the server's copies and sends none of
+	// this end's.
+	ClipboardServerToClient
+)
+
+// sends reports whether m sends this end's copies to the server.
+func (m ClipboardMode) sends() bool { return m == ClipboardBoth || m == ClipboardClientToServer }
+
+// receives reports whether m takes the server's copies.
+func (m ClipboardMode) receives() bool { return m == ClipboardBoth || m == ClipboardServerToClient }
+
 // clipboardContent is what a clipboard holds that the session carries.
 type clipboardContent = transfer.Content
 
@@ -104,7 +126,9 @@ func (s *Session) startTransfers(local wire.Capabilities) {
 		return
 	}
 	s.clip = transfer.NewClipboardSync(s.files, transfer.ClipboardOptions{
-		Apply: s.inbox.put,
+		NoSend:    !s.cfg.Clipboard.sends(),
+		NoReceive: !s.cfg.Clipboard.receives(),
+		Apply:     s.inbox.put,
 		OnSkip: func(size int64, remote bool) {
 			if s.cfg.OnClipboardSkip != nil {
 				s.cfg.OnClipboardSkip(ClipboardSkip{Size: size, Remote: remote})
@@ -137,8 +161,12 @@ func (s *Session) stopTransfers() {
 func (s *Session) CanSendFiles() bool { return s.files != nil && s.caps.Has(wire.CapFiles) }
 
 // SyncsClipboard reports whether the session keeps the two clipboards in
-// step.
+// step, either way.
 func (s *Session) SyncsClipboard() bool { return s.clip != nil }
+
+// SendsClipboard reports whether the session sends this end's copies to
+// the server.
+func (s *Session) SendsClipboard() bool { return s.clip != nil && s.cfg.Clipboard.sends() }
 
 // SendFiles sends the local files and folders at paths, folders with
 // everything below them, into the server's drop folder, its signed-in

@@ -68,8 +68,10 @@ type Config struct {
 	// desktop from the session's receive worker; it must not block. Respond
 	// through Session.Authenticate.
 	OnAuth func(AuthRequest)
-	// NoClipboard leaves the clipboards apart; by default the session
-	// keeps this end's and the server's in step while it lasts.
+	// Clipboard says which way the session keeps this end's clipboard and
+	// the server's in step while it lasts; both ways by default.
+	Clipboard ClipboardMode
+	// NoClipboard leaves the clipboards apart, as ClipboardOff does.
 	NoClipboard bool
 	// OnTransfer, when set, hears the progress of each file transfer from
 	// the session's goroutines; it must not block.
@@ -119,8 +121,14 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		View:         wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
 		Capabilities: wire.CapFiles,
 	}
-	if !cfg.NoClipboard {
+	if cfg.NoClipboard {
+		cfg.Clipboard = ClipboardOff
+	}
+	switch cfg.Clipboard {
+	case ClipboardBoth, ClipboardServerToClient:
 		hello.Capabilities |= wire.CapClipboard
+	case ClipboardClientToServer:
+		hello.Capabilities |= wire.CapClipboard | wire.CapClipboardSendOnly
 	}
 	conn, remote, err := wire.Open(stream, hello, wire.DefaultHeartbeats)
 	if err != nil {

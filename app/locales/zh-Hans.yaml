@@ -37,6 +37,11 @@ right: 右
 settings: 设置
 allowRemoteControl: 允许远程控制本机
 port: 端口
+clipboard: 剪贴板
+clipboardBoth: 双向
+clipboardToServer: 仅发送到服务端
+clipboardFromServer: 仅从服务端接收
+clipboardOff: 关闭
 startAtSignIn: 登录时启动
 openApp: 打开 NSGo Remote
 connectedFrom: 已连接：{address}
