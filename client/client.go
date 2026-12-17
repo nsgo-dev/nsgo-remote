@@ -105,7 +105,12 @@ type Config struct {
 	// hevc: the session offers the server only it, in software too where
 	// this device has no hardware for it, and fails with a CodecError when
 	// either end lacks it. Empty takes the best both ends have in hardware.
-	Codec         string
+	Codec string
+	// NoAudio leaves the server's sound unplayed, so the server sends none.
+	NoAudio bool
+	// AudioDecoder, when set, opens the sound's decoder in place of
+	// NewOpusDecoder.
+	AudioDecoder  func() (AudioDecoder, error)
 	Width, Height int
 	Scale         float64
 }
@@ -177,6 +182,9 @@ type Session struct {
 
 	displayMu sync.Mutex
 	displays  DisplayList
+
+	// audio plays the server's sound, nil with NoAudio.
+	audio *audioPlayer
 }
 
 // Connect runs the handshake on stream and starts a session on it, which
@@ -208,6 +216,9 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	if cfg.receiveDir() != nil {
 		hello.Capabilities |= wire.CapServerFiles
 	}
+	if !cfg.NoAudio {
+		hello.Capabilities |= wire.CapAudio
+	}
 	conn, remote, err := wire.Open(stream, hello, wire.DefaultHeartbeats)
 	if err != nil {
 		return nil, err
@@ -223,6 +234,9 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		return nil, err
 	}
 	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{})}
+	if !cfg.NoAudio {
+		s.audio = newAudioPlayer(cfg.AudioDecoder)
+	}
 	s.startTransfers(hello.Capabilities)
 	go s.receive()
 	return s, nil
@@ -322,6 +336,9 @@ func (s *Session) receive() {
 		if dec != nil {
 			dec.Close()
 		}
+		if s.audio != nil {
+			s.audio.close()
+		}
 		s.stopTransfers()
 		s.err = s.conn.Err()
 		if failure != nil {
@@ -383,6 +400,9 @@ func (s *Session) receive() {
 				// measures it.
 				clock, ok := s.conn.PeerClock()
 				s.stats.picture(time.Duration(clock-m.Time), ok)
+				if ok && s.audio != nil {
+					s.audio.picture(time.Duration(clock - m.Time))
+				}
 				if p != nil && picture != nil {
 					p.Picture(picture)
 				}
@@ -400,6 +420,10 @@ func (s *Session) receive() {
 			s.frames.pushCursorPosition(int(m.X), int(m.Y), m.Visible)
 			if p != nil {
 				p.CursorPosition(int(m.X), int(m.Y), m.Visible)
+			}
+		case *wire.Audio:
+			if s.audio != nil {
+				s.audio.packet(s.conn, m)
 			}
 		case *wire.DisplayList:
 			s.displayList(m)

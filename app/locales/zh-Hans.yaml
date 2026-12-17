@@ -68,3 +68,4 @@ codecUndecodable: 本设备无法解码 {codec}。
 codecUnencodable: 服务端无法编码 {codec}。
 noCommonCodec: 服务端和本设备没有共同支持的视频编码。
 droppedFrames: 丢帧
+sound: 声音

@@ -149,6 +149,7 @@ const (
 	textCodecAuto
 	textNoCommonCodec
 	textDroppedFrames
+	textSound
 	numTexts
 )
 
@@ -210,24 +211,25 @@ var keyOfText = [numTexts]string{
 	"codecAuto",
 	"noCommonCodec",
 	"droppedFrames",
+	"sound",
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecAutomaticThe server and this device have no video codec in common.Dropped frames",
+var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecAutomaticThe server and this device have no video codec in common.Dropped framesSound",
 	[]uint16{
 		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
 		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 9,
 		9, 18, 20, 3, 16, 16, 16, 10, 13, 13, 4, 6, 10, 7, 12, 10,
-		7, 10, 8, 5, 9, 57, 14,
+		7, 10, 8, 5, 9, 57, 14, 5,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码自动服务端和本设备没有共同支持的视频编码。丢帧",
+var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码自动服务端和本设备没有共同支持的视频编码。丢帧声音",
 	[]uint16{
 		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
 		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 9,
 		6, 21, 21, 6, 15, 18, 18, 12, 15, 12, 6, 6, 12, 9, 15, 12,
-		6, 6, 6, 6, 6, 57, 6,
+		6, 6, 6, 6, 6, 57, 6, 6,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -1158,3 +1160,12 @@ func DroppedFrames(cx *core.Scope) string { return textFor(cx, textDroppedFrames
 
 // DroppedFrames is the package's DroppedFrames in the language of msgs.
 func (msgs Messages) DroppedFrames() string { return msgs.text(textDroppedFrames) }
+
+// Sound says "Sound"
+// in the language the app shows under cx.
+//
+// A connection's setting to play the server's sound, and a session's menu item turning the sound on or off.
+func Sound(cx *core.Scope) string { return textFor(cx, textSound) }
+
+// Sound is the package's Sound in the language of msgs.
+func (msgs Messages) Sound() string { return msgs.text(textSound) }

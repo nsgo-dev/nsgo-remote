@@ -3,6 +3,7 @@
 package host
 
 import (
+	"github.com/oneo-me/nsgo-remote/internal/audio"
 	"github.com/oneo-me/nsgo-remote/internal/capture"
 	sysclip "github.com/oneo-me/nsgo-remote/internal/clipboard"
 	"github.com/oneo-me/nsgo-remote/internal/cursor"
@@ -56,6 +57,7 @@ func backends() (server.Config, display.Backend, error) {
 		Displays: shownDisplays{sel},
 		// A clipboard out of reach leaves the session without one.
 		Clipboard: clipboardOrNil(sysclip.New()),
+		Audio:     audioOrNil(audio.New()),
 	}, modes, nil
 }
 

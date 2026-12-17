@@ -13,13 +13,20 @@ const maxControl = 1024
 // room instead of growing the queue.
 const maxBulk = 4
 
+// maxAudio bounds the sound packets waiting, about 160 ms of 10 ms packets;
+// a stream that falls further behind loses the oldest, so the sound played
+// stays close to the picture rather than late.
+const maxAudio = 16
+
 // sendQueue orders what the writer sends: control, input and cursor messages
-// first, then at most one waiting picture, then clipboard and file messages.
+// first, then sound, then at most one waiting picture, then clipboard and
+// file messages.
 type sendQueue struct {
 	mu      sync.Mutex
 	wake    chan struct{}
 	bye     *Bye
 	control []Message
+	audio   []*Audio
 	picture *AccessUnit
 	// pictureAt is when the waiting picture was queued, and poppedAt when
 	// the one pop last returned was; only the writer reads poppedAt.
@@ -114,6 +121,22 @@ func (q *sendQueue) pushPicture(au *AccessUnit, at int64) (dropped int) {
 	return dropped
 }
 
+// pushAudio queues a sound packet behind control and ahead of pictures,
+// dropping the oldest waiting when the lane is full; it returns how many it
+// dropped.
+func (q *sendQueue) pushAudio(m *Audio) (dropped int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.audio) >= maxAudio {
+		q.audio[0] = nil
+		q.audio = q.audio[1:]
+		dropped = 1
+	}
+	q.audio = append(q.audio, m)
+	q.signal()
+	return dropped
+}
+
 // pushBulk queues a clipboard or file message behind everything else, or
 // returns a channel closed once there may be room for it.
 func (q *sendQueue) pushBulk(m Message) (wait <-chan struct{}) {
@@ -128,8 +151,9 @@ func (q *sendQueue) pushBulk(m Message) (wait <-chan struct{}) {
 }
 
 // pop takes the next message to write: the bye, then control and input in
-// order, then the waiting picture unless picture is false, then the oldest
-// bulk message unless bulk is false. It returns nil when none waits.
+// order, then sound, then the waiting picture unless picture is false, then
+// the oldest bulk message unless bulk is false. It returns nil when none
+// waits.
 func (q *sendQueue) pop(picture, bulk bool) Message {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -144,6 +168,14 @@ func (q *sendQueue) pop(picture, bulk bool) Message {
 		q.control = q.control[1:]
 		if len(q.control) == 0 {
 			q.control = nil
+		}
+		return m
+	case len(q.audio) > 0:
+		m := q.audio[0]
+		q.audio[0] = nil
+		q.audio = q.audio[1:]
+		if len(q.audio) == 0 {
+			q.audio = nil
 		}
 		return m
 	case picture && q.picture != nil:

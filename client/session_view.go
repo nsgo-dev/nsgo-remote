@@ -128,9 +128,14 @@ type SessionView struct {
 	// server lists its displays and the one shown; choose another with the
 	// session's SelectDisplay.
 	OnDisplays func(list DisplayList)
-	Style      core.Style
-	Class      string
-	TestID     string
+	// NoAudio leaves the server's sound unplayed, as in Config.
+	NoAudio bool
+	// Muted, when set and returning true, silences the sound while the
+	// session lasts, as the session's SetMuted does.
+	Muted  func() bool
+	Style  core.Style
+	Class  string
+	TestID string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -284,6 +289,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			NoClipboard:    v.NoClipboard,
 			ReceiveDir:     v.ReceiveDir,
 			NoReceiveFiles: v.NoReceiveFiles,
+			NoAudio:        v.NoAudio,
 		}
 		if v.OnTransfer != nil {
 			cfg.OnTransfer = func(t Transfer) {
@@ -378,6 +384,9 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				When: func() bool { return state.Get() == SessionConnected },
 				Then: func(cx *core.Scope) core.Node {
 					s := session.GetUntracked()
+					if v.Muted != nil {
+						cx.Effect(func() { s.SetMuted(v.Muted()) })
+					}
 					view := View{
 						Session:      s,
 						PictureScale: v.PictureScale,

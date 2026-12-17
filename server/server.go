@@ -214,6 +214,12 @@ type Config struct {
 	// or all; without it, or with a client from before displays, sessions
 	// show the primary display.
 	Displays Displays
+	// Audio, when set, captures the sound the system plays, which sessions
+	// send to clients that play it.
+	Audio AudioSource
+	// AudioEncoder, when set, opens the sound's encoder in place of
+	// NewOpusEncoder.
+	AudioEncoder func() (AudioEncoder, error)
 }
 
 type (
@@ -260,6 +266,9 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 	}
 	if s.cfg.Displays != nil {
 		caps |= wire.CapDisplays
+	}
+	if s.cfg.Audio != nil {
+		caps |= wire.CapAudio
 	}
 	conn, hello, err := wire.Open(stream, wire.Hello{Codecs: codecs, Capabilities: caps}, wire.DefaultHeartbeats)
 	if err != nil {
@@ -379,6 +388,9 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	}
 	if s.cfg.Displays != nil && s.peer.Has(wire.CapDisplays) {
 		workers.Go(func() { s.watchDisplays(ctx) })
+	}
+	if s.cfg.Audio != nil && s.peer.Has(wire.CapAudio) {
+		workers.Go(func() { s.sound(ctx) })
 	}
 	select {
 	case <-ctx.Done():

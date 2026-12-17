@@ -23,6 +23,7 @@ var (
 	pwMainLoopDestroy    func(loop uintptr)
 	pwContextNew         func(loop, props, size uintptr) uintptr
 	pwContextConnectFD   func(ctx uintptr, fd int32, props, size uintptr) uintptr
+	pwContextConnect     func(ctx uintptr, props, size uintptr) uintptr
 	pwContextDestroy     func(ctx uintptr)
 	pwCoreDisconnect     func(core uintptr) int32
 	pwPropertiesNew      func(s string) uintptr
@@ -66,7 +67,7 @@ func load() error {
 			"pw_init": &pwInit, "pw_main_loop_new": &pwMainLoopNew, "pw_main_loop_get_loop": &pwMainLoopGetLoop,
 			"pw_main_loop_run": &pwMainLoopRun, "pw_main_loop_quit": &pwMainLoopQuit,
 			"pw_main_loop_destroy": &pwMainLoopDestroy, "pw_context_new": &pwContextNew,
-			"pw_context_connect_fd": &pwContextConnectFD, "pw_context_destroy": &pwContextDestroy,
+			"pw_context_connect_fd": &pwContextConnectFD, "pw_context_connect": &pwContextConnect, "pw_context_destroy": &pwContextDestroy,
 			"pw_core_disconnect": &pwCoreDisconnect, "pw_properties_new_string": &pwPropertiesNew,
 			"pw_stream_new": &pwStreamNew, "pw_stream_add_listener": &pwStreamAddListener,
 			"pw_stream_connect": &pwStreamConnect, "pw_stream_update_params": &pwStreamUpdateParams,
@@ -103,9 +104,11 @@ func cmem(n int) ([]byte, error) {
 	return syscall.Mmap(-1, 0, (n+4095)/4096*4096, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
 }
 
-// Stream receives a PipeWire video stream on a thread of its own.
+// Stream receives a PipeWire stream on a thread of its own: a video stream
+// or, with audio set, the sound of the default output.
 type Stream struct {
 	h      Handler
+	audio  *AudioHandler
 	cursor bool
 	handle uintptr
 
@@ -139,7 +142,20 @@ func Open(fd int, node uint32, cursor bool, h Handler) (*Stream, error) {
 		syscall.Close(fd)
 		return nil, err
 	}
-	s := &Stream{h: h, cursor: cursor, done: make(chan struct{})}
+	return start(&Stream{h: h, cursor: cursor, done: make(chan struct{})}, fd, node)
+}
+
+// OpenAudio connects to the session's PipeWire daemon and receives the
+// sound the default output plays, from its monitor, in the format of
+// AudioRate and AudioChannels.
+func OpenAudio(h AudioHandler) (*Stream, error) {
+	if err := load(); err != nil {
+		return nil, err
+	}
+	return start(&Stream{h: Handler{End: h.End}, audio: &h, done: make(chan struct{})}, -1, 0)
+}
+
+func start(s *Stream, fd int, node uint32) (*Stream, error) {
 	streamsMu.Lock()
 	nextID++
 	s.handle = nextID
@@ -174,12 +190,21 @@ func (s *Stream) run(fd int, node uint32, started chan<- error) {
 		fail(errors.New("pipewire: creating a context failed"))
 		return
 	}
-	if s.core = pwContextConnectFD(s.ctx, int32(fd), 0, 0); s.core == 0 {
+	props, format := "media.type=Video media.category=Capture media.role=Screen", enumFormat()
+	if s.audio != nil {
+		// The default output's monitor, in 10 ms cycles.
+		props = "media.type=Audio media.category=Capture media.role=Music stream.capture.sink=true " +
+			"node.name=nsgo-remote node.latency=480/48000"
+		format = audioFormat()
+		if s.core = pwContextConnect(s.ctx, 0, 0); s.core == 0 {
+			fail(errors.New("pipewire: connecting to the session's PipeWire failed"))
+			return
+		}
+	} else if s.core = pwContextConnectFD(s.ctx, int32(fd), 0, 0); s.core == 0 {
 		fail(errors.New("pipewire: connecting to the portal's remote failed"))
 		return
 	}
-	props := pwPropertiesNew("media.type=Video media.category=Capture media.role=Screen")
-	if s.stream = pwStreamNew(s.core, "nsgo-remote", props); s.stream == 0 {
+	if s.stream = pwStreamNew(s.core, "nsgo-remote", pwPropertiesNew(props)); s.stream == 0 {
 		fail(errors.New("pipewire: creating a stream failed"))
 		return
 	}
@@ -189,7 +214,6 @@ func (s *Stream) run(fd int, node uint32, started chan<- error) {
 		return
 	}
 	pwStreamAddListener(s.stream, uintptr(unsafe.Pointer(&s.hook[0])), uintptr(unsafe.Pointer(&events[0])), s.handle)
-	format := enumFormat()
 	params := []uintptr{uintptr(unsafe.Pointer(&format[0]))}
 	if node == 0 {
 		node = anyNode
@@ -278,7 +302,9 @@ func onStateChanged(data, old, state uintptr, msg *byte) {
 
 func onParamChanged(data, id uintptr, param *uint32) {
 	s := lookup(data)
-	if s == nil || uint32(id) != paramFormat || param == nil {
+	// An audio stream takes the one format it offers, in the buffers
+	// PipeWire chooses.
+	if s == nil || s.audio != nil || uint32(id) != paramFormat || param == nil {
 		return
 	}
 	f, err := parseFormat(unsafe.Slice((*byte)(unsafe.Pointer(param)), 8+int(*param)))
@@ -327,6 +353,10 @@ type (
 func onProcess(data uintptr) {
 	s := lookup(data)
 	if s == nil {
+		return
+	}
+	if s.audio != nil {
+		s.processAudio()
 		return
 	}
 	var bufs []unsafe.Pointer
@@ -378,6 +408,26 @@ func onProcess(data uintptr) {
 		}
 	}
 	for _, b := range bufs {
+		pwStreamQueue(s.stream, b)
+	}
+}
+
+// processAudio passes every buffer waiting on, in order, and gives them
+// back.
+func (s *Stream) processAudio() {
+	for {
+		b := pwStreamDequeue(s.stream)
+		if b == nil {
+			return
+		}
+		if sb := *(**spaBuffer)(unsafe.Pointer(b)); sb != nil && sb.nDatas > 0 {
+			d := sb.datas
+			if c := d.chunk; d.data != nil && c != nil && c.size > 0 && c.flags&chunkCorrupted == 0 &&
+				uint64(c.offset)+uint64(c.size) <= uint64(d.maxSize) && s.audio.Samples != nil {
+				n := int(c.size) / 4 / AudioChannels * AudioChannels
+				s.audio.Samples(unsafe.Slice((*float32)(unsafe.Add(unsafe.Pointer(d.data), c.offset)), n))
+			}
+		}
 		pwStreamQueue(s.stream, b)
 	}
 }

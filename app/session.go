@@ -28,8 +28,8 @@ func openSession(app *core.Scope, c Connection) {
 }
 
 // SessionWindow shows c's session under a bar to choose the server's
-// display when it has several, send files, toggle full screen and
-// disconnect, which closes the window, as closing it disconnects. The
+// display when it has several, turn its sound off and on, send files,
+// toggle full screen and disconnect, which closes the window, as closing it disconnects. The
 // session's transfers show over its picture, and its menu and statsKey
 // toggle the statistics overlay.
 func SessionWindow(cx *core.Scope, c Connection) core.Node {
@@ -39,13 +39,21 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 	ts := newTransfers(cx)
 	stats := core.NewSignal(cx, false)
 	toggleStats := func() { stats.Update(func(on bool) bool { return !on }) }
+	// sound plays the server's sound, when the session has it.
+	sound := core.NewSignal(cx, true)
+	toggleSound := func() { sound.Update(func(on bool) bool { return !on }) }
+	hasSound := func() bool { s := session.Get(); return s != nil && s.HasAudio() }
 	show := func(id string) {
 		if s := session.GetUntracked(); s != nil {
 			s.SelectDisplay(id)
 		}
 	}
 	cx.Effect(func() {
-		desktop.SetApplicationMenu(cx, sessionMenu(cx, stats.Get(), toggleStats, listOf(displays.Get()), show))
+		var soundItem *desktop.MenuItem
+		if hasSound() {
+			soundItem = &desktop.MenuItem{Label: locales.Sound(cx), Checkable: true, Checked: sound.Get(), OnSelect: toggleSound}
+		}
+		desktop.SetApplicationMenu(cx, sessionMenu(cx, stats.Get(), toggleStats, soundItem, listOf(displays.Get()), show))
 	})
 	bar := core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 10), FlexShrink: core.NoShrink},
@@ -58,6 +66,23 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 			core.Show{
 				When: func() bool { return len(listOf(displays.Get()).Displays) > 1 },
 				Then: func(cx *core.Scope) core.Node { return displayMenu(cx, displays, show) },
+			},
+			core.Show{
+				When: hasSound,
+				Then: func(cx *core.Scope) core.Node {
+					return ui.IconButton{
+						Variant: ui.IconButtonGhost,
+						TestID:  "sound",
+						Label:   locales.Sound(cx),
+						Icon: func() *core.SVG {
+							if sound.Get() {
+								return lucide.Volume2()
+							}
+							return lucide.VolumeX()
+						},
+						OnPress: toggleSound,
+					}
+				},
 			},
 			ui.Button{
 				Variant:  ui.ButtonGhost,
@@ -104,6 +129,7 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 	v.OnDisplays = func(l client.DisplayList) { displays.Set(&l) }
 	v.OnTransfer = ts.client
 	v.ShowStats = stats.Get
+	v.Muted = func() bool { return !sound.Get() }
 	v.Shortcuts = []string{statsKey}
 	return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{bar, v}}
 }
@@ -184,12 +210,16 @@ func displayMenu(cx *core.Scope, displays *core.Signal[*client.DisplayList], sho
 }
 
 // sessionMenu is the session window's application menu: on macOS the
-// standard menus, and everywhere a View menu toggling the statistics and,
-// for a server of several displays, choosing the one shown.
-func sessionMenu(cx *core.Scope, stats bool, toggleStats func(), displays client.DisplayList, show func(id string)) []desktop.MenuItem {
+// standard menus, and everywhere a View menu toggling the statistics, the
+// sound when sound is its item and, for a server of several displays,
+// choosing the one shown.
+func sessionMenu(cx *core.Scope, stats bool, toggleStats func(), sound *desktop.MenuItem, displays client.DisplayList, show func(id string)) []desktop.MenuItem {
 	view := desktop.MenuItem{Label: locales.View(cx), Items: []desktop.MenuItem{
 		{Label: locales.Statistics(cx), Shortcut: statsKey, Checkable: true, Checked: stats, OnSelect: toggleStats},
 	}}
+	if sound != nil {
+		view.Items = append(view.Items, *sound)
+	}
 	if len(displays.Displays) > 1 {
 		var items []desktop.MenuItem
 		choices := displayChoices(cx, displays)
@@ -229,6 +259,7 @@ func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *
 		Decoders:  decoders,
 		Clipboard: c.Clipboard,
 		Codec:     c.Codec,
+		NoAudio:   c.NoSound,
 		Describe:  func(err error, handshake bool) string { return describe(cx, err, handshake) },
 		Labels: client.SessionLabels{
 			Connecting: locales.Connecting(cx, c.Name),

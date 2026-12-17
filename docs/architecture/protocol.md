@@ -12,6 +12,7 @@ Optional features are capabilities rather than versions: an end sends a feature'
 | --- | --- |
 | Client to server | View size and scale, input events, Secure Attention Sequence (`TypeSAS`), unlock credentials (`TypeAuthResponse`), keyframe requests, heartbeats |
 | Server to client | Encoded access units with their picture size and capture time, cursor shape and position, unlock credential requests (`TypeAuthRequest`), heartbeats, the reason a session ends |
+| Server to client, by capability | The server's sound as Opus packets with their capture time |
 | Both ways, by capability | Clipboard content, file transfers and their results; the server's displays and the client's choice of one |
 
 Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.
@@ -27,7 +28,8 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 - A pointer position replaces the one just before it with the same buttons, and a delta adds to it; neither merges across a button change, so clicks keep their place among the moves.
 - At most one picture frame waits; a newer one replaces it, and the encoder learns that it was dropped.
 - A dropped frame breaks the decoder's references, so the units after a drop are dropped too until a keyframe, which the encoder is asked for. Refreshing only the lost references instead is a goal.
-- Large frames are written in chunks, so a click waits at most for one chunk.
+- Sound goes after control and before picture data, in a short lane that drops its oldest packet when full, so a stalled stream costs a gap rather than a growing delay.
+- Large frames are written in chunks, so a click waits at most for one chunk, and sound waits at most for one chunk too.
 - Clipboard and file messages go last, in a lane of a few messages whose senders wait for room, so a transfer never piles up in memory. After each picture one of their chunks gets a turn, so a busy picture never starves a transfer either.
 - A receiver writes files behind its receive loop, through a queue of a few dozen chunks, so a disk that pauses delays neither the picture nor input; only one that stays stalled stops reading the stream.
 

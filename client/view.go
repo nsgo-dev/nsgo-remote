@@ -97,6 +97,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 	var lastScale float64
 	if s != nil {
 		lastW, lastH, lastScale = s.cfg.Width, s.cfg.Height, s.cfg.Scale
+		if s.HasAudio() {
+			playAudio(cx, s)
+		}
 	}
 
 	endRelative := func() {
