@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-media/codec"
+
 	"github.com/oneo-me/nsgo-remote/internal/transfer"
 	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
@@ -20,12 +22,20 @@ type Decoders interface {
 	New(codec string, width, height int) (Decoder, error)
 }
 
-// Decoder turns access units of one picture size into pictures.
+// Decoder turns access units of one picture size into pictures. A decoder
+// that also has a DecodeNV12 method of codec.Decoder's form, as
+// MediaDecoders' do, lets View draw the picture on the GPU without
+// converting it to RGBA first.
 type Decoder interface {
 	// Decode returns the picture of unit, or nil when it has none to show
 	// yet.
 	Decode(unit []byte) (image.Image, error)
 	Close() error
+}
+
+// nv12Decoder decodes access units into NV12 planes, as codec.Decoder does.
+type nv12Decoder interface {
+	DecodeNV12(unit []byte) (*codec.Frame, error)
 }
 
 // Presenter shows what the server sends. The session calls it from its
@@ -347,13 +357,17 @@ func (s *Session) receive() {
 					return
 				}
 				width, height, needKey = m.Width, m.Height, true
+				if _, ok := dec.(nv12Decoder); !ok || p != nil {
+					// View draws RGBA pictures from such a decoder.
+					s.frames.refuseNV12()
+				}
 			}
 			if needKey && !m.Key {
 				s.stats.drop()
 				askKey()
 				continue
 			}
-			picture, err := dec.Decode(m.Data)
+			picture, shown, err := s.decode(dec, m.Data)
 			if err != nil {
 				s.stats.drop()
 				if flusher, ok := dec.(interface{ Flush() }); ok {
@@ -363,13 +377,13 @@ func (s *Session) receive() {
 				continue
 			}
 			needKey, asked = false, false
-			if picture != nil {
-				s.frames.pushPicture(picture)
-				// Measured once the picture is copied to draw, as TestLatency
+			if shown {
+				s.frames.pictureAt.Store(m.Time)
+				// Measured once the picture is ready to draw, as TestLatency
 				// measures it.
 				clock, ok := s.conn.PeerClock()
 				s.stats.picture(time.Duration(clock-m.Time), ok)
-				if p != nil {
+				if p != nil && picture != nil {
 					p.Picture(picture)
 				}
 			}
@@ -397,4 +411,23 @@ func (s *Session) receive() {
 			s.handleTransfer(m)
 		}
 	}
+}
+
+// decode decodes unit into the frame store: as NV12 planes while View draws
+// them on the GPU, else as a picture, which it returns. shown reports
+// whether unit gave one.
+func (s *Session) decode(dec Decoder, unit []byte) (picture image.Image, shown bool, err error) {
+	if nd, ok := dec.(nv12Decoder); ok && s.frames.wantsNV12() {
+		planes, err := nd.DecodeNV12(unit)
+		if err != nil || planes == nil {
+			return nil, false, err
+		}
+		s.frames.pushNV12(planes)
+		return nil, true, nil
+	}
+	if picture, err = dec.Decode(unit); err != nil || picture == nil {
+		return nil, false, err
+	}
+	s.frames.pushPicture(picture)
+	return picture, true, nil
 }

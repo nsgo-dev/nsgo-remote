@@ -28,7 +28,7 @@ A working remote desktop over the user's channel.
 - Multiple displays.
 - Linux on GNOME and KDE through the desktop portal, and on X11.
 - Virtual displays for exact sizes.
-- Drawing the picture on the GPU in the client.
+- Drawing the picture on the GPU in the client, without copying hardware decoders' frames once NSGo Media hands them out.
 
 ## M4 Complete
 

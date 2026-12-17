@@ -73,6 +73,8 @@ NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # o
 NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # on the X11 display DISPLAY names, with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: inject into windows, stream the display, change the primary output's mode (which Xvfb cannot) and use the clipboard, with xclip where installed
 NSGO_REMOTE_PORTAL=1 go test ./host -run Portal  # on GNOME or KDE with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: share the desktop once in the portal's dialog, then type and click into foot, stream the desktop and change the monitor's mode
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes
+NSGO_REMOTE_DRAW_SERVE=127.0.0.1:47188 go test ./client -run TestDrawServe  # with NSGO_MEDIA_FFMPEG: serve a 4K picture changing at 60 fps (NSGO_REMOTE_DRAW_SIZE for others) until stopped
+go tool nsgo test -target macos -run TestDrawCost -env NSGO_REMOTE_DRAW=127.0.0.1:47188 -env NSGO_MEDIA_FFMPEG=… ./client  # draw it on the GPU, then through core.Image, and report the client's CPU and latency
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included
 cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # wait for the picture of a server turned on in its app's settings; with -target ios_simulator, -env passing it and NSGO_MEDIA_FFMPEG naming the unpacked simulator frameworks, TestRemoteInput types into the server and taps it

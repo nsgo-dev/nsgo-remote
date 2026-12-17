@@ -73,6 +73,8 @@ NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # �
 NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # 在 DISPLAY 指向的 X11 显示上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：向窗口注入输入、串流显示、切换主输出的模式（Xvfb 不能切换）并读写剪贴板，装有 xclip 时也与它互通
 NSGO_REMOTE_PORTAL=1 go test ./host -run Portal  # 在 GNOME 或 KDE 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：先在门户对话框里共享一次桌面，再往 foot 里打字、点击，串流桌面并切换显示器模式
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：在服务端屏幕变化时测量从采集到绘制的延迟
+NSGO_REMOTE_DRAW_SERVE=127.0.0.1:47188 go test ./client -run TestDrawServe  # 配合 NSGO_MEDIA_FFMPEG：提供以 60 fps 变化的 4K 画面（其他尺寸用 NSGO_REMOTE_DRAW_SIZE），直到停止
+go tool nsgo test -target macos -run TestDrawCost -env NSGO_REMOTE_DRAW=127.0.0.1:47188 -env NSGO_MEDIA_FFMPEG=… ./client  # 先在 GPU 上、再通过 core.Image 绘制它，报告客户端的 CPU 占用和延迟
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块；也在那里检查和测试
 cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frameworks
 cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # 等到在应用设置里开启的服务端的画面；配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按

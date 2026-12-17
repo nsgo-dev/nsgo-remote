@@ -19,9 +19,19 @@ const wheelNotchPoints = 100.0
 // maxZoom is how far a pinch zooms the picture in.
 const maxZoom = 5.0
 
+// Hooks for measuring the picture's cost in tests: drawnHook, when set,
+// hears each new picture handed to the platform to draw, and noGPU draws
+// through core.Image alone.
+var (
+	drawnHook func(*Session)
+	noGPU     bool
+)
+
 // View draws a session's picture and cursor and sends input and settled
-// view sizes back to the server. Children draw above the picture and cursor.
-// Files and folders dropped on it go to the server's drop folder, and the
+// view sizes back to the server. Where NSGo has a GPU, it draws the picture
+// from its decoder's NV12 planes in a gpu.View, and elsewhere, or when the
+// GPU or the decoder cannot, as RGBA through core.Image. Children draw
+// above the picture and cursor. Files and folders dropped on it go to the server's drop folder, and the
 // clipboard follows the server's while the session syncs it.
 // Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
 // drag holds the left button, two fingers scroll and a pinch zooms the
@@ -58,6 +68,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 	s := v.Session
 	box := core.NewSignal(cx, core.Size{})
 	frame := core.NewSignal(cx, frameRef{})
+	// size is the picture's size in pixels, however it is drawn.
+	size := core.NewSignal(cx, image.Point{})
+	onGPU := core.NewSignal(cx, s != nil && cx.Env().SupportsGPU() && !s.frames.refusedNV12() && !noGPU)
 	cursor := core.NewSignal(cx, cursorSnapshot{})
 	hideLocalCursor := core.NewSignal(cx, false)
 	// zoom is how far a pinch zoomed the picture in, placed at origin.
@@ -120,14 +133,29 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 	}
 
+	picSize := func(tracked bool) (int, int) {
+		if tracked {
+			p := size.Get()
+			return p.X, p.Y
+		}
+		p := size.GetUntracked()
+		return p.X, p.Y
+	}
+
 	tick := func() {
 		if s == nil {
 			return
 		}
-		curFrame := frame.GetUntracked()
-		if img, changed := s.frames.present(); changed {
-			curFrame = frameRef{img: img, version: curFrame.version + 1}
-			frame.Set(curFrame)
+		if !onGPU.GetUntracked() {
+			if img, changed := s.frames.present(); changed {
+				frame.Set(frameRef{img: img, version: frame.GetUntracked().version + 1})
+				if drawnHook != nil {
+					drawnHook(s)
+				}
+				if p := img.Rect.Size(); p != size.GetUntracked() {
+					size.Set(p)
+				}
+			}
 		}
 		curCursor := cursor.GetUntracked()
 		if c := s.frames.cursor(); c.seq != lastCursorSq {
@@ -135,11 +163,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			curCursor = c
 			cursor.Set(c)
 		}
-		pw, ph := 0, 0
-		if curFrame.img != nil {
-			b := curFrame.img.Rect
-			pw, ph = b.Dx(), b.Dy()
-		}
+		pw, ph := picSize(false)
 		wantHide := curCursor.visible && curCursor.img != nil && pw > 0 && ph > 0
 		if hideLocalCursor.GetUntracked() != wantHide {
 			hideLocalCursor.Set(wantHide)
@@ -232,20 +256,6 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 		frame.Set(frameRef{})
 	})
-
-	picSize := func(tracked bool) (int, int) {
-		var f frameRef
-		if tracked {
-			f = frame.Get()
-		} else {
-			f = frame.GetUntracked()
-		}
-		if f.img == nil {
-			return 0, 0
-		}
-		b := f.img.Rect
-		return b.Dx(), b.Dy()
-	}
 
 	// placed is where the picture is in the view.
 	placed := func(tracked bool) core.Bounds {
@@ -391,6 +401,32 @@ func (v View) Render(cx *core.Scope) core.Node {
 		ElementsHidden: true,
 	}
 
+	var pictureNode core.Node = picture
+	if s != nil {
+		pictureNode = core.Dynamic(func(cx *core.Scope) core.Node {
+			if !onGPU.Get() {
+				return picture
+			}
+			testID := ""
+			if v.TestID != "" {
+				testID = v.TestID + "-gpu"
+			}
+			return gpuPicture{
+				session:    s,
+				placed:     func() core.Bounds { return placed(false) },
+				box:        box.GetUntracked,
+				background: baseStyle.Background,
+				sized: func(w, h int) {
+					if p := (image.Point{X: w, Y: h}); p != size.GetUntracked() {
+						size.Set(p)
+					}
+				},
+				failed: func() { onGPU.Set(false) },
+				testID: testID,
+			}
+		})
+	}
+
 	cursorImg := core.Image{
 		SourceFunc: func() core.ImageSource {
 			c := cursor.Get()
@@ -427,7 +463,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			Right:    core.Pt(0),
 			Bottom:   core.Pt(0),
 		},
-		Children: []core.Node{picture, cursorImg},
+		Children: []core.Node{pictureNode, cursorImg},
 	}
 
 	children := make([]core.Node, 0, 1+len(v.Children))

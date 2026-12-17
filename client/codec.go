@@ -65,6 +65,11 @@ func (d *codecDecoder) Decode(unit []byte) (image.Image, error) {
 	return img, nil
 }
 
+// DecodeNV12 decodes unit into NV12 planes for View's GPU picture.
+func (d *codecDecoder) DecodeNV12(unit []byte) (*codec.Frame, error) {
+	return d.dec.DecodeNV12(unit)
+}
+
 func (d *codecDecoder) Flush() { d.dec.Flush() }
 
 func (d *codecDecoder) Close() error { return d.dec.Close() }
