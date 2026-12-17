@@ -95,6 +95,7 @@ const (
 // calls it from one goroutine, in order.
 type winInjector struct {
 	buttons server.Buttons
+	keys    held
 
 	workerOnce sync.Once
 	worker     *windows.DesktopThread
@@ -116,6 +117,7 @@ type winInjector struct {
 var (
 	_ server.SASInjector          = (*winInjector)(nil)
 	_ server.PointerDeltaInjector = (*winInjector)(nil)
+	_ server.ReleaseInjector      = (*winInjector)(nil)
 )
 
 // New returns the injector into this session, which must have the signed-in
@@ -241,6 +243,7 @@ func cursorHidden() bool {
 // Key sends the key's scan code, so the server's layout gives it meaning as
 // a keyboard's key would.
 func (in *winInjector) Key(usage Usage, down bool) {
+	in.keys.update(usage, down)
 	var flags uint32
 	if !down {
 		flags = keyUp
@@ -384,6 +387,22 @@ func (in *winInjector) Wheel(dx, dy int) {
 		in.prepare(true)
 		in.sendWithRetry(inputs...)
 	})
+}
+
+// ReleaseAll releases the buttons and then the keys still held, newest
+// first, which Windows would otherwise keep down after the session.
+func (in *winInjector) ReleaseAll() {
+	if in.buttons != 0 {
+		in.do(func() {
+			in.prepare(true)
+			inputs := buttonInputs(nil, in.buttons, 0)
+			in.buttons = 0
+			in.sendWithRetry(inputs...)
+		})
+	}
+	for _, usage := range in.keys.release() {
+		in.Key(usage, false)
+	}
 }
 
 // SendSAS triggers the Secure Attention Sequence (Ctrl+Alt+Del).

@@ -20,3 +20,4 @@
 - Windows secure-desktop following, GDI fallback, display wake and Ctrl+Alt+Del (SAS), plus macOS sleeping-display wake and locked-screen loopback Screen Sharing with in-band unlock authentication (#55 by @oneo-me).
 - Smooth camera turns in games: while a game hides the server's cursor after a press, the client locks its pointer and sends its mouse motion one for one, whatever the window's size, which Windows, macOS and wlroots servers inject as a mouse does (#57 by @oneo-me).
 - The clipboard's text, images and files kept in step both ways with Windows and macOS servers, and files and folders dropped on the session sent to the server's desktop, with progress and cancel for embedders (#58 by @oneo-me).
+- Keys and mouse buttons the client held released on Windows, macOS and wlroots servers when a session ends, a broken stream or a killed client included, through the `server.ReleaseInjector` interface (#60 by @oneo-me).

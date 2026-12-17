@@ -1,5 +1,7 @@
 package inject
 
+import "slices"
+
 // Usage is a key's USB HID usage on the keyboard page (0x07), the physical
 // key the protocol sends whatever the layout. Each backend maps these to its
 // system's key codes.
@@ -168,3 +170,27 @@ func (m Modifiers) Ctrl() bool  { return m.Has(KeyLeftCtrl) || m.Has(KeyRightCtr
 func (m Modifiers) Shift() bool { return m.Has(KeyLeftShift) || m.Has(KeyRightShift) }
 func (m Modifiers) Alt() bool   { return m.Has(KeyLeftAlt) || m.Has(KeyRightAlt) }
 func (m Modifiers) GUI() bool   { return m.Has(KeyLeftGUI) || m.Has(KeyRightGUI) }
+
+// held are the keys an injector pressed and has not released, in the order
+// they were pressed, so a session that ends with keys down can release them.
+type held []Usage
+
+// update records usage pressed or released.
+func (h *held) update(usage Usage, down bool) {
+	i := slices.Index(*h, usage)
+	switch {
+	case down && i < 0:
+		*h = append(*h, usage)
+	case !down && i >= 0:
+		*h = slices.Delete(*h, i, i+1)
+	}
+}
+
+// release forgets the held keys and returns them newest first, the order a
+// chord lets go of them in.
+func (h *held) release() []Usage {
+	keys := *h
+	*h = nil
+	slices.Reverse(keys)
+	return keys
+}

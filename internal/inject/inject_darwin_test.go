@@ -98,15 +98,24 @@ func TestPointerDelta(t *testing.T) {
 	}
 }
 
-func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
+// rfbKey is a KeyEvent a fake Screen Sharing received.
+type rfbKey struct {
+	sym  uint32
+	down bool
+}
+
+// lockedBridge returns a bridge connected to a fake Screen Sharing on a
+// locked screen, and the key and pointer events it receives.
+func lockedBridge(t *testing.T) (*rfb.Bridge, chan rfbKey, chan [3]uint16) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	t.Cleanup(func() { l.Close() })
 
-	gotKey := make(chan uint32, 4)
-	gotPtr := make(chan [3]uint16, 4)
+	gotKey := make(chan rfbKey, 16)
+	gotPtr := make(chan [3]uint16, 16)
 	go func() {
 		conn, err := l.Accept()
 		if err != nil {
@@ -141,9 +150,7 @@ func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
 			case 4:
 				var k [7]byte
 				_, _ = io.ReadFull(conn, k[:])
-				if k[0] != 0 {
-					gotKey <- binary.BigEndian.Uint32(k[3:7])
-				}
+				gotKey <- rfbKey{binary.BigEndian.Uint32(k[3:7]), k[0] != 0}
 			case 5:
 				var p [5]byte
 				_, _ = io.ReadFull(conn, p[:])
@@ -155,39 +162,78 @@ func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
 	var locked atomic.Bool
 	locked.Store(true)
 	bridge := rfb.NewBridge(rfb.BridgeConfig{Address: l.Addr().String(), IsLocked: locked.Load})
-	defer bridge.Deactivate()
+	t.Cleanup(bridge.Deactivate)
 	if _, err := bridge.EnsureConnected(context.Background()); err != nil {
 		t.Fatalf("EnsureConnected: %v", err)
 	}
+	return bridge, gotKey, gotPtr
+}
 
+func next[T any](t *testing.T, c chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+func TestMacInjectorRoutesToRFBWhileLocked(t *testing.T) {
+	bridge, gotKey, gotPtr := lockedBridge(t)
 	in := &macInjector{bridge: bridge}
 	in.Key(KeyA, true)
 	in.Pointer(120, 240, server.ButtonLeft)
 	in.PointerDelta(5, -10, server.ButtonLeft|server.ButtonRight)
 
-	select {
-	case sym := <-gotKey:
-		if sym != 'a' {
-			t.Errorf("RFB key sym = %#x, want 'a'", sym)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for RFB KeyEvent")
+	if k := next(t, gotKey, "RFB KeyEvent"); k != (rfbKey{'a', true}) {
+		t.Errorf("RFB key = %+v, want 'a' down", k)
 	}
-	select {
-	case p := <-gotPtr:
-		if p != [3]uint16{1, 120, 240} {
-			t.Errorf("RFB pointer = %v, want [1 120 240]", p)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for RFB PointerEvent")
+	if p := next(t, gotPtr, "RFB PointerEvent"); p != [3]uint16{1, 120, 240} {
+		t.Errorf("RFB pointer = %v, want [1 120 240]", p)
 	}
-	select {
-	case p := <-gotPtr:
-		if p != [3]uint16{5, 125, 230} {
-			t.Errorf("RFB pointer after a delta = %v, want [5 125 230]", p)
+	if p := next(t, gotPtr, "the delta's RFB PointerEvent"); p != [3]uint16{5, 125, 230} {
+		t.Errorf("RFB pointer after a delta = %v, want [5 125 230]", p)
+	}
+}
+
+// TestMacInjectorReleaseAllWhileLocked releases the left button and then
+// the held keys, newest first, through Screen Sharing.
+func TestMacInjectorReleaseAllWhileLocked(t *testing.T) {
+	bridge, gotKey, gotPtr := lockedBridge(t)
+	in := &macInjector{bridge: bridge}
+	var _ server.ReleaseInjector = in
+	in.Key(KeyLeftCtrl, true)
+	in.Key(KeyA, true)
+	in.Key(KeyA, false)
+	in.Key(KeyLeftShift, true)
+	in.Pointer(30, 40, server.ButtonLeft)
+	for range 4 {
+		next(t, gotKey, "the keys")
+	}
+	next(t, gotPtr, "the press")
+
+	in.ReleaseAll()
+	if p := next(t, gotPtr, "the button's release"); p != [3]uint16{0, 30, 40} {
+		t.Errorf("RFB pointer = %v, want the left button released at 30, 40", p)
+	}
+	const shiftL, ctrlL = 0xFFE1, 0xFFE3 // X11 keysyms
+	for _, want := range []rfbKey{{shiftL, false}, {ctrlL, false}} {
+		if k := next(t, gotKey, "the keys' releases"); k != want {
+			t.Errorf("RFB key = %+v, want %+v", k, want)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for the delta's RFB PointerEvent")
+	}
+	in.ReleaseAll()
+	select {
+	case k := <-gotKey:
+		t.Errorf("a second release sent key %+v", k)
+	case p := <-gotPtr:
+		t.Errorf("a second release sent pointer %v", p)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if in.mods != 0 {
+		t.Errorf("modifiers %#x left after the release", in.mods)
 	}
 }
 

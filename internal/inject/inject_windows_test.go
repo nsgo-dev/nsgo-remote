@@ -253,3 +253,54 @@ func TestWinInjectorDesktopFollowAndSAS(t *testing.T) {
 		t.Errorf("injector ran on %d OS threads, want 1 dedicated thread", len(tids))
 	}
 }
+
+// TestWinInjectorReleaseAll releases the held buttons, then the held keys
+// newest first, and nothing when nothing is held.
+func TestWinInjectorReleaseAll(t *testing.T) {
+	var batches [][]input
+	in := &winInjector{
+		nowFn:           func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+		wakeDisplayFn:   func() {},
+		attachDesktopFn: func() (string, bool, error) { return "Default", false, nil },
+		sendInputFn: func(inputs ...input) uint32 {
+			batches = append(batches, append([]input(nil), inputs...))
+			return uint32(len(inputs))
+		},
+		cursorHiddenFn: func() bool { return false },
+		screenSizeFn:   func() (int, int) { return 1920, 1080 },
+		setCursorPosFn: func(int, int) {},
+	}
+	defer in.close()
+	var _ server.ReleaseInjector = in
+
+	in.ReleaseAll()
+	if len(batches) != 0 {
+		t.Fatalf("releasing nothing sent %+v", batches)
+	}
+	in.Key(KeyLeftCtrl, true)
+	in.Key(KeyA, true)
+	in.Key(KeyA, false)
+	in.Key(KeyLeftShift, true)
+	in.Pointer(100, 200, server.ButtonLeft|server.ButtonBack)
+	batches = nil
+	in.ReleaseAll()
+	if len(batches) != 3 {
+		t.Fatalf("%d batches, want the buttons' then a key's each: %+v", len(batches), batches)
+	}
+	if b := batches[0]; len(b) != 2 || b[0].mi.flags != leftUp || b[1].mi.flags != mouseXUp || b[1].mi.data != xButton1 {
+		t.Errorf("button batch = %+v, want leftUp then XUp of X1", b)
+	}
+	for i, usage := range []Usage{KeyLeftShift, KeyLeftCtrl} {
+		k := (*keyInput)(unsafe.Pointer(&batches[1+i][0].mi))
+		if len(batches[1+i]) != 1 || k.scan != winKeys[usage]&0xFF || k.flags&keyUp == 0 {
+			t.Errorf("key batch %d = %+v, want the release of %#x", i, *k, usage)
+		}
+	}
+
+	batches = nil
+	in.ReleaseAll()
+	in.Pointer(100, 200, 0)
+	if len(batches) != 1 || len(batches[0]) != 1 {
+		t.Errorf("after the release, released again or moved with button changes: %+v", batches)
+	}
+}
