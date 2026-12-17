@@ -12,19 +12,20 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `client` | The public client session on a stream, `View` for drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
 | `host` | The public headless server host: platform backends, display journal, single-session exclusivity with handoff, listening on TCP (`Start`) or serving caller-provided streams (`Serve`) |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
-| `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, and on wlroots ext-image-copy-capture where offered, else wlr-screencopy |
+| `internal/capture` | Frames of a display, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, on wlroots ext-image-copy-capture where offered, else wlr-screencopy, and on X11 MIT-SHM, or GetImage where the server cannot share memory, as DAMAGE reports changes |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/adapt` | Following the link with the bit rate and frame rate |
-| `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard |
+| `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard, and XTEST, which types text by mapping its characters onto spare key codes while it types them |
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
-| `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without |
+| `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without; on X11, XFIXES's image and the pointer's position, which no event reports |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
 | `internal/transfer` | File transfers over the bulk lane and keeping the two clipboards in step, shared by both sessions |
 | `internal/folders` | The user's desktop and downloads folders, wherever each system keeps them |
-| `internal/clipboard` | The server's clipboard: the Win32 clipboard through `syscall`, macOS's pasteboard through purego, and on wlroots the data control protocol clipboard managers use, which needs no window |
+| `internal/clipboard` | The server's clipboard: the Win32 clipboard through `syscall`, macOS's pasteboard through purego, on wlroots the data control protocol clipboard managers use, which needs no window, and on X11 the CLIPBOARD selection through a window of its own |
 | `internal/rfb` | A pure-Go RFB 3.8 loopback client and bridge used by macOS backends while the screen is locked |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
-| `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
+| `internal/wayland` | A Wayland client on the wire protocol, which the wlroots backends share |
+| `internal/x11` | An X11 client on the wire protocol, without Xlib or XCB, which the X11 backends share; the server uses them in an X11 session, or where no wlroots compositor runs, but never on Xwayland, whose screen holds only X clients' windows |
 | `drivers/winhid` | The optional Windows HID driver, built apart with the WDK, and the pure-Go package that installs it ([Windows HID driver](docs/architecture/winhid.md)) |
 | `app` | NSGo Remote, a Go module of its own: saved connections and the session window, the server behind a setting on desktops, and the tray that keeps it running with the window closed |
 
@@ -69,7 +70,7 @@ The server keeps only the display journal, in the user's state directory. Each e
 
 ## Verification
 
-`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays. Choosing modes and the HID usages are shared by the backends and tested headless.
+`internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays, and the X11 backends over a fake X server. Choosing modes and the HID usages are shared by the backends and tested headless.
 
 End-to-end latency is measured by `client`'s `TestLatency`, from each picture's capture to its decoded copy ready to draw, on the server's clock as the heartbeats estimate it to within half the round trip; drawing then waits at most one refresh of the client's display. For the first version, packages installed on each machine served with the server turned on in settings and the window closed to the tray, over the local network, for 30 seconds of a terminal printing every 10 ms:
 
@@ -88,6 +89,7 @@ Capture, injection and display modes are tested on real machines, typing into a 
 | macOS | this Mac, into TextEdit | `NSGO_REMOTE_MACOS` |
 | Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop; elevated, through the HID driver once installed | `NSGO_REMOTE_WINDOWS` |
 | Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals, with `NSGO_MEDIA_FFMPEG` naming NSGo Media's FFmpeg | `NSGO_REMOTE_LINUX` |
+| Linux on X11 | Ubuntu's Xorg with the dummy driver, with and without openbox, and Xvfb, into windows the tests map | `NSGO_REMOTE_X11` |
 
 ## Subjects
 

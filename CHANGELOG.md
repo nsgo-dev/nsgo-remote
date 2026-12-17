@@ -13,11 +13,12 @@ The first version: a remote desktop over the channel you already have, in one ap
 - Display capture, VideoToolbox H.264 encoding and the cursor on macOS (#41 by @oneo-me).
 - Display capture, HDR desktops included, hardware H.264 encoding and the cursor on Windows (#42 by @oneo-me).
 - Display capture, H.264 encoding through VAAPI or OpenH264, and the cursor on Linux wlroots compositors such as Hyprland, following mode changes without restarting the session (#61 by @oneo-me).
+- Linux X11 desktops served in pure Go: capture through MIT-SHM as DAMAGE reports changes, the cursor through XFIXES, input through XTEST, the clipboard, and display modes through RANDR that follow the client and are restored (#70 by @oneo-me).
 - Input and a display that follows the client's view on macOS (#32 by @oneo-me).
 - Input and a display that follows the client's view on Windows (#33 by @oneo-me).
 - Input and a display that follows the client's view on Linux wlroots compositors such as Hyprland (#34 by @oneo-me).
 - The display's mode set back after a session however it ends, a killed server included (#31 by @oneo-me).
-- Keys and mouse buttons the client held released on Windows, macOS and wlroots servers when a session ends, a broken stream or a killed client included, through the `server.ReleaseInjector` interface (#60 by @oneo-me).
+- Keys and mouse buttons the client held released on Windows, macOS, wlroots and X11 servers when a session ends, a broken stream or a killed client included, through the `server.ReleaseInjector` interface (#60 by @oneo-me).
 - Reliable remote cursor visibility and hardware pointer movement on macOS and Windows, Windows resolution following that respects DPI, and a reactive `PictureScale` on `client.View` and `client.SessionView` (#53 by @oneo-me).
 - Windows secure-desktop following, GDI fallback, display wake and Ctrl+Alt+Del, plus macOS sleeping-display wake and locked-screen loopback Screen Sharing with in-band unlock authentication (#55 by @oneo-me).
 - Smooth camera turns in games: while a game hides the server's cursor after a press, the client locks its pointer and sends its mouse motion one for one, whatever the window's size, which Windows, macOS and wlroots servers inject as a mouse does (#57 by @oneo-me).
