@@ -30,6 +30,7 @@ The first version: a remote desktop over the channel you already have, in one ap
 - The protocol, and the library's server and client sessions over any byte stream (#30 by @oneo-me).
 - Several displays on Windows, macOS and wlroots servers: the session window's bar and View menu switch between them or show all at once mid-session, only the display shown follows the view, and every display changed is restored, through `Session.Displays` and `Session.SelectDisplay` for embedders (#68 by @oneo-me).
 - Bit rate and frame rate following the link, from round trips, dropped frames and the send queue's backlog, so a slow link keeps a bounded latency with a softer or slower picture and recovers when the link does, through the optional `server.BitRateEncoder` interface (#66 by @oneo-me).
+- The server's sound played on the client in step with the picture, from Windows, macOS and Linux servers, with a setting on each connection and a mute button in the session window, and `NoAudio` for embedders (#72 by @oneo-me).
 - Client H.264 decoding through NSGo Media, and `client.View` drawing the picture with a local cursor (#40 by @oneo-me).
 - The client drawing the picture on the GPU from the decoder's NV12 planes, falling back to RGBA where it cannot: at 4K 60 fps on an M1 Max it keeps all 60 frames at a fifth of the CPU (#71 by @oneo-me).
 - The public headless `host` package, with `Host.Serve` for caller-provided streams, and the reusable `client.SessionView` component (#51 by @oneo-me).

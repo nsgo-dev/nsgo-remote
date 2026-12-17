@@ -65,7 +65,7 @@ From the repository root:
 ```sh
 go tool nsgo check              # vet every package
 go tool nsgo test               # every package's tests
-NSGO_REMOTE_MACOS=1 go test ./host ./internal/clipboard -run MacOS  # on a Mac: type into TextEdit, change the display's mode and use the pasteboard
+NSGO_REMOTE_MACOS=1 go test ./host ./internal/audio ./internal/clipboard -run MacOS  # on a Mac: type into TextEdit, change the display's mode, capture sound and use the pasteboard
 set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run Windows  # on Windows, in the desktop's session with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type into a window, stream the desktop, change the display's mode, use the clipboard and drop a file on the Desktop
 go run ./drivers/winhid/cmd/winhid install  # on Windows, elevated: install the optional HID driver the server then injects through (uninstall, status)
 drivers\winhid\driver\build.cmd  # on Windows with the WDK: rebuild the driver package into drivers/winhid/amd64

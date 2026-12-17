@@ -7,8 +7,7 @@ import (
 
 // The display messages, which a server sends and takes only when both
 // hellos list CapDisplays. They are numbered apart from the others, after
-// the room kept for sound, so features added alongside never take their
-// values.
+// sound's, so features added alongside never take their values.
 const (
 	TypeDisplayList Type = 48 + iota
 	TypeSelectDisplay

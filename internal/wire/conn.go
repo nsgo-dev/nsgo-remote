@@ -23,8 +23,9 @@ var DefaultHeartbeats = Heartbeats{Interval: time.Second, Timeout: 5 * time.Seco
 // byeWait bounds how long Close waits to write its Bye on a stalled stream.
 const byeWait = time.Second
 
-// Conn is one end of a session after its handshake. Send, SendPicture and
-// Close may be called from any goroutine; Receive from one at a time.
+// Conn is one end of a session after its handshake. Send, SendPicture,
+// SendAudio and Close may be called from any goroutine; Receive from one at
+// a time.
 type Conn struct {
 	rwc     io.ReadWriteCloser
 	r       *frameReader
@@ -179,6 +180,9 @@ type Stats struct {
 	// pictures, which a stream slower than the units sets.
 	Bytes uint64
 	Busy  time.Duration
+	// AudioDropped counts the sound packets SendAudio dropped from a full
+	// lane.
+	AudioDropped uint64
 }
 
 // Stats returns the connection's counters so far.
@@ -281,6 +285,20 @@ func (c *Conn) SendPicture(au *AccessUnit) (dropped int) {
 		c.statsMu.Unlock()
 	}
 	return dropped
+}
+
+// SendAudio queues a sound packet behind control and input and ahead of
+// pictures. It never blocks: a lane already full of packets the stream has
+// not taken loses its oldest.
+func (c *Conn) SendAudio(m *Audio) {
+	if c.Err() != nil {
+		return
+	}
+	if c.q.pushAudio(m) > 0 {
+		c.statsMu.Lock()
+		c.stats.AudioDropped++
+		c.statsMu.Unlock()
+	}
 }
 
 // Receive returns the next message from the other end, handling heartbeats

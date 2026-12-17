@@ -1,6 +1,6 @@
-// Package pipewire receives a video stream from PipeWire through
-// libpipewire, by purego: the newest picture of each cycle and the cursor
-// metadata sent apart from it.
+// Package pipewire receives streams from PipeWire through libpipewire, by
+// purego: a video stream's newest picture of each cycle and the cursor
+// metadata sent apart from it, and the sound of the default output.
 package pipewire
 
 import (
@@ -13,6 +13,7 @@ import (
 const (
 	typeID        = 3
 	typeInt       = 4
+	typeArray     = 13
 	typeRectangle = 10
 	typeFraction  = 11
 	typeObject    = 15
@@ -38,8 +39,20 @@ const (
 	formatVideoSize      = 0x20003
 	formatVideoFramerate = 0x20004
 
+	mediaTypeAudio  = 1
 	mediaTypeVideo  = 2
 	mediaSubtypeRaw = 1
+
+	formatAudioFormat   = 0x10001
+	formatAudioRate     = 0x10003
+	formatAudioChannels = 0x10004
+	formatAudioPosition = 0x10005
+
+	// audioF32LE is SPA_AUDIO_FORMAT_F32_LE; channelFL and channelFR are
+	// the front left and right of enum spa_audio_channel.
+	audioF32LE = 0x11b
+	channelFL  = 3
+	channelFR  = 4
 
 	buffersBuffers  = 1
 	buffersDataType = 6
@@ -124,6 +137,17 @@ func (p *pod) choice(kind, t, child uint32, values ...uint32) {
 	p.close(at)
 }
 
+// array writes an array of values of type t, each 32 bits.
+func (p *pod) array(t uint32, values ...uint32) {
+	at := p.open(typeArray)
+	p.u32(4)
+	p.u32(t)
+	for _, v := range values {
+		p.u32(v)
+	}
+	p.close(at)
+}
+
 // object writes an object of type t for param id, with props written by f.
 func (p *pod) object(t, id uint32, f func()) {
 	at := p.open(typeObject)
@@ -155,6 +179,33 @@ func enumFormat() []byte {
 		p.choice(choiceRange, typeRectangle, 8, 1920, 1080, 1, 1, 16384, 16384)
 		p.prop(formatVideoFramerate)
 		p.choice(choiceRange, typeFraction, 8, 60, 1, 0, 1, 360, 1)
+	})
+	return p.buf
+}
+
+// AudioRate and AudioChannels are the sound's format, interleaved 32-bit
+// floats, which PipeWire converts the output's into.
+const (
+	AudioRate     = 48000
+	AudioChannels = 2
+)
+
+// audioFormat returns the one format an audio stream takes.
+func audioFormat() []byte {
+	var p pod
+	p.object(objectFormat, paramEnumFormat, func() {
+		p.prop(formatMediaType)
+		p.id(mediaTypeAudio)
+		p.prop(formatMediaSubtype)
+		p.id(mediaSubtypeRaw)
+		p.prop(formatAudioFormat)
+		p.id(audioF32LE)
+		p.prop(formatAudioRate)
+		p.int(AudioRate)
+		p.prop(formatAudioChannels)
+		p.int(AudioChannels)
+		p.prop(formatAudioPosition)
+		p.array(typeID, channelFL, channelFR)
 	})
 	return p.buf
 }
@@ -315,6 +366,16 @@ type Handler struct {
 	Frame func(f Format, data []byte, stride int)
 	// Cursor gets each buffer's cursor metadata.
 	Cursor func(Cursor)
+	// End gets why the stream stopped, unless Close stopped it.
+	End func(error)
+}
+
+// AudioHandler hears an audio stream's sound and end, on the stream's own
+// thread, one call at a time.
+type AudioHandler struct {
+	// Samples gets each buffer's frames, interleaved in AudioChannels,
+	// valid only during the call.
+	Samples func(pcm []float32)
 	// End gets why the stream stopped, unless Close stopped it.
 	End func(error)
 }

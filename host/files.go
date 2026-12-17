@@ -5,10 +5,13 @@ import (
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
-// configureFiles gives cfg the host's clipboard and file settings.
+// configureFiles gives cfg the host's clipboard, file and sound settings.
 func (h *Host) configureFiles(cfg *server.Config) {
 	if h.NoClipboard {
 		cfg.Clipboard = nil
+	}
+	if h.NoAudio {
+		cfg.Audio = nil
 	}
 	if cfg.Files == nil {
 		cfg.Files = &server.Files{DropDir: h.DropDir, TempDir: h.TempDir, Adjust: h.AdjustFile}
@@ -62,4 +65,13 @@ func (h *Host) CancelTransfer(id uint32) {
 	if srv := h.server(); srv != nil {
 		srv.CancelTransfer(id)
 	}
+}
+
+// audioOrNil returns a, or nil when the system's sound cannot be captured,
+// which leaves sessions without it.
+func audioOrNil(a server.AudioSource, err error) server.AudioSource {
+	if err != nil {
+		return nil
+	}
+	return a
 }

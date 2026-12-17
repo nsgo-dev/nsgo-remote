@@ -92,3 +92,6 @@ codecUndecodable: "This device can't decode {codec}."
 codecUnencodable: "The server can't encode {codec}."
 noCommonCodec: The server and this device have no video codec in common.
 droppedFrames: Dropped frames
+sound:
+  message: Sound
+  description: A connection's setting to play the server's sound, and a session's menu item turning the sound on or off.

@@ -4,6 +4,7 @@ package host
 
 import (
 	"errors"
+	"github.com/oneo-me/nsgo-remote/internal/audio"
 	"os"
 	"path/filepath"
 
@@ -66,6 +67,7 @@ func wlrootsBackends() (server.Config, display.Backend, error) {
 		Displays: shownDisplays{sel},
 		// A compositor without data control leaves the session without one.
 		Clipboard: clipboardOrNil(sysclip.New()),
+		Audio:     audioOrNil(audio.New()),
 	}
 	if curErr == nil {
 		cfg.Cursor = cursor.NewShown(sel, func(id string, lead bool) (server.Cursor, error) {
@@ -101,6 +103,7 @@ func x11Backends() (server.Config, display.Backend, error) {
 	return server.Config{
 		Capturer: cap, Encoders: enc, Injector: inj, Cursor: cur,
 		Clipboard: clipboardOrNil(sysclip.NewX11()),
+		Audio:     audioOrNil(audio.New()),
 	}, modes, nil
 }
 
@@ -137,6 +140,7 @@ func portalBackends() (server.Config, display.Backend, error) {
 	cfg := server.Config{
 		Capturer: d.Capturer(), Encoders: enc, Injector: d.Injector(),
 		Clipboard: clipboardOrNil(sysclip.New()),
+		Audio:     audioOrNil(audio.New()),
 	}
 	if c := d.Cursor(); c != nil {
 		cfg.Cursor = c

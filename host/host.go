@@ -55,6 +55,8 @@ type Host struct {
 	// OnTransfer, when set, hears the progress of each file transfer from
 	// the session's goroutines. It must not block.
 	OnTransfer func(server.Transfer)
+	// NoAudio keeps the system's sound from clients, which then get none.
+	NoAudio bool
 
 	initMu   sync.Mutex
 	srv      *server.Server
