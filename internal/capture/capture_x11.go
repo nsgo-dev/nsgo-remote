@@ -273,7 +273,7 @@ func (s *xStream) take(ctx context.Context) (server.Frame, error) {
 		}
 	}
 	if s.rgba {
-		swapRB(data, a.Width, a.Height, stride)
+		SwapRB(data, a.Width, a.Height, stride)
 	}
 	s.mu.Lock()
 	s.last = time.Now()

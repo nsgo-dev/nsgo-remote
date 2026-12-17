@@ -5,6 +5,7 @@ package host
 import (
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/oneo-me/nsgo-remote/internal/capture"
 	sysclip "github.com/oneo-me/nsgo-remote/internal/clipboard"
@@ -12,16 +13,17 @@ import (
 	"github.com/oneo-me/nsgo-remote/internal/display"
 	"github.com/oneo-me/nsgo-remote/internal/encode"
 	"github.com/oneo-me/nsgo-remote/internal/inject"
+	"github.com/oneo-me/nsgo-remote/internal/portal"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // backends returns the backends of the Linux desktop the server runs on:
-// a wlroots compositor's, else an X11 display's, with X11 first in an X11
-// session.
+// a wlroots compositor's, else the desktop portal's, as GNOME and KDE offer
+// it on Wayland, else an X11 display's, with X11 first in an X11 session.
 func backends() (server.Config, display.Backend, error) {
-	kinds := []func() (server.Config, display.Backend, error){wlrootsBackends, x11Backends}
+	kinds := []func() (server.Config, display.Backend, error){wlrootsBackends, portalBackends, x11Backends}
 	if os.Getenv("XDG_SESSION_TYPE") == "x11" {
-		kinds[0], kinds[1] = kinds[1], kinds[0]
+		kinds = []func() (server.Config, display.Backend, error){x11Backends, wlrootsBackends, portalBackends}
 	}
 	var errs []error
 	for _, kind := range kinds {
@@ -100,4 +102,44 @@ func x11Backends() (server.Config, display.Backend, error) {
 		Capturer: cap, Encoders: enc, Injector: inj, Cursor: cur,
 		Clipboard: clipboardOrNil(sysclip.NewX11()),
 	}, modes, nil
+}
+
+// portalBackends returns the backends through xdg-desktop-portal's remote
+// desktop on the monitor the user shares, keeping its restore token beside
+// the display journal, with the display's modes through Mutter on GNOME and
+// KScreen on KDE. Without either, the display keeps its mode.
+func portalBackends() (server.Config, display.Backend, error) {
+	journal, err := display.Path()
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	d, err := portal.New(filepath.Join(filepath.Dir(journal), "portal-restore-token"))
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	enc, err := encode.New()
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	modes, err := display.NewMutter()
+	if err != nil {
+		if modes, err = display.NewKScreen(); err == nil {
+			if s, ok := modes.(interface{ Scale() (float64, error) }); ok {
+				d.SetScale(func() float64 {
+					v, _ := s.Scale()
+					return v
+				})
+			}
+		} else {
+			modes = nil
+		}
+	}
+	cfg := server.Config{
+		Capturer: d.Capturer(), Encoders: enc, Injector: d.Injector(),
+		Clipboard: clipboardOrNil(sysclip.New()),
+	}
+	if c := d.Cursor(); c != nil {
+		cfg.Cursor = c
+	}
+	return cfg, modes, nil
 }

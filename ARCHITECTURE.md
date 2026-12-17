@@ -10,32 +10,34 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | --- | --- |
 | `server` | The public server session: `Serve` on a stream, one session at a time, the display restored as it ends |
 | `client` | The public client session on a stream, `View` for drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
-| `host` | The public headless server host: platform backends, display journal, single-session exclusivity with handoff, listening on TCP (`Start`) or serving caller-provided streams (`Serve`) |
+| `host` | The public headless server host: platform backends, display journal, one session at a time with handoff, on TCP or caller-provided streams |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
-| `internal/capture` | Frames of the display shown, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, on wlroots ext-image-copy-capture where offered, else wlr-screencopy, and on X11 MIT-SHM, or GetImage where the server cannot share memory, as DAMAGE reports changes; all displays composed into one picture |
+| `internal/capture` | Frames of the display shown, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlroots ext-image-copy-capture or else wlr-screencopy, the desktop portal's PipeWire stream, and X11 MIT-SHM or else GetImage as DAMAGE reports changes; all displays composed into one picture |
+| `internal/portal` | GNOME and KDE through xdg-desktop-portal: a RemoteDesktop session per server session, its PipeWire stream carrying picture and cursor; input calls wait for replies, as the portal reorders pending ones |
+| `internal/dbus`, `internal/pipewire` | A D-Bus client on the wire protocol, and PipeWire's video streams through libpipewire |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package |
 | `internal/adapt` | Following the link with the bit rate and frame rate |
-| `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard, and XTEST, which types text by mapping its characters onto spare key codes while it types them |
+| `internal/inject` | Input into the server's session: NSGo Remote's HID driver or `SendInput`, `CGEvent`, wlroots virtual pointer and keyboard, the desktop portal, and XTEST, typing text through spare key codes |
 | `internal/display` | Listing displays and their places, the one shown and how its pixels map onto the desktop, setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
-| `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without; on X11, XFIXES's image and the pointer's position, which no event reports |
+| `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for its own cursors, found instead by comparing the screen with and without the cursor; on X11, XFIXES's image and the pointer's position, which no event reports |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
 | `internal/transfer` | File transfers over the bulk lane and keeping the two clipboards in step, shared by both sessions |
 | `internal/folders` | The user's desktop and downloads folders, wherever each system keeps them |
-| `internal/clipboard` | The server's clipboard: the Win32 clipboard through `syscall`, macOS's pasteboard through purego, on wlroots the data control protocol clipboard managers use, which needs no window, and on X11 the CLIPBOARD selection through a window of its own |
+| `internal/clipboard` | The server's clipboard: the Win32 clipboard, macOS's pasteboard, on wlroots the data control protocol, which needs no window, and on X11 the CLIPBOARD selection through a window of its own |
 | `internal/rfb` | A pure-Go RFB 3.8 loopback client and bridge used by macOS backends while the screen is locked |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
 | `internal/wayland` | A Wayland client on the wire protocol, which the wlroots backends share |
-| `internal/x11` | An X11 client on the wire protocol, without Xlib or XCB, which the X11 backends share; the server uses them in an X11 session, or where no wlroots compositor runs, but never on Xwayland, whose screen holds only X clients' windows |
+| `internal/x11` | An X11 client on the wire protocol, which the X11 backends share; the server uses them in an X11 session, or where no Wayland backend runs, but never on Xwayland, whose screen holds only X clients' windows |
 | `drivers/winhid` | The optional Windows HID driver, built apart with the WDK, and the pure-Go package that installs it ([Windows HID driver](docs/architecture/winhid.md)) |
 | `app` | NSGo Remote, a Go module of its own: saved connections and the session window, the server behind a setting on desktops, and the tray that keeps it running with the window closed |
 
-Video encoding and decoding come from NSGo Media's public codec package, which owns the FFmpeg binding, the libraries' builds and their packaging.
+NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and their packaging.
 
 ## Boundaries
 
 - Import only NSGo's and NSGo Media's public packages, so the module works with their releases and never forks them.
 - Never use cgo or write C; reach systems through purego or `syscall`. The one exception is the Windows HID driver's source under `drivers/winhid/driver`, which no Go package builds.
-- Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts. The sole loopback exception is macOS locked-screen capture, which connects only to local Screen Sharing on `127.0.0.1:5900` while the session is locked and closes it as soon as the screen unlocks.
+- Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts. The sole exception is macOS locked-screen capture, which connects to local Screen Sharing only while the session is locked.
 - Keep one desktop app: the server is code in the app, never a program or system service of its own, so it always runs in the signed-in user's desktop session.
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
 - Send input, cursor and control before picture data, and clipboard and file data after it, so a large frame or transfer never delays a click.
@@ -43,16 +45,16 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 - Leave the clipboard alone while the screen is locked: on the Windows secure desktop and at the macOS login window.
 - Through the Windows HID driver, never call `SendInput` or `SetCursorPos`: text is pasted or typed by keys instead.
 - Write a display's old mode to the journal before changing it, so a crash, a lost stream or a killed process still restores it.
-- Keep `host` and `server` free of NSGo UI imports (`nsgo/core`, `nsgo/ui`, `nsgo/desktop`), so headless binaries can embed the server without UI or cgo dependencies.
-- Leave the client app's look to `app`: `client.View` draws only the picture and the cursor, while `client.SessionView` manages connection lifecycle with caller-provided labels, error formatting and overlays.
+- Keep `host` and `server` free of NSGo UI imports, so headless binaries can embed the server without UI or cgo dependencies.
+- Leave the client app's look to `app`: the client's views draw only the picture and cursor, with the caller's labels and overlays.
 - The reactive graph belongs to NSGo's engine goroutine; session workers reach it only through `Scope.Post` and never block on it.
 - Draw the picture through `core.Image`'s pixel buffers until the GPU path of [M3](docs/roadmap.md#m3-reach), as NSGo Media does.
 
 ## Core flows
 
-**Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Embedded callers can also pass any byte stream directly to `host.Host.Serve`, which lazily initializes platform backends, restores any leftover journal and refuses the stream with the error if initialization fails. Closing the app window keeps the app and its server running in the tray; quitting ends the session and restores the display.
+**Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Embedded callers can hand the host any byte stream; it starts the backends on first use and refuses the stream if they fail. Closing the app window keeps the app and its server running in the tray; quitting ends the session and restores the display.
 
-**Connect.** The client dials a saved connection's IP address and port over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
+**Connect.** The client dials a saved connection's address over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale. A server that already has a session refuses the new one.
 
 **Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the shown display's mode and sets the closest one it offers; the picture's units carry its new size, and the client fits the picture to its view.
 
@@ -62,19 +64,19 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Input.** The client view turns keys into physical key codes and typed text, touches into mouse actions, and the mouse into positions or, while a game hides the server's cursor, motion. The server injects them into its session in order.
 
-**Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB; each saved connection keeps it both ways, one way or off. Files and folders of any size a user sends go both ways: dropped on or picked in the client to the server's drop folder, its user's desktop unless the host names another, and sent by the server to a client that takes them, into its user's downloads unless it names another folder. The host can also name the folder of clipboard files and adjust each received file, such as giving it the signed-in user as owner ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
+**Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB; each saved connection keeps it both ways, one way or off. Files and folders of any size go both ways: dropped on or picked in the client to the server user's desktop, and sent by the server into the client user's downloads, unless the host or client names another folder. The host can name the clipboard files' folder and adjust each received file ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
 
-**End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server releases the keys and buttons the client held, so none stays down for the user at the machine, then restores every mode in the journal and clears it. A server starting with a journal left behind restores it first.
+**End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server releases the keys and buttons the client held, so none stays down for the user at the machine, then restores every mode in the journal and clears it.
 
 ## Data and state
 
-The server keeps only the display journal, in the user's state directory. Each end keeps clipboard files from the other in a temporary folder of the session. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
+The server keeps only the display journal and, on GNOME and KDE, the portal's restore token, in the user's state directory; a killed server spends the token, so the portal asks again. Each end keeps clipboard files from the other in a temporary folder of the session. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
 
 ## Verification
 
 `internal/wire` and the sessions have headless tests over in-memory pipes with fake capture, injection and displays, and the X11 backends over a fake X server. Choosing modes, mapping pixels across displays, composing all of them and the HID usages are shared by the backends and tested headless.
 
-End-to-end latency is measured by `client`'s `TestLatency`, from each picture's capture to its decoded copy ready to draw, on the server's clock as the heartbeats estimate it to within half the round trip; drawing then waits at most one refresh of the client's display. For the first version, packages installed on each machine served with the server turned on in settings and the window closed to the tray, over the local network, for 30 seconds of a terminal printing every 10 ms:
+End-to-end latency is measured by `client`'s `TestLatency`, from each picture's capture to its decoded copy ready to draw, on the server's clock as the heartbeats estimate it; drawing then waits at most one refresh. For the first version, installed packages served from the tray over the local network, for 30 seconds of a terminal printing every 10 ms:
 
 | Server | Client | Encoder | Picture | Rate | Median | 95th percentile |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -82,16 +84,17 @@ End-to-end latency is measured by `client`'s `TestLatency`, from each picture's 
 | Windows 11 in a QEMU VM without a GPU | the Mac | `h264_mf` | 1280×800 | 20 fps | 31.7 ms | 50.3 ms |
 | Omarchy's Hyprland in a QEMU VM without VAAPI | the Mac | `libopenh264` | 1920×1080 | 56 fps | 27.3 ms | 39.5 ms |
 
-Each app's client also showed the other two servers. Every display returned to its old mode after its sessions: the Mac's 2560×1440 at 60 Hz and Omarchy's 1280×800 at 75 Hz, while the Windows VM offers only 1280×800 and stayed in it.
+Each app's client also showed the other two servers, and every display returned to its old mode after its sessions.
 
-Capture, injection and display modes are tested on real machines, typing into a window and changing the display's mode:
+Capture, injection and display modes are tested on real machines:
 
 | Machine | Reached through | Enabled by |
 | --- | --- | --- |
 | macOS | this Mac, into TextEdit | `NSGO_REMOTE_MACOS` |
-| Windows 11 | `ssh pc`, from the desktop's session, as SSH's has no desktop; elevated, through the HID driver once installed | `NSGO_REMOTE_WINDOWS` |
-| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals, with `NSGO_MEDIA_FFMPEG` naming NSGo Media's FFmpeg; a headless output added beside its own for several displays | `NSGO_REMOTE_LINUX` |
+| Windows 11 | `ssh pc`, from the desktop's session; elevated, through the HID driver once installed | `NSGO_REMOTE_WINDOWS` |
+| Linux on Omarchy's Hyprland | `ssh linux`, into foot terminals; a headless output added beside its own for several displays | `NSGO_REMOTE_LINUX` |
 | Linux on X11 | Ubuntu's Xorg with the dummy driver, with and without openbox, and Xvfb, into windows the tests map | `NSGO_REMOTE_X11` |
+| Linux on Ubuntu's GNOME | its session, into foot, once the portal's dialog is confirmed | `NSGO_REMOTE_PORTAL` |
 
 ## Subjects
 

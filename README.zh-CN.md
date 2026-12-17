@@ -71,6 +71,7 @@ go run ./drivers/winhid/cmd/winhid install  # 在 Windows 上以管理员身份�
 drivers\winhid\driver\build.cmd  # 在装有 WDK 的 Windows 上：把驱动包重新构建到 drivers/winhid/amd64
 NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面、切换输出模式并读写剪贴板
 NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # 在 DISPLAY 指向的 X11 显示上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：向窗口注入输入、串流显示、切换主输出的模式（Xvfb 不能切换）并读写剪贴板，装有 xclip 时也与它互通
+NSGO_REMOTE_PORTAL=1 go test ./host -run Portal  # 在 GNOME 或 KDE 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：先在门户对话框里共享一次桌面，再往 foot 里打字、点击，串流桌面并切换显示器模式
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：在服务端屏幕变化时测量从采集到绘制的延迟
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块；也在那里检查和测试
 cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frameworks

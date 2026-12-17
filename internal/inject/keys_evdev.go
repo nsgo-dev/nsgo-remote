@@ -38,3 +38,7 @@ var evdevKeys = map[Usage]uint32{
 	KeyLeftCtrl: 29, KeyLeftShift: 42, KeyLeftAlt: 56, KeyLeftGUI: 125,
 	KeyRightCtrl: 97, KeyRightShift: 54, KeyRightAlt: 100, KeyRightGUI: 126,
 }
+
+// evdev's pointer buttons, in server.Buttons' order: BTN_LEFT, BTN_RIGHT,
+// BTN_MIDDLE, BTN_SIDE and BTN_EXTRA.
+var evdevButtons = [...]uint32{0x110, 0x111, 0x112, 0x113, 0x114}

@@ -432,7 +432,7 @@ func (s *session) close() {
 func shapeOf(data []byte, width, height, stride int, format uint32) (*server.CursorShape, bool) {
 	bgra := format == wayland.FormatARGB8888 || format == wayland.FormatXRGB8888
 	alpha := format == wayland.FormatARGB8888 || format == wayland.FormatABGR8888
-	pixels, opaque := straightRGBA(data, width, height, stride, bgra, alpha)
+	pixels, opaque := StraightRGBA(data, width, height, stride, bgra, alpha)
 	return &server.CursorShape{Width: width, Height: height, Pixels: pixels}, opaque
 }
 

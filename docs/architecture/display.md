@@ -22,6 +22,8 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 | --- | --- |
 | Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it; the scale stays Windows' own for each size, since setting one writes the registry, so the requested pixel size is scaled by the monitor-to-client DPI ratio to preserve logical UI size |
 | macOS | `CGDisplaySetDisplayMode` on the display's modes, HiDPI ones included; a mode it sets outlives the process, so only the journal restores it |
+| Linux on GNOME | Mutter's DisplayConfig on the primary monitor, the one to share in the portal's dialog, applied temporarily so GNOME neither saves it nor asks to keep it, at the scale the mode supports nearest the monitor's or the client's |
+| Linux on KDE | `kscreen-doctor`, since KWin keeps its output management protocol to its own programs; the scale stays, as KDE's portal takes pointer positions in logical units |
 | Linux on wlroots | wlr-output-management on the output shown, at its own scale or the client's where that divides the mode into whole logical pixels; Hyprland applies a change only as it next draws, so the server nudges the pointer until it does |
 | Linux on X11 | RANDR on the primary output's CRTC, the only display an X11 server shows, resizing the screen to hold every CRTC; X11 has no scale of an output's own, so only the size follows |
 
@@ -33,4 +35,4 @@ A user may change the mode themselves during a session; restoring still sets the
 
 ## Input on several displays
 
-Each system takes pointer positions in its own desktop space: points on macOS, logical pixels on wlroots, which places a virtual pointer on each output, and the virtual desktop on Windows. Windows' HID driver is assumed to span the virtual desktop as SendInput does; that is untested on more than one monitor.
+Each system takes pointer positions in its own desktop space: points on macOS, logical pixels on wlroots, which places a virtual pointer on each output, and on KDE's portal, the stream's pixels on GNOME's, and the virtual desktop on Windows. Windows' HID driver is assumed to span the virtual desktop as SendInput does; that is untested on more than one monitor.

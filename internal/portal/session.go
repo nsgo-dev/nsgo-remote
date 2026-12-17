@@ -1,0 +1,401 @@
+//go:build unix
+
+package portal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nsgo-dev/nsgo-media/codec"
+	"github.com/oneo-me/nsgo-remote/internal/capture"
+	cur "github.com/oneo-me/nsgo-remote/internal/cursor"
+	"github.com/oneo-me/nsgo-remote/internal/dbus"
+	"github.com/oneo-me/nsgo-remote/internal/pipewire"
+	"github.com/oneo-me/nsgo-remote/server"
+)
+
+// session is one portal session, with its stream's newest frame and the
+// cursor's state.
+type session struct {
+	d    *Desktop
+	ctx  context.Context
+	conn *dbus.Conn
+	// sender is the connection's unique name as request paths spell it.
+	sender string
+	handle dbus.ObjectPath
+	node   uint32
+	// size is the stream's size in the portal's coordinates, if it says.
+	size [2]int
+	// factor turns the picture's pixels into the portal's logical units,
+	// 0 until known.
+	factor float64
+
+	done chan struct{}
+	once sync.Once
+
+	mu     sync.Mutex
+	stream stream
+	err    error
+	closed bool
+	format pipewire.Format
+	// newest is the frame Next has not taken; free are buffers frames gave
+	// back.
+	newest *capture.Frame
+	free   chan []byte
+	wake   chan struct{}
+
+	cursor     server.CursorState
+	shape      *server.CursorShape
+	hidden     bool
+	cursorNew  bool
+	cursorWake chan struct{}
+}
+
+func newSession(d *Desktop, ctx context.Context, conn *dbus.Conn) *session {
+	return &session{
+		d: d, ctx: ctx, conn: conn,
+		sender:     strings.ReplaceAll(strings.TrimPrefix(conn.Unique(), ":"), ".", "_"),
+		done:       make(chan struct{}),
+		free:       make(chan []byte, 4),
+		wake:       make(chan struct{}, 1),
+		cursorWake: make(chan struct{}, 1),
+	}
+}
+
+// request calls a portal method whose last argument is its options, and
+// returns the results of the request's response.
+func (s *session) request(ctx context.Context, iface, method, sig string, args ...any) (map[string]any, error) {
+	tok := token()
+	path := dbus.ObjectPath(fmt.Sprintf("%s/request/%s/%s", objectPath, s.sender, tok))
+	responses, stop, err := s.conn.Subscribe(ctx, dbus.Match{Sender: busName, Path: path, Interface: requestIface, Member: "Response"})
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+	args[len(args)-1].(map[string]any)["handle_token"] = tok
+	if _, err := s.conn.Call(ctx, busName, objectPath, iface, method, sig, args...); err != nil {
+		return nil, fmt.Errorf("portal: %s.%s: %w", iface, method, err)
+	}
+	select {
+	case m, ok := <-responses:
+		if !ok {
+			return nil, errors.New("portal: the bus connection closed")
+		}
+		var code uint32
+		var results map[string]any
+		if len(m.Body) == 2 {
+			code, _ = m.Body[0].(uint32)
+			results, _ = m.Body[1].(map[string]any)
+		}
+		switch code {
+		case 0:
+			return results, nil
+		case 1:
+			return nil, ErrDeclined
+		}
+		return nil, fmt.Errorf("portal: %s.%s failed", iface, method)
+	case <-ctx.Done():
+		s.conn.Notify(busName, path, requestIface, "Close", "")
+		return nil, ctx.Err()
+	}
+}
+
+// watchClosed ends the session when the desktop closes it, as when the user
+// stops sharing.
+func (s *session) watchClosed(ctx context.Context) error {
+	closed, stop, err := s.conn.Subscribe(ctx, dbus.Match{Sender: busName, Path: s.handle, Interface: sessionIface, Member: "Closed"})
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer stop()
+		select {
+		case _, ok := <-closed:
+			if ok {
+				s.end(errors.New("portal: the desktop closed the session"))
+			} else {
+				s.end(errors.New("portal: the bus connection closed"))
+			}
+		case <-s.done:
+		}
+	}()
+	return nil
+}
+
+// notifyTimeout bounds how long a notification waits for the portal.
+const notifyTimeout = 2 * time.Second
+
+// notify sends a RemoteDesktop notification with the session's handle and
+// no options before args, and waits for the portal to take it:
+// xdg-desktop-portal handles calls on a pool of threads, so notifications
+// sent without waiting reach the desktop out of order, a key's release
+// before its press.
+func (s *session) notify(method, sig string, args ...any) {
+	ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
+	defer cancel()
+	s.conn.Call(ctx, busName, objectPath, remoteDesktop, method, "oa{sv}"+sig, append([]any{s.handle, map[string]any{}}, args...)...)
+}
+
+// toStream returns a position in the picture's pixels in the portal's
+// coordinates of the stream.
+func (s *session) toStream(x, y float64) (float64, float64) {
+	if !s.d.logicalInput {
+		return x, y
+	}
+	s.mu.Lock()
+	f := s.factor
+	s.mu.Unlock()
+	if f <= 0 {
+		return x, y
+	}
+	return x * f, y * f
+}
+
+// end ends the session with err, unless it ended; Next and the cursor
+// return it.
+func (s *session) end(err error) {
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.mu.Unlock()
+	s.once.Do(func() { close(s.done) })
+	signal(s.wake)
+	signal(s.cursorWake)
+}
+
+// close stops the stream and closes the portal's session and the
+// connection.
+func (s *session) close() {
+	s.end(errors.New("portal: the session closed"))
+	s.mu.Lock()
+	st := s.stream
+	s.stream = nil
+	s.closed = true
+	if f := s.newest; f != nil {
+		s.newest = nil
+		f.Done()
+	}
+	s.mu.Unlock()
+	if st != nil {
+		st.Close()
+	}
+	if s.handle != "" {
+		s.conn.Notify(busName, s.handle, sessionIface, "Close", "")
+	}
+	s.conn.Close()
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// frame copies a picture from the stream's thread into a buffer of its own,
+// in place of one Next has not taken.
+func (s *session) frame(f pipewire.Format, data []byte, stride int) {
+	s.mu.Lock()
+	s.format = f
+	if s.factor == 0 && s.size[0] > 0 {
+		// The scale stays as the mode follows, so the first frame's ratio
+		// holds for the session.
+		s.factor = float64(s.size[0]) / float64(f.Width)
+	}
+	old := s.newest
+	s.newest = nil
+	closed := s.closed
+	s.mu.Unlock()
+	if old != nil {
+		old.Done()
+	}
+	if closed {
+		return
+	}
+	w, h := f.Width&^1, f.Height&^1
+	if w <= 0 || h <= 0 {
+		return
+	}
+	row := w * 4
+	var buf []byte
+	select {
+	case buf = <-s.free:
+	default:
+	}
+	if len(buf) != row*h {
+		buf = make([]byte, row*h)
+	}
+	if stride == row {
+		copy(buf, data[:row*h])
+	} else {
+		for y := range h {
+			copy(buf[y*row:(y+1)*row], data[y*stride:])
+		}
+	}
+	if f.Format == pipewire.FormatRGBx || f.Format == pipewire.FormatRGBA {
+		capture.SwapRB(buf, w, h, row)
+	}
+	frame := capture.NewFrame(codec.Frame{Format: codec.BGRA, Width: w, Height: h, Data: buf, Stride: row}, time.Now(), func() {
+		select {
+		case s.free <- buf:
+		default:
+		}
+	})
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		frame.Done()
+		return
+	}
+	s.newest = frame
+	s.mu.Unlock()
+	signal(s.wake)
+}
+
+// next returns the newest frame, waiting for one until ctx is done or the
+// session ends.
+func (s *session) next(ctx context.Context) (server.Frame, error) {
+	for {
+		s.mu.Lock()
+		f, err := s.newest, s.err
+		s.newest = nil
+		s.mu.Unlock()
+		if f != nil {
+			return f, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case <-s.wake:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// cursorMeta takes a buffer's cursor metadata from the stream's thread.
+func (s *session) cursorMeta(c pipewire.Cursor) {
+	var shape *server.CursorShape
+	if b := c.Bitmap; b != nil && b.Width > 0 {
+		shape = cursorShape(b)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.cursor
+	switch {
+	case c.Bitmap != nil && shape == nil:
+		s.hidden = true
+	case shape != nil:
+		s.hidden = false
+		s.shape = shape
+	}
+	st.X, st.Y = c.X, c.Y
+	st.Visible = c.Visible && !s.hidden
+	if shape == nil && st == s.cursor {
+		return
+	}
+	s.cursor = st
+	s.cursorNew = true
+	signal(s.cursorWake)
+}
+
+// cursorShape converts a cursor bitmap, premultiplied as compositors keep
+// them, into straight RGBA.
+func cursorShape(b *pipewire.Bitmap) *server.CursorShape {
+	pix := b.Pixels
+	bgra, alpha := false, true
+	switch b.Format {
+	case pipewire.FormatBGRA:
+		bgra = true
+	case pipewire.FormatBGRx:
+		bgra, alpha = true, false
+	case pipewire.FormatRGBx:
+		alpha = false
+	case pipewire.FormatARGB, pipewire.FormatABGR:
+		// Move alpha last: ARGB becomes RGBA and ABGR BGRA.
+		pix = make([]byte, len(b.Pixels))
+		for i := 0; i+3 < len(pix); i += 4 {
+			pix[i], pix[i+1], pix[i+2], pix[i+3] = b.Pixels[i+1], b.Pixels[i+2], b.Pixels[i+3], b.Pixels[i]
+		}
+		bgra = b.Format == pipewire.FormatABGR
+	}
+	rgba, _ := cur.StraightRGBA(pix, b.Width, b.Height, b.Stride, bgra, alpha)
+	return &server.CursorShape{Width: b.Width, Height: b.Height, HotX: b.HotX, HotY: b.HotY, Pixels: rgba}
+}
+
+// nextCursor returns the cursor's state once it changes, with its shape
+// when that changed. It reports false once the session ends.
+func (s *session) nextCursor(ctx context.Context) (server.CursorState, bool, error) {
+	for {
+		s.mu.Lock()
+		if s.cursorNew {
+			st := s.cursor
+			s.cursorNew = false
+			st.Shape, s.shape = s.shape, nil
+			s.mu.Unlock()
+			return st, true, nil
+		}
+		ended := s.err != nil
+		s.mu.Unlock()
+		if ended {
+			return server.CursorState{}, false, nil
+		}
+		select {
+		case <-s.cursorWake:
+		case <-ctx.Done():
+			return server.CursorState{}, false, ctx.Err()
+		}
+	}
+}
+
+// capturer captures the shared monitor, opening a portal session for each
+// server session.
+type capturer struct{ d *Desktop }
+
+func (c *capturer) Next(ctx context.Context) (server.Frame, error) {
+	s, err := c.d.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.next(ctx)
+}
+
+// cursor reports the cursor of the open session.
+type cursor struct{ d *Desktop }
+
+func (c *cursor) Next(ctx context.Context) (server.CursorState, error) {
+	for {
+		s, err := c.d.wait(ctx)
+		if err != nil {
+			return server.CursorState{}, err
+		}
+		st, ok, err := s.nextCursor(ctx)
+		if err != nil || ok {
+			return st, err
+		}
+		// The session ended; wait for the next one.
+		select {
+		case <-ctx.Done():
+			return server.CursorState{}, ctx.Err()
+		case <-c.d.waitChange(s):
+		}
+	}
+}
+
+// waitChange returns a channel closed once s is no longer the open session.
+func (d *Desktop) waitChange(s *session) <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cur != s {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return d.changed
+}

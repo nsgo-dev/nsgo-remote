@@ -1,8 +1,8 @@
 package capture
 
-// swapRB swaps the red and blue bytes of each 4-byte pixel, turning RGBA
+// SwapRB swaps the red and blue bytes of each 4-byte pixel, turning RGBA
 // rows into BGRA in place.
-func swapRB(data []byte, width, height, stride int) {
+func SwapRB(data []byte, width, height, stride int) {
 	for y := range height {
 		row := data[y*stride : y*stride+width*4]
 		for i := 0; i < len(row); i += 4 {

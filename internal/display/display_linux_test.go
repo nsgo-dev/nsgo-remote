@@ -41,7 +41,11 @@ func TestWlrModes(t *testing.T) {
 	if c, err := wayland.Connect(); err != nil {
 		t.Skip(err)
 	} else {
+		_, ok := c.Find("zwlr_output_manager_v1")
 		c.Close()
+		if !ok {
+			t.Skip("the compositor is no wlroots one")
+		}
 	}
 	s, err := open()
 	if err != nil {

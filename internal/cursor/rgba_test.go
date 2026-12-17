@@ -9,15 +9,15 @@ func TestStraightRGBA(t *testing.T) {
 	// BGRA rows: a clear pixel, half-transparent red premultiplied, and
 	// opaque blue; then a stride's padding.
 	data := []byte{0, 0, 0, 0, 0, 0, 128, 128, 255, 0, 0, 255, 7}
-	got, shows := straightRGBA(data, 3, 1, 13, true, true)
+	got, shows := StraightRGBA(data, 3, 1, 13, true, true)
 	want := []byte{0, 0, 0, 0, 255, 0, 0, 128, 0, 0, 255, 255}
 	if !bytes.Equal(got, want) || !shows {
 		t.Errorf("got %v, %v, want %v showing", got, shows, want)
 	}
-	if _, shows := straightRGBA([]byte{9, 9, 9, 0}, 1, 1, 4, false, true); shows {
+	if _, shows := StraightRGBA([]byte{9, 9, 9, 0}, 1, 1, 4, false, true); shows {
 		t.Error("a clear image shows")
 	}
-	if got, shows := straightRGBA([]byte{1, 2, 3, 0}, 1, 1, 4, false, false); !shows || !bytes.Equal(got, []byte{1, 2, 3, 255}) {
+	if got, shows := StraightRGBA([]byte{1, 2, 3, 0}, 1, 1, 4, false, false); !shows || !bytes.Equal(got, []byte{1, 2, 3, 255}) {
 		t.Errorf("an image without alpha is %v, %v, want opaque", got, shows)
 	}
 }
