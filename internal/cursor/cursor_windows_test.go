@@ -109,6 +109,26 @@ func TestWinCursorSample(t *testing.T) {
 		}
 	})
 
+	// A game hiding the cursor with SetCursor(NULL), as in WM_SETCURSOR
+	// while it turns the camera, clears CURSOR_SHOWING too on Windows 11, so
+	// the client sees it hidden and moves by deltas.
+	t.Run("set_cursor_null_is_hidden", func(t *testing.T) {
+		info := cursorInfo{flags: cursorShowing, cursor: arrow, x: 50, y: 60}
+		cur := &winCursor{
+			screenSizeFn: func() (int, int) { return 1920, 1080 },
+			loadArrowFn:  func() uintptr { return arrow },
+			readShapeFn:  func(uintptr) *server.CursorShape { return arrowShape },
+			cursorInfoFn: func() (cursorInfo, bool) { return info, true },
+		}
+		if st, ok := cur.sample(); !ok || !st.Visible {
+			t.Fatalf("sample = (%+v, %v), want a visible arrow", st, ok)
+		}
+		info = cursorInfo{x: 50, y: 60}
+		if st, ok := cur.sample(); !ok || st.Visible {
+			t.Fatalf("sample = (%+v, %v), want the cursor hidden", st, ok)
+		}
+	})
+
 	t.Run("first_send_readShape_failure_falls_back_and_retries", func(t *testing.T) {
 		allowIbeam := false
 		cur := &winCursor{

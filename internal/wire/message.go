@@ -106,10 +106,12 @@ type Pointer struct {
 	Buttons Buttons
 }
 
-// PointerDelta moves the pointer by DX and DY in the picture's pixels, right
-// and down, as a mouse does, without placing it, and leaves Buttons pressed.
-// Raw input then sees the motion a game warping a hidden cursor back reads.
-// A client sends it only to a server that announced CapPointerDelta.
+// PointerDelta moves the pointer by DX and DY, right and down, as a mouse
+// does, without placing it, and leaves Buttons pressed. They are the
+// client's mouse motion in its physical pixels, one for one, so a game's
+// sensitivity is the same however the picture is scaled, and raw input sees
+// the motion a game warping a hidden cursor back reads. A client sends it
+// only to a server that announced CapPointerDelta.
 type PointerDelta struct {
 	DX, DY  int32
 	Buttons Buttons

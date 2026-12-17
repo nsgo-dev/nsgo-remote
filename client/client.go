@@ -168,8 +168,8 @@ func (s *Session) Pointer(x, y int, buttons Buttons) error {
 // CanPointerDelta reports whether the server takes PointerDelta.
 func (s *Session) CanPointerDelta() bool { return s.caps&wire.CapPointerDelta != 0 }
 
-// PointerDelta moves the pointer by dx and dy pixels of the picture, right
-// and down, as a mouse does, with buttons pressed after the move: what a game
+// PointerDelta moves the pointer by dx and dy, right and down, as a mouse
+// counting that many does, with buttons pressed after the move: what a game
 // that hides the cursor and warps it back reads. Deltas waiting to be sent
 // add up rather than replace each other. It returns errors.ErrUnsupported
 // when the server does not take them.

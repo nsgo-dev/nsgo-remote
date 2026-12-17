@@ -489,9 +489,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if s == nil || !rel.locked {
 				return
 			}
-			pw, ph := picSize(false)
-			unit := motionUnitsPerPoint(cx.Env().OS(), float64(cx.Env().PixelRatio()))
-			if x, y := rel.delta(dx, dy, placed(false), pw, ph, unit); x != 0 || y != 0 {
+			unit := motionPixelsPerUnit(cx.Env().OS(), float64(cx.Env().PixelRatio()))
+			if x, y := rel.delta(dx, dy, unit); x != 0 || y != 0 {
 				_ = s.PointerDelta(x, y, buttons)
 			}
 		},
