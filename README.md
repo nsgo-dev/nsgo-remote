@@ -22,7 +22,7 @@
 
 ## Features
 
-- One app: connect from Windows, macOS, Linux and iOS, and share a Windows, macOS or Linux desktop on a wlroots compositor such as Hyprland by turning on its server in settings.
+- One app: connect from Windows, macOS, Linux and iOS, and share a Windows, macOS or Linux desktop, on X11 or a wlroots compositor such as Hyprland, by turning on its server in settings.
 - Hardware video encoding and decoding, with the cursor drawn by the client.
 - The server's resolution follows the client's window, restored when the session ends.
 - No accounts or relays: connect by IP address and port through the VPN or tunnel you already have.
@@ -70,6 +70,7 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run W
 go run ./drivers/winhid/cmd/winhid install  # on Windows, elevated: install the optional HID driver the server then injects through (uninstall, status)
 drivers\winhid\driver\build.cmd  # on Windows with the WDK: rebuild the driver package into drivers/winhid/amd64
 NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # on Hyprland with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: type and click into foot, stream the desktop, change the output's mode and use the clipboard
+NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # on the X11 display DISPLAY names, with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: inject into windows, stream the display, change the primary output's mode (which Xvfb cannot) and use the clipboard, with xclip where installed
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # with NSGO_MEDIA_FFMPEG naming NSGo Media's FFmpeg: measure a server's capture-to-drawn latency while its screen changes
 cd app && go tool nsgo dev      # run NSGo Remote, a module of its own; check and test it there too
 cd app && go tool nsgo build -target ios  # an iPhone package, FFmpeg's frameworks included

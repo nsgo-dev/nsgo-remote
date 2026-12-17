@@ -15,6 +15,7 @@ Exact sizes need a virtual display, which [M3](../roadmap.md#m3-reach) adds; unt
 | Windows | `ChangeDisplaySettingsEx`, not written to the registry, so a reboot also restores it; the scale stays Windows' own for each size, since setting one writes the registry, so the requested pixel size is scaled by the monitor-to-client DPI ratio to preserve logical UI size |
 | macOS | `CGDisplaySetDisplayMode` on the display's modes, HiDPI ones included; a mode it sets outlives the process, so only the journal restores it |
 | Linux on wlroots | wlr-output-management on the output at the layout's origin, at its own scale or the client's where that divides the mode into whole logical pixels; Hyprland applies a change only as it next draws, so the server nudges the pointer until it does |
+| Linux on X11 | RANDR on the primary output's CRTC, resizing the screen to hold every CRTC; X11 has no scale of an output's own, so only the size follows |
 
 ## Restoring
 

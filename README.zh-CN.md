@@ -22,7 +22,7 @@
 
 ## 功能
 
-- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或运行 Hyprland 等 wlroots 合成器的 Linux 桌面。
+- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或 Linux 桌面，Linux 上可以是 X11 或 Hyprland 等 wlroots 合成器。
 - 硬件视频编解码，光标由客户端绘制。
 - 服务端分辨率跟随客户端窗口，会话结束后还原。
 - 没有账号和中继：通过你已有的 VPN 或隧道，按 IP 地址和端口连接。
@@ -70,6 +70,7 @@ set NSGO_REMOTE_WINDOWS=1 && go test ./host ./client ./internal/clipboard -run W
 go run ./drivers/winhid/cmd/winhid install  # 在 Windows 上以管理员身份：安装可选的 HID 驱动，服务端随后通过它注入输入（uninstall、status）
 drivers\winhid\driver\build.cmd  # 在装有 WDK 的 Windows 上：把驱动包重新构建到 drivers/winhid/amd64
 NSGO_REMOTE_LINUX=1 go test ./host ./client ./internal/clipboard -run Linux  # 在 Hyprland 上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：往 foot 里打字、点击，串流桌面、切换输出模式并读写剪贴板
+NSGO_REMOTE_X11=1 go test ./host ./internal/clipboard -run X11  # 在 DISPLAY 指向的 X11 显示上，NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：向窗口注入输入、串流显示、切换主输出的模式（Xvfb 不能切换）并读写剪贴板，装有 xclip 时也与它互通
 NSGO_REMOTE_LATENCY=10.0.0.2:47100 go test ./client -run TestLatency -v  # NSGO_MEDIA_FFMPEG 指向 NSGo Media 的 FFmpeg：在服务端屏幕变化时测量从采集到绘制的延迟
 cd app && go tool nsgo dev      # 运行 NSGo Remote，它是独立模块；也在那里检查和测试
 cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frameworks
