@@ -9,7 +9,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | Package | Responsibility |
 | --- | --- |
 | `server` | The public server session: `Serve` on a stream, one session at a time, the display restored as it ends |
-| `client` | The public client session on a stream, `View` for drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
+| `client` | The public client session on a stream, `View` for drawing the picture, on the GPU where NSGo has one, and the cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
 | `host` | The public headless server host: platform backends, display journal, one session at a time with handoff, on TCP or caller-provided streams |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of the display shown, one backend per system: DXGI Desktop Duplication, ScreenCaptureKit, wlroots ext-image-copy-capture or else wlr-screencopy, the desktop portal's PipeWire stream, and X11 MIT-SHM or else GetImage as DAMAGE reports changes; all displays composed into one picture |
@@ -48,7 +48,7 @@ NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and th
 - Keep `host` and `server` free of NSGo UI imports, so headless binaries can embed the server without UI or cgo dependencies.
 - Leave the client app's look to `app`: the client's views draw only the picture and cursor, with the caller's labels and overlays.
 - The reactive graph belongs to NSGo's engine goroutine; session workers reach it only through `Scope.Post` and never block on it.
-- Draw the picture through `core.Image`'s pixel buffers until the GPU path of [M3](docs/roadmap.md#m3-reach), as NSGo Media does.
+- Draw the picture in a `gpu.View` from the decoder's NV12 planes, converting them in its shader, with no view-tree commit per frame; fall back to `core.Image`'s RGBA pixel buffers where NSGo has no GPU, or when the GPU or the decoder cannot. The planes are copied out of the hardware decoder until NSGo Media hands its frames to `gpu.Device.ImportTexture` ([nsgo-media#104](https://github.com/nsgo-dev/nsgo-media/issues/104)).
 
 ## Core flows
 
@@ -87,6 +87,17 @@ End-to-end latency is measured by `client`'s `TestLatency`, from each picture's 
 Each app's client also showed the other two servers, and every display returned to its old mode after its sessions.
 
 On the M1 Max, VideoToolbox's HEVC matched H.264's picture at about half the bit rate: for 1920×1080 of scrolling text beside a moving gradient, 38.6 dB of luma PSNR at 2.7 Mbps against H.264's 39.0 dB at 6.0 Mbps.
+
+`client`'s `TestDrawCost` weighs drawing alone: a `TestDrawServe` process sends a looped H.264 stream at 60 fps, each picture stamped as it is sent, and the client draws it in a macOS target window of 2560×1440 pixels, on the GPU and then through `core.Image`, reporting its process's CPU and each picture's time from sending to being handed to the platform. On the M1 Max, for 30 seconds each:
+
+| Picture | Drawn through | Drawn | Client CPU | Median | 95th percentile |
+| --- | --- | --- | --- | --- | --- |
+| 3840×2160 | `gpu.View` | 59.8 fps | 31% of a core | 11.4 ms | 12.4 ms |
+| 3840×2160 | `core.Image` | 25.8 fps | 163% | 15.5 ms | 130.9 ms |
+| 1920×1080 | `gpu.View` | 57.3 fps | 21% | 6.6 ms | 7.6 ms |
+| 1920×1080 | `core.Image` | 60.0 fps | 72% | 16.2 ms | 16.8 ms |
+
+The picture's shader is tested headless on NSGo's software device and in its view, and its colors on Metal with `nsgo test -target macos`.
 
 Capture, injection and display modes are tested on real machines:
 

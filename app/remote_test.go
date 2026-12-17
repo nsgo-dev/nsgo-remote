@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image"
 	"os"
 	"runtime"
 	"testing"
@@ -62,6 +63,15 @@ func startRemote(t *testing.T) (*nsgotest.App, *nsgotest.View) {
 	app.WaitFor("id:session", 20*time.Second)
 	var picture *nsgotest.View
 	app.WaitUntil(20*time.Second, func() bool {
+		// A GPU picture commits nothing as it draws, so frames need steps.
+		app.Advance(16 * time.Millisecond)
+		// On the GPU, the picture shows once its view has more than black.
+		if app.Exists("id:session-gpu") {
+			if img, err := app.GPUReadPixels("id:session-gpu"); err == nil && !black(img) {
+				picture = app.Find("id:session-gpu")
+				return true
+			}
+		}
 		for _, v := range app.Query("id:session >> role:image") {
 			if v.Kind == nsgotest.KindImage && v.Image.Source.Version > 0 {
 				picture = v
@@ -74,10 +84,27 @@ func startRemote(t *testing.T) (*nsgotest.App, *nsgotest.View) {
 		t.Fatalf("the session ended: %s", app.Find("id:why").Text)
 	}
 	// A target's views carry no pixels: the picture's frame says it shows.
-	if px := picture.Image.Source.Pixels; px != nil {
+	switch px := picture.Image.Source.Pixels; {
+	case picture.Kind != nsgotest.KindImage:
+		t.Logf("picture drawn on the GPU at %+v", picture.Frame)
+	case px != nil:
 		t.Logf("picture %dx%d, frame %d", px.Bounds().Dx(), px.Bounds().Dy(), picture.Image.Source.Version)
-	} else {
+	default:
 		t.Logf("picture shown at %+v, frame %d", picture.Frame, picture.Image.Source.Version)
 	}
+	app.Screenshot("remote")
 	return app, picture
+}
+
+// black reports whether img is black at the points of a 9×9 grid.
+func black(img *image.RGBA) bool {
+	b := img.Bounds()
+	for i := 1; i < 10; i++ {
+		for j := 1; j < 10; j++ {
+			if c := img.RGBAAt(b.Min.X+b.Dx()*i/10, b.Min.Y+b.Dy()*j/10); c.R|c.G|c.B != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
