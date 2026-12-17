@@ -193,6 +193,9 @@ func newMessage(t Type) Message {
 	case TypeAuthResponse:
 		return new(AuthResponse)
 	}
+	if m := newFileMessage(t); m != nil {
+		return m
+	}
 	return nil
 }
 
@@ -391,6 +394,19 @@ func (d *decoder) int64() int64 {
 		return int64(binary.BigEndian.Uint64(v))
 	}
 	return 0
+}
+
+func (d *decoder) uvarint() uint64 {
+	if d.short {
+		return 0
+	}
+	v, k := binary.Uvarint(d.b)
+	if k <= 0 {
+		d.short = true
+		return 0
+	}
+	d.b = d.b[k:]
+	return v
 }
 
 func (d *decoder) bytes() []byte {

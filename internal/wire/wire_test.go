@@ -43,7 +43,7 @@ func open(t *testing.T, hb Heartbeats) (client, server *Conn) {
 
 func everyMessage() []Message {
 	return []Message{
-		&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264", "hevc"}, View: View{Width: 2560, Height: 1600, Scale: 2}, Capabilities: CapPointerDelta},
+		&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264", "hevc"}, View: View{Width: 2560, Height: 1600, Scale: 2}, Capabilities: CapPointerDelta | CapClipboard | CapFiles},
 		&Bye{Reason: "closed"},
 		&Heartbeat{Time: 3, Echo: 2, Held: 1},
 		&View{Width: 1920, Height: 1080, Scale: 1.25},
@@ -59,6 +59,13 @@ func everyMessage() []Message {
 		&AuthRequest{NeedUsername: true, Message: "Authentication failed"},
 		&AuthResponse{Username: "alice", Password: "secret"},
 		&PointerDelta{DX: -3, DY: 70000, Buttons: ButtonRight},
+		&Clipboard{Text: "剪贴板", PNG: bytes.Repeat([]byte{9}, 2*chunkSize), Skipped: 300 << 20},
+		&FileStart{ID: 7, Kind: FileClipboard, Total: 1 << 33, Count: 3},
+		&FileEntry{ID: 7, Path: "dir/文件.txt", Size: 12, Mode: 0o755, ModTime: -1},
+		&FileEntry{ID: 7, Path: "dir", Dir: true},
+		&FileData{ID: 7, Data: []byte("hello")},
+		&FileEnd{ID: 7, Error: "canceled"},
+		&FileResult{ID: 7},
 	}
 }
 
@@ -427,16 +434,16 @@ func TestSendQueueOrder(t *testing.T) {
 	q.push(&Text{Text: "a"})
 	want := []Type{TypeKey, TypeText, TypeAccessUnit}
 	for _, w := range want {
-		if m := q.pop(true); m == nil || m.Type() != w {
+		if m := q.pop(true, true); m == nil || m.Type() != w {
 			t.Fatalf("popped %v, want type %d", m, w)
 		}
 	}
-	if m := q.pop(true); m != nil {
+	if m := q.pop(true, true); m != nil {
 		t.Errorf("popped %v from an empty queue", m)
 	}
 	q.push(&Key{})
 	q.pushBye(&Bye{})
-	if m := q.pop(true); m.Type() != TypeBye {
+	if m := q.pop(true, true); m.Type() != TypeBye {
 		t.Errorf("popped %v, want the bye first", m)
 	}
 }
@@ -454,7 +461,7 @@ func TestSendQueueReplacesPictures(t *testing.T) {
 	if d := q.pushPicture(&AccessUnit{Time: 3}); d != 1 {
 		t.Errorf("a delta after a drop dropped %d, want 1", d)
 	}
-	if m := q.pop(true); m != nil {
+	if m := q.pop(true, true); m != nil {
 		t.Errorf("popped %+v; no unit after a drop should go before a keyframe", m)
 	}
 	if d := q.pushPicture(&AccessUnit{Key: true, Time: 4}); d != 0 {
@@ -463,10 +470,10 @@ func TestSendQueueReplacesPictures(t *testing.T) {
 	if d := q.pushPicture(&AccessUnit{Key: true, Time: 5}); d != 1 {
 		t.Errorf("a keyframe replacing one dropped %d, want 1", d)
 	}
-	if m := q.pop(false); m != nil {
+	if m := q.pop(false, true); m != nil {
 		t.Errorf("popped %+v without asking for a picture", m)
 	}
-	if au := q.pop(true).(*AccessUnit); au.Time != 5 {
+	if au := q.pop(true, true).(*AccessUnit); au.Time != 5 {
 		t.Errorf("popped unit %d, want the newest, 5", au.Time)
 	}
 	if d := q.pushPicture(&AccessUnit{Time: 6}); d != 0 {
@@ -486,7 +493,7 @@ func TestSendQueueCoalesces(t *testing.T) {
 	}
 	want := []Message{&CursorPosition{X: 2}, &Pointer{X: 2}, &Pointer{X: 3, Buttons: ButtonLeft}, &Heartbeat{Time: 3}}
 	for _, w := range want {
-		if m := q.pop(true); !reflect.DeepEqual(m, w) {
+		if m := q.pop(true, true); !reflect.DeepEqual(m, w) {
 			t.Errorf("popped %+v, want %+v", m, w)
 		}
 	}
@@ -512,11 +519,11 @@ func TestSendQueueCoalesces(t *testing.T) {
 		&PointerDelta{},
 	}
 	for _, w := range want {
-		if m := q.pop(true); !reflect.DeepEqual(m, w) {
+		if m := q.pop(true, true); !reflect.DeepEqual(m, w) {
 			t.Errorf("popped %+v, want %+v", m, w)
 		}
 	}
-	if m := q.pop(true); m != nil {
+	if m := q.pop(true, true); m != nil {
 		t.Errorf("popped %+v after the last", m)
 	}
 	for range maxControl {

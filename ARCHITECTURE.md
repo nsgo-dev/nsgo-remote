@@ -18,6 +18,8 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/display` | Listing and setting display modes, and the journal that restores them ([display](docs/architecture/display.md)) |
 | `internal/cursor` | The cursor's shape and position on each system |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
+| `internal/transfer` | File transfers over the bulk lane and keeping the two clipboards in step, shared by both sessions |
+| `internal/clipboard` | The server's clipboard: the Win32 clipboard through `syscall` and macOS's pasteboard through purego; none on Linux yet |
 | `internal/rfb` | A pure-Go RFB 3.8 loopback client and bridge used by macOS backends while the screen is locked |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
 | `internal/wayland` | A Wayland client on the wire protocol, which the Linux backends share |
@@ -32,7 +34,9 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 - Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts. The sole loopback exception is macOS locked-screen capture, which connects only to local Screen Sharing on `127.0.0.1:5900` while the session is locked and closes it as soon as the screen unlocks.
 - Keep one desktop app: the server is code in the app, never a program or system service of its own, so it always runs in the signed-in user's desktop session.
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
-- Send input, cursor and control before picture data, so a large frame never delays a click.
+- Send input, cursor and control before picture data, and clipboard and file data after it, so a large frame or transfer never delays a click.
+- Write received files only below the folder their kind names, never replacing what is there, and remove a transfer's files when it is canceled or its session ends.
+- Leave the clipboard alone while the screen is locked: on the Windows secure desktop and at the macOS login window.
 - Write a display's old mode to the journal before changing it, so a crash, a lost stream or a killed process still restores it.
 - Keep `host` and `server` free of NSGo UI imports (`nsgo/core`, `nsgo/ui`, `nsgo/desktop`), so headless binaries can embed the server without UI or cgo dependencies.
 - Leave the client app's look to `app`: `client.View` draws only the picture and the cursor, while `client.SessionView` manages connection lifecycle with caller-provided labels, error formatting and overlays.
@@ -51,11 +55,13 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Input.** The client view turns keys into physical key codes and typed text, touches into mouse actions, and the mouse into positions or, while a game hides the server's cursor, motion. The server injects them into its session in order.
 
+**Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB. Files and folders dropped on the client's view go to the server's drop folder, its user's desktop unless the host names another; the host can also name the folder of clipboard files and adjust each received file, such as giving it the signed-in user as owner ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
+
 **End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server restores every mode in the journal and clears it. A server starting with a journal left behind restores it first.
 
 ## Data and state
 
-The server keeps only the display journal, in the user's state directory. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
+The server keeps only the display journal, in the user's state directory. Each end keeps clipboard files from the other in a temporary folder of the session. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
 
 ## Verification
 

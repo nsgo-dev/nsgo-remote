@@ -4,12 +4,15 @@ The protocol runs over one reliable, ordered byte stream the user provides: a pi
 
 ## Shape
 
-Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version and capabilities, and the session uses what both support. Capabilities come last in the hello, so an end that predates them reads none. A version neither end can speak to ends the session with a message saying why.
+Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version, codecs and capabilities, and the session uses what both support. A version neither end can speak to ends the session with a message saying why.
+
+Optional features are capabilities rather than versions: an end sends a feature's messages only to a peer whose hello lists it, so a peer from before the feature keeps working without it. Capabilities come last in the hello, so an end that predates them reads none.
 
 | Direction | Messages |
 | --- | --- |
 | Client to server | View size and scale, input events, Secure Attention Sequence (`TypeSAS`), unlock credentials (`TypeAuthResponse`), keyframe requests, heartbeats |
 | Server to client | Encoded access units with their picture size and capture time, cursor shape and position, unlock credential requests (`TypeAuthRequest`), heartbeats, the reason a session ends |
+| Both ways, by capability | Clipboard content, file transfers and their results |
 
 Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.
 
@@ -25,6 +28,7 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 - At most one picture frame waits; a newer one replaces it, and the encoder learns that it was dropped.
 - A dropped frame breaks the decoder's references, so the units after a drop are dropped too until a keyframe, which the encoder is asked for. Refreshing only the lost references instead is a goal.
 - Large frames are written in chunks, so a click waits at most for one chunk.
+- Clipboard and file messages go last, in a lane of a few messages whose senders wait for room, so a transfer never piles up in memory. After each picture one of their chunks gets a turn, so a busy picture never starves a transfer either.
 
 ## Liveness and latency
 
@@ -37,3 +41,9 @@ Keys travel as USB HID usage codes, physical keys that are the same on every sys
 ## Locked screens
 
 On Windows, a `TypeSAS` request triggers Ctrl+Alt+Del so the client can reach the secure desktop. On macOS, when the screen is locked, the server requests credentials via `TypeAuthRequest`, receives `TypeAuthResponse`, and bridges local Screen Sharing (`127.0.0.1:5900`) over the same stream until unlock.
+
+## Clipboard and files
+
+Each end watches its clipboard and sends what it takes after a change: text and a PNG image as one message, or files and folders as a transfer whose files the receiver puts on its own clipboard once all have arrived. Files go eagerly rather than when pasted, since a paste on one end cannot wait on the stream; a copy over 256 MB sends its text and the size it left behind instead. Content an end applied from the other is never sent back, and a newer copy cancels the transfer of an older one. Because the clipboard's messages and transfers share the ordered bulk lane, the other end applies them in the order they were copied.
+
+A transfer is a start announcing its kind and size, then each entry by relative path with its data, then an end. The receiver answers with a result, which also stops a sender still sending when it refuses or fails. Received names never replace a file: a dropped entry that collides takes the next free name such as `name (2).ext`, and paths that climb out of the destination are refused. Canceling on either end, or the session ending, removes what was written.

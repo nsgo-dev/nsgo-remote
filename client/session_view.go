@@ -79,9 +79,20 @@ type SessionView struct {
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
-	Style        core.Style
-	Class        string
-	TestID       string
+	// NoClipboard leaves the clipboards apart; by default the session
+	// keeps this end's and the server's in step.
+	NoClipboard bool
+	// OnTransfer, when set, is called on the UI goroutine with the progress
+	// of each file transfer: files dropped on the view, which go to the
+	// server's drop folder, and clipboard files either way. Cancel one with
+	// the session's CancelTransfer.
+	OnTransfer func(t Transfer)
+	// OnClipboardSkip, when set, is called on the UI goroutine when a
+	// clipboard copy's files stay behind as too large.
+	OnClipboardSkip func(skip ClipboardSkip)
+	Style           core.Style
+	Class           string
+	TestID          string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -227,9 +238,28 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			OnAuth: func(req AuthRequest) {
 				a.onAuth(req, deliverAuth)
 			},
-			Scale:  scale,
-			Width:  w,
-			Height: h,
+			Scale:       scale,
+			Width:       w,
+			Height:      h,
+			NoClipboard: v.NoClipboard,
+		}
+		if v.OnTransfer != nil {
+			cfg.OnTransfer = func(t Transfer) {
+				cx.Post(func() {
+					if !a.isGone() {
+						v.OnTransfer(t)
+					}
+				})
+			}
+		}
+		if v.OnClipboardSkip != nil {
+			cfg.OnClipboardSkip = func(skip ClipboardSkip) {
+				cx.Post(func() {
+					if !a.isGone() {
+						v.OnClipboardSkip(skip)
+					}
+				})
+			}
 		}
 		state.Set(SessionConnecting)
 		notify(SessionConnecting, nil)

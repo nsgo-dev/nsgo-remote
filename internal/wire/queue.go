@@ -9,20 +9,30 @@ import (
 // lets this many pile up has stopped, and the session ends.
 const maxControl = 1024
 
+// maxBulk bounds the clipboard and file messages waiting; senders wait for
+// room instead of growing the queue.
+const maxBulk = 4
+
 // sendQueue orders what the writer sends: control, input and cursor messages
-// first, then at most one waiting picture.
+// first, then at most one waiting picture, then clipboard and file messages.
 type sendQueue struct {
 	mu      sync.Mutex
 	wake    chan struct{}
 	bye     *Bye
 	control []Message
 	picture *AccessUnit
+	bulk    []Message
+	// room is closed when a bulk message leaves, waking senders waiting
+	// for room.
+	room chan struct{}
 	// broken says a picture was dropped, so units that reference it are
 	// dropped too until a keyframe.
 	broken bool
 }
 
-func newSendQueue() *sendQueue { return &sendQueue{wake: make(chan struct{}, 1)} }
+func newSendQueue() *sendQueue {
+	return &sendQueue{wake: make(chan struct{}, 1), room: make(chan struct{})}
+}
 
 func (q *sendQueue) signal() {
 	select {
@@ -99,10 +109,23 @@ func (q *sendQueue) pushPicture(au *AccessUnit) (dropped int) {
 	return dropped
 }
 
+// pushBulk queues a clipboard or file message behind everything else, or
+// returns a channel closed once there may be room for it.
+func (q *sendQueue) pushBulk(m Message) (wait <-chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.bulk) >= maxBulk {
+		return q.room
+	}
+	q.bulk = append(q.bulk, m)
+	q.signal()
+	return nil
+}
+
 // pop takes the next message to write: the bye, then control and input in
-// order, then the waiting picture unless picture is false. It returns nil
-// when none waits.
-func (q *sendQueue) pop(picture bool) Message {
+// order, then the waiting picture unless picture is false, then the oldest
+// bulk message unless bulk is false. It returns nil when none waits.
+func (q *sendQueue) pop(picture, bulk bool) Message {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	switch {
@@ -121,6 +144,13 @@ func (q *sendQueue) pop(picture bool) Message {
 	case picture && q.picture != nil:
 		m := q.picture
 		q.picture = nil
+		return m
+	case bulk && len(q.bulk) > 0:
+		m := q.bulk[0]
+		q.bulk[0] = nil
+		q.bulk = q.bulk[1:]
+		close(q.room)
+		q.room = make(chan struct{})
 		return m
 	}
 	return nil

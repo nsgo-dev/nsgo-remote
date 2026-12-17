@@ -32,8 +32,8 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 | Multiple displays | Choosing a display, or showing all of them |
 | Exact sizes | A virtual display matching any client size where the system's modes do not |
 | Sound | The server's sound played by the client |
-| Clipboard | Text and images both ways |
-| Files | Sending files both ways |
+| Clipboard | Text, images and files both ways |
+| Files | Files and folders dropped on the client sent to the server; files either way through the clipboard |
 | Adapting | Bit rate and frame rate following the measured link |
 | Statistics | An overlay of latency, frame rate and bit rate |
 | Linux desktops | wlroots compositors (Hyprland, Sway), GNOME and KDE through the desktop portal, and X11 |

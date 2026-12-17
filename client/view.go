@@ -21,6 +21,8 @@ const maxZoom = 5.0
 
 // View draws a session's picture and cursor and sends input and settled
 // view sizes back to the server. Children draw above the picture and cursor.
+// Files and folders dropped on it go to the server's drop folder, and the
+// clipboard follows the server's while the session syncs it.
 // Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
 // drag holds the left button, two fingers scroll and a pinch zooms the
 // picture, which a pinch back out and a new view size restore. When the
@@ -142,6 +144,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 	}
 
 	if s != nil {
+		syncClipboard(cx, s)
 		if isDesktopOS(cx.Env().OS()) {
 			cx.Post(func() {
 				if !stopped {
@@ -539,7 +542,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			syncModifiers(e.Modifiers, 0)
 		},
-		OnBlur: releaseAll,
+		OnBlur:     releaseAll,
+		OnFileDrop: fileDrop(s),
 	}
 }
 
