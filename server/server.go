@@ -182,6 +182,8 @@ var (
 type Server struct {
 	cfg  Config
 	busy atomic.Bool
+	// cur is the running session once its transfers started.
+	cur atomic.Pointer[session]
 }
 
 // New returns a server on cfg.
@@ -216,12 +218,13 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 		conn.Close(ErrNoCodec.Error())
 		return ErrNoCodec
 	}
-	ss := &session{cfg: &s.cfg, conn: conn, codec: codec, peer: hello.Capabilities}
+	ss := &session{srv: s, cfg: &s.cfg, conn: conn, codec: codec, peer: hello.Capabilities}
 	return ss.run(ctx, hello.View)
 }
 
 // session is one client's session.
 type session struct {
+	srv   *Server
 	cfg   *Config
 	conn  *wire.Conn
 	codec string
@@ -298,6 +301,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	s.setAuthRequester(s.requestAuth)
 	defer s.setAuthRequester(nil)
 	s.startTransfers(ctx, s.peer)
+	s.srv.cur.Store(s)
 	var workers sync.WaitGroup
 	workers.Go(func() { s.receive(view) })
 	workers.Go(func() { s.stream(ctx) })
@@ -315,6 +319,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 		reason = s.err.Error()
 	}
 	s.conn.Close(reason)
+	s.srv.cur.CompareAndSwap(s, nil)
 	workers.Wait()
 	s.stopTransfers()
 	var closed *wire.ClosedError

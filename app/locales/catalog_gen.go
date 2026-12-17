@@ -48,15 +48,19 @@ func For(cx *core.Scope) Messages {
 // its method, for code that calls the messages by name, such as a
 // binding that declares them to another language.
 var Parameters = map[string][]string{
-	"Connecting":    {"name"},
-	"Refused":       {"address"},
-	"NoAnswer":      {"address"},
-	"Unreachable":   {"address", "error_"},
-	"ServerRefused": {"reason"},
-	"ServerEnded":   {"reason"},
-	"NoSession":     {"error_"},
-	"SessionFailed": {"error_"},
-	"ConnectedFrom": {"address"},
+	"Connecting":       {"name"},
+	"Refused":          {"address"},
+	"NoAnswer":         {"address"},
+	"Unreachable":      {"address", "error_"},
+	"ServerRefused":    {"reason"},
+	"ServerEnded":      {"reason"},
+	"NoSession":        {"error_"},
+	"SessionFailed":    {"error_"},
+	"ConnectedFrom":    {"address"},
+	"SendFilesTo":      {"name"},
+	"TransferProgress": {"done", "total"},
+	"TransferFailed":   {"error_"},
+	"CancelTransfer":   {"name", "percent"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -64,16 +68,20 @@ var Parameters = map[string][]string{
 // of the others; a key or a field left out leaves the message to the
 // catalog.
 type Translation struct {
-	Texts         map[string]string
-	Connecting    func(name string) string
-	Refused       func(address string) string
-	NoAnswer      func(address string) string
-	Unreachable   func(address string, error_ string) string
-	ServerRefused func(reason string) string
-	ServerEnded   func(reason string) string
-	NoSession     func(error_ string) string
-	SessionFailed func(error_ string) string
-	ConnectedFrom func(address string) string
+	Texts            map[string]string
+	Connecting       func(name string) string
+	Refused          func(address string) string
+	NoAnswer         func(address string) string
+	Unreachable      func(address string, error_ string) string
+	ServerRefused    func(reason string) string
+	ServerEnded      func(reason string) string
+	NoSession        func(error_ string) string
+	SessionFailed    func(error_ string) string
+	ConnectedFrom    func(address string) string
+	SendFilesTo      func(name string) string
+	TransferProgress func(done string, total string) string
+	TransferFailed   func(error_ string) string
+	CancelTransfer   func(name string, percent string) string
 }
 
 var supplyMu sync.Mutex
@@ -121,6 +129,9 @@ const (
 	textStartAtSignIn
 	textOpenApp
 	textQuit
+	textSendFiles
+	textSendFilesToClient
+	textTransfer
 	numTexts
 )
 
@@ -166,22 +177,25 @@ var keyOfText = [numTexts]string{
 	"startAtSignIn",
 	"openApp",
 	"quit",
+	"sendFiles",
+	"sendFilesToClient",
+	"transfer",
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo Remote",
+var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transfer",
 	[]uint16{
 		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
 		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 9,
-		9, 18, 20, 3, 16, 16, 16,
+		9, 18, 20, 3, 16, 16, 16, 10, 13, 13,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote",
+var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输",
 	[]uint16{
 		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
 		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 9,
-		6, 21, 21, 6, 15, 18, 18,
+		6, 21, 21, 6, 15, 18, 18, 12, 15, 12,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -290,6 +304,18 @@ func Supply(lang string, t Translation) {
 	}
 	if t.ConnectedFrom != nil {
 		s.ConnectedFrom = t.ConnectedFrom
+	}
+	if t.SendFilesTo != nil {
+		s.SendFilesTo = t.SendFilesTo
+	}
+	if t.TransferProgress != nil {
+		s.TransferProgress = t.TransferProgress
+	}
+	if t.TransferFailed != nil {
+		s.TransferFailed = t.TransferFailed
+	}
+	if t.CancelTransfer != nil {
+		s.CancelTransfer = t.CancelTransfer
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -810,3 +836,134 @@ func Quit(cx *core.Scope) string { return textFor(cx, textQuit) }
 
 // Quit is the package's Quit in the language of msgs.
 func (msgs Messages) Quit() string { return msgs.text(textQuit) }
+
+// SendFiles says "Send files"
+// in the language the app shows under cx.
+func SendFiles(cx *core.Scope) string { return textFor(cx, textSendFiles) }
+
+// SendFiles is the package's SendFiles in the language of msgs.
+func (msgs Messages) SendFiles() string { return msgs.text(textSendFiles) }
+
+// SendFilesTo says "Send files to {name}"
+// in the language the app shows under cx.
+func SendFilesTo(cx *core.Scope, name string) string { return For(cx).SendFilesTo(name) }
+
+// SendFilesTo is the package's SendFilesTo in the language of msgs.
+func (msgs Messages) SendFilesTo(name string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.SendFilesTo(name))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if s != nil {
+			if f := (*s)[lang].SendFilesTo; f != nil {
+				return f(name)
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Send files to " + msgs.arg(name)
+		case "zh-Hans":
+			return "发送文件到 " + name
+		}
+	}
+}
+
+// SendFilesToClient says "Send files…"
+// in the language the app shows under cx.
+func SendFilesToClient(cx *core.Scope) string { return textFor(cx, textSendFilesToClient) }
+
+// SendFilesToClient is the package's SendFilesToClient in the language of msgs.
+func (msgs Messages) SendFilesToClient() string { return msgs.text(textSendFilesToClient) }
+
+// Transfer says "File transfer"
+// in the language the app shows under cx.
+//
+// What a transfer's progress bar shows, for assistive technology.
+func Transfer(cx *core.Scope) string { return textFor(cx, textTransfer) }
+
+// Transfer is the package's Transfer in the language of msgs.
+func (msgs Messages) Transfer() string { return msgs.text(textTransfer) }
+
+// TransferProgress says "{done} of {total}"
+// in the language the app shows under cx.
+//
+// How much of a transfer has gone, as sizes such as 1.2 GB.
+func TransferProgress(cx *core.Scope, done string, total string) string {
+	return For(cx).TransferProgress(done, total)
+}
+
+// TransferProgress is the package's TransferProgress in the language of msgs.
+func (msgs Messages) TransferProgress(done string, total string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.TransferProgress(done, total))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if s != nil {
+			if f := (*s)[lang].TransferProgress; f != nil {
+				return f(done, total)
+			}
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(done) + " of " + msgs.arg(total)
+		case "zh-Hans":
+			return done + " / " + total
+		}
+	}
+}
+
+// TransferFailed says "Failed: {error}"
+// in the language the app shows under cx.
+func TransferFailed(cx *core.Scope, error_ string) string { return For(cx).TransferFailed(error_) }
+
+// TransferFailed is the package's TransferFailed in the language of msgs.
+func (msgs Messages) TransferFailed(error_ string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.TransferFailed(error_))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if s != nil {
+			if f := (*s)[lang].TransferFailed; f != nil {
+				return f(error_)
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Failed: " + msgs.arg(error_)
+		case "zh-Hans":
+			return "失败：" + error_
+		}
+	}
+}
+
+// CancelTransfer says "Cancel {name} ({percent}%)"
+// in the language the app shows under cx.
+//
+// A tray menu item that stops sending or receiving the file named.
+func CancelTransfer(cx *core.Scope, name string, percent string) string {
+	return For(cx).CancelTransfer(name, percent)
+}
+
+// CancelTransfer is the package's CancelTransfer in the language of msgs.
+func (msgs Messages) CancelTransfer(name string, percent string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.CancelTransfer(name, percent))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if s != nil {
+			if f := (*s)[lang].CancelTransfer; f != nil {
+				return f(name, percent)
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Cancel " + msgs.arg(name) + " (" + msgs.arg(percent) + "%)"
+		case "zh-Hans":
+			return "取消 " + name + "（" + percent + "%）"
+		}
+	}
+}

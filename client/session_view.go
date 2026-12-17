@@ -84,10 +84,15 @@ type SessionView struct {
 	Clipboard ClipboardMode
 	// NoClipboard leaves the clipboards apart, as ClipboardOff does.
 	NoClipboard bool
+	// ReceiveDir and NoReceiveFiles say where files the server sends go,
+	// as in Config.
+	ReceiveDir     func() (string, error)
+	NoReceiveFiles bool
 	// OnTransfer, when set, is called on the UI goroutine with the progress
-	// of each file transfer: files dropped on the view, which go to the
-	// server's drop folder, and clipboard files either way. Cancel one with
-	// the session's CancelTransfer.
+	// of each file transfer: files dropped on the view or sent with the
+	// session's SendFiles, which go to the server's drop folder, files the
+	// server sends, and clipboard files either way. Cancel one with the
+	// session's CancelTransfer.
 	OnTransfer func(t Transfer)
 	// OnClipboardSkip, when set, is called on the UI goroutine when a
 	// clipboard copy's files stay behind as too large.
@@ -240,11 +245,13 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			OnAuth: func(req AuthRequest) {
 				a.onAuth(req, deliverAuth)
 			},
-			Scale:       scale,
-			Width:       w,
-			Height:      h,
-			Clipboard:   v.Clipboard,
-			NoClipboard: v.NoClipboard,
+			Scale:          scale,
+			Width:          w,
+			Height:         h,
+			Clipboard:      v.Clipboard,
+			NoClipboard:    v.NoClipboard,
+			ReceiveDir:     v.ReceiveDir,
+			NoReceiveFiles: v.NoReceiveFiles,
 		}
 		if v.OnTransfer != nil {
 			cfg.OnTransfer = func(t Transfer) {

@@ -3,8 +3,9 @@ package wire
 import "encoding/binary"
 
 // The clipboard and file transfer messages, which a sender sends only to a
-// peer whose Hello lists CapClipboard or CapFiles. They are numbered apart
-// from the others so features added alongside them never take their values.
+// peer whose Hello lists CapClipboard, CapFiles or CapServerFiles. They are
+// numbered apart from the others so features added alongside them never
+// take their values.
 const (
 	TypeClipboard Type = 32 + iota
 	TypeFileStart
@@ -27,8 +28,9 @@ type Clipboard struct {
 type FileKind uint8
 
 const (
-	// FileDrop is files dropped on the client's view, for the server's
-	// drop folder.
+	// FileDrop is files a user sends, for the receiver's drop folder:
+	// dropped on the client's view or picked in it, or offered by the
+	// server.
 	FileDrop FileKind = iota + 1
 	// FileClipboard is files copied to the sender's clipboard, for the
 	// receiver's clipboard once all have arrived.

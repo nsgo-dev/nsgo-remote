@@ -25,6 +25,11 @@ const MaxClipboard = 256 << 20
 // progressEvery throttles progress reports of a transfer.
 const progressEvery = 100 * time.Millisecond
 
+// inboxSize bounds the received transfer messages waiting to be written, so
+// a disk that stalls a moment holds up neither the picture nor input on the
+// session's receive loop, while a long stall still stops the stream.
+const inboxSize = 64
+
 var (
 	// ErrTooLarge reports clipboard files over MaxClipboard.
 	ErrTooLarge = errors.New("transfer: the clipboard's files exceed 256 MB")
@@ -78,9 +83,14 @@ type Manager struct {
 	opts Options
 	win  bool
 
-	// inMu serializes work on incoming transfers, which the receive loop
-	// and Cancel both do.
-	inMu     sync.Mutex
+	// inMu serializes work on incoming transfers, which the writer and
+	// Cancel both do.
+	inMu sync.Mutex
+	// inbox carries received transfer messages to the writer, which stops
+	// once stop is closed and it has written what waits.
+	inbox    chan wire.Message
+	stop     chan struct{}
+	written  chan struct{}
 	mu       sync.Mutex
 	nextID   uint32
 	out      map[uint32]*outgoing
@@ -103,9 +113,33 @@ func New(conn Conn, opts Options, firstID uint32) *Manager {
 	if opts.Windows != nil {
 		win = *opts.Windows
 	}
-	return &Manager{
+	m := &Manager{
 		conn: conn, opts: opts, win: win, nextID: firstID,
 		out: map[uint32]*outgoing{}, in: map[uint32]*incoming{},
+		inbox: make(chan wire.Message, inboxSize), stop: make(chan struct{}), written: make(chan struct{}),
+	}
+	go m.write()
+	return m
+}
+
+// write writes received transfers in the order their messages came, off
+// the session's receive loop.
+func (m *Manager) write() {
+	defer close(m.written)
+	for {
+		select {
+		case msg := <-m.inbox:
+			m.receive(msg)
+		case <-m.stop:
+			for {
+				select {
+				case msg := <-m.inbox:
+					m.receive(msg)
+				default:
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -268,10 +302,7 @@ func (m *Manager) run(ctx context.Context, id uint32, kind wire.FileKind, paths 
 		if err == nil {
 			select {
 			case r := <-o.result:
-				if r != "" {
-					return errors.New(r)
-				}
-				return nil
+				return remoteErr(r)
 			case <-m.conn.Done():
 				return ErrCanceled
 			case <-ctx.Done():
@@ -282,7 +313,7 @@ func (m *Manager) run(ctx context.Context, id uint32, kind wire.FileKind, paths 
 		refused := o.refused
 		o.mu.Unlock()
 		if refused != "" {
-			return errors.New(refused)
+			return remoteErr(refused)
 		}
 		if ctx.Err() != nil {
 			// Tell the receiver to remove what it wrote.
@@ -294,6 +325,18 @@ func (m *Manager) run(ctx context.Context, id uint32, kind wire.FileKind, paths 
 		return err
 	}()
 	m.finish(id, kind, sent, total, err, done)
+}
+
+// remoteErr is the error the other end answered a transfer with, nil when
+// it kept every file.
+func remoteErr(reason string) error {
+	switch reason {
+	case "":
+		return nil
+	case ErrCanceled.Error():
+		return ErrCanceled
+	}
+	return errors.New(reason)
 }
 
 func (m *Manager) sendEntries(ctx context.Context, id uint32, kind wire.FileKind, entries []entry, total int64, sent *int64) error {
@@ -370,7 +413,8 @@ type incoming struct {
 }
 
 // Handle takes a transfer message the session received and reports
-// whether it was one.
+// whether it was one. Received files are written in the background, and
+// Handle waits only while that falls far behind.
 func (m *Manager) Handle(msg wire.Message) bool {
 	switch msg := msg.(type) {
 	case *wire.FileResult:
@@ -389,36 +433,41 @@ func (m *Manager) Handle(msg wire.Message) bool {
 			default:
 			}
 		}
+	case *wire.FileStart, *wire.FileEntry, *wire.FileData, *wire.FileEnd:
+		select {
+		case m.inbox <- msg:
+		case <-m.stop:
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+// receive takes a message of an incoming transfer.
+func (m *Manager) receive(msg wire.Message) {
+	m.inMu.Lock()
+	defer m.inMu.Unlock()
+	switch msg := msg.(type) {
 	case *wire.FileStart:
-		m.inMu.Lock()
-		defer m.inMu.Unlock()
 		m.start(msg)
 	case *wire.FileEntry:
-		m.inMu.Lock()
-		defer m.inMu.Unlock()
 		if in := m.incoming(msg.ID); in != nil && !in.failed {
 			if err := m.entry(in, msg); err != nil {
 				m.fail(in, err, true)
 			}
 		}
 	case *wire.FileData:
-		m.inMu.Lock()
-		defer m.inMu.Unlock()
 		if in := m.incoming(msg.ID); in != nil && !in.failed {
 			if err := m.data(in, msg.Data); err != nil {
 				m.fail(in, err, true)
 			}
 		}
 	case *wire.FileEnd:
-		m.inMu.Lock()
-		defer m.inMu.Unlock()
 		if in := m.incoming(msg.ID); in != nil {
 			m.end(in, msg.Error)
 		}
-	default:
-		return false
 	}
-	return true
 }
 
 func (m *Manager) incoming(id uint32) *incoming {
@@ -604,6 +653,11 @@ func (m *Manager) fail(in *incoming, err error, tell bool) {
 		return
 	}
 	in.failed = true
+	m.mu.Lock()
+	if m.in[in.id] == in {
+		delete(m.in, in.id)
+	}
+	m.mu.Unlock()
 	m.discard(in)
 	if tell {
 		m.conn.Send(&wire.FileResult{ID: in.id, Error: err.Error()})
@@ -697,14 +751,26 @@ func (m *Manager) Cancel(id uint32) {
 
 // Close cancels every transfer, removes the files of those still arriving
 // and the session's clipboard files, and waits for the senders. Call it
-// once the session stopped receiving.
+// once the session stopped receiving: what it received by then is written
+// first, so a transfer that ended is kept.
 func (m *Manager) Close() {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	m.closed = true
 	outs := make([]*outgoing, 0, len(m.out))
 	for _, o := range m.out {
 		outs = append(outs, o)
 	}
+	m.mu.Unlock()
+	for _, o := range outs {
+		o.cancel()
+	}
+	close(m.stop)
+	<-m.written
+	m.mu.Lock()
 	ins := make([]*incoming, 0, len(m.in))
 	for _, in := range m.in {
 		ins = append(ins, in)
@@ -712,9 +778,6 @@ func (m *Manager) Close() {
 	m.in = map[uint32]*incoming{}
 	temp := m.temp
 	m.mu.Unlock()
-	for _, o := range outs {
-		o.cancel()
-	}
 	m.inMu.Lock()
 	for _, in := range ins {
 		if !in.failed {

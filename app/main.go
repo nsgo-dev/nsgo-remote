@@ -46,7 +46,8 @@ func App(app *core.Scope) {
 }
 
 // newTray adds the tray icon, whose menu shows the window, turns the server
-// on and off, names the session's client with a way to end it, and quits.
+// on and off, names the session's client with ways to send it files and to
+// end it, shows the session's transfers, and quits.
 func newTray(app *core.Scope, srv *hostServer, show func()) {
 	desktop.NewTray(app, desktop.TrayOptions{
 		Tooltip: locales.AppName(app),
@@ -59,9 +60,12 @@ func newTray(app *core.Scope, srv *hostServer, show func()) {
 					OnSelect: func() { srv.setOn(!core.Untracked(app, srv.on)) }},
 			}
 			if from := core.Untracked(app, func() string { return srv.sessionText(app) }); from != "" {
-				items = append(items,
-					desktop.MenuItem{Label: from, Disabled: true},
-					desktop.MenuItem{Label: locales.Disconnect(app), OnSelect: srv.endSession})
+				items = append(items, desktop.MenuItem{Label: from, Disabled: true})
+				if srv.h.CanSendFiles() {
+					items = append(items, desktop.MenuItem{Label: locales.SendFilesToClient(app), OnSelect: srv.sendFiles})
+				}
+				items = append(items, srv.transferItems()...)
+				items = append(items, desktop.MenuItem{Label: locales.Disconnect(app), OnSelect: srv.endSession})
 			}
 			return append(items, desktop.MenuItem{Separator: true},
 				desktop.MenuItem{Label: locales.Quit(app), Role: desktop.MenuQuit})

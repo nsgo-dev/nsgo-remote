@@ -13,6 +13,17 @@ import (
 // other end as soon as they are copied; a larger copy sends none of them.
 const MaxClipboardFiles = transfer.MaxClipboard
 
+var (
+	// ErrNoSession reports that no session is running.
+	ErrNoSession = errors.New("server: no session is running")
+	// ErrNoFileReceive reports a client that takes no files from the
+	// server.
+	ErrNoFileReceive = errors.New("server: the client takes no files")
+	// ErrCanceled reports a transfer canceled on either end or by the
+	// session ending.
+	ErrCanceled = transfer.ErrCanceled
+)
+
 // ErrClipboardUnavailable reports a clipboard that cannot be reached now,
 // such as on a locked screen; the session tries again on its next change.
 var ErrClipboardUnavailable = errors.New("server: the clipboard is unavailable")
@@ -53,9 +64,10 @@ type Files struct {
 	Adjust func(path string, dir bool) error
 }
 
-// Transfer is where a file transfer is: files dropped on the client's view,
-// or the files of a clipboard copy either way. Done says it ended, with Err
-// nil once every file was kept.
+// Transfer is where a file transfer is: files a user sends either way,
+// dropped on or picked in the client or sent with Server.SendFiles, or the
+// files of a clipboard copy either way. Done says it ended, with Err nil
+// once every file was kept.
 type Transfer struct {
 	ID        uint32
 	Clipboard bool
@@ -94,7 +106,7 @@ func (cfg *Config) caps() wire.Capabilities {
 // features both ends take.
 func (s *session) startTransfers(ctx context.Context, peer wire.Capabilities) {
 	both := s.cfg.caps() & peer
-	if both == 0 {
+	if both == 0 && !peer.Has(wire.CapServerFiles) {
 		return
 	}
 	var opts transfer.Options
@@ -164,6 +176,41 @@ func (s *session) clipboard(ctx context.Context, apply <-chan transfer.Content, 
 			s.clip.Changed(transfer.Content(c), initial)
 			initial = false
 		}
+	}
+}
+
+// CanSendFiles reports whether a session runs whose client takes files
+// sent with SendFiles.
+func (s *Server) CanSendFiles() bool {
+	ss := s.cur.Load()
+	return ss != nil && ss.files != nil && ss.peer.Has(wire.CapServerFiles)
+}
+
+// SendFiles sends the local files and folders at paths, folders with
+// everything below them, to the running session's client, which puts them
+// in its folder of received files, its user's downloads unless it says
+// otherwise, beside what is there. It returns the transfer's ID at once;
+// Config.OnTransfer hears its progress and how it ends, and CancelTransfer
+// stops it. Ending the session cancels it, and the client removes what it
+// wrote.
+func (s *Server) SendFiles(paths []string) (uint32, error) {
+	ss := s.cur.Load()
+	switch {
+	case ss == nil:
+		return 0, ErrNoSession
+	case ss.files == nil || !ss.peer.Has(wire.CapServerFiles):
+		return 0, ErrNoFileReceive
+	case len(paths) == 0:
+		return 0, errors.New("server: no files to send")
+	}
+	return ss.files.Send(context.Background(), wire.FileDrop, paths, nil), nil
+}
+
+// CancelTransfer stops transfer id of the running session either way, and
+// the end receiving it removes what it wrote.
+func (s *Server) CancelTransfer(id uint32) {
+	if ss := s.cur.Load(); ss != nil && ss.files != nil {
+		ss.files.Cancel(id)
 	}
 }
 

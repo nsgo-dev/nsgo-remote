@@ -43,12 +43,16 @@ const (
 const (
 	// CapClipboard takes Clipboard messages and clipboard file transfers.
 	CapClipboard Capabilities = 1 << 8
-	// CapFiles takes dropped file transfers.
+	// CapFiles takes file transfers a user sends: from a client, files
+	// dropped on its view or picked in it.
 	CapFiles Capabilities = 1 << 9
 	// CapClipboardSendOnly, beside CapClipboard, says the end sends its
 	// clipboard but takes none of the other's. A peer that predates it
 	// sends anyway, and the end drops what comes.
 	CapClipboardSendOnly Capabilities = 1 << 10
+	// CapServerFiles, from a client, takes the files its server's user
+	// sends, so a server sends them only to a client that announced it.
+	CapServerFiles Capabilities = 1 << 11
 )
 
 // Has reports whether c holds every feature of f.

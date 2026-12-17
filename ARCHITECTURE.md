@@ -19,6 +19,7 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `internal/cursor` | The cursor's shape and position on each system; on wlroots, ext-image-copy-capture's cursor session, whose images Hyprland leaves clear for cursors it draws itself, found instead by comparing the screen with the cursor painted in and without |
 | `internal/macos` | The CoreFoundation, CoreGraphics and IOKit calls the macOS backends share, through purego |
 | `internal/transfer` | File transfers over the bulk lane and keeping the two clipboards in step, shared by both sessions |
+| `internal/folders` | The user's desktop and downloads folders, wherever each system keeps them |
 | `internal/clipboard` | The server's clipboard: the Win32 clipboard through `syscall`, macOS's pasteboard through purego, and on wlroots the data control protocol clipboard managers use, which needs no window |
 | `internal/rfb` | A pure-Go RFB 3.8 loopback client and bridge used by macOS backends while the screen is locked |
 | `internal/windows` | The Win32 calls the Windows backends share, through `syscall`, in a process aware of each monitor's DPI |
@@ -57,7 +58,7 @@ Video encoding and decoding come from NSGo Media's public codec package, which o
 
 **Input.** The client view turns keys into physical key codes and typed text, touches into mouse actions, and the mouse into positions or, while a game hides the server's cursor, motion. The server injects them into its session in order.
 
-**Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB; each saved connection keeps it both ways, one way or off. Files and folders dropped on the client's view go to the server's drop folder, its user's desktop unless the host names another; the host can also name the folder of clipboard files and adjust each received file, such as giving it the signed-in user as owner ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
+**Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB; each saved connection keeps it both ways, one way or off. Files and folders of any size a user sends go both ways: dropped on or picked in the client to the server's drop folder, its user's desktop unless the host names another, and sent by the server to a client that takes them, into its user's downloads unless it names another folder. The host can also name the folder of clipboard files and adjust each received file, such as giving it the signed-in user as owner ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
 
 **End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server releases the keys and buttons the client held, so none stays down for the user at the machine, then restores every mode in the journal and clears it. A server starting with a journal left behind restores it first.
 

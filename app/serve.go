@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"runtime"
+	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -31,24 +32,33 @@ type hostServer struct {
 	state    *core.Signal[host.State]
 	// failed is why the server could not start, empty once it did.
 	failed *core.Signal[string]
-	h      *host.Host
-	jobs   chan func()
+	// transfers are the session's files sent either way.
+	transfers *transfers
+	h         *host.Host
+	jobs      chan func()
 }
 
 // newHostServer makes the app's server, starting it if its settings are on.
 func newHostServer(app *core.Scope) *hostServer {
 	s := &hostServer{
-		app:      app,
-		settings: core.NewPersisted(app, "server", serverSettings{Address: host.DefaultAddress}, core.PersistOptions{}),
-		state:    core.NewSignal(app, host.State{}),
-		failed:   core.NewSignal(app, ""),
-		h:        &host.Host{Platform: platform},
-		jobs:     make(chan func(), 8),
+		app:       app,
+		settings:  core.NewPersisted(app, "server", serverSettings{Address: host.DefaultAddress}, core.PersistOptions{}),
+		state:     core.NewSignal(app, host.State{}),
+		failed:    core.NewSignal(app, ""),
+		transfers: newTransfers(app),
+		h:         &host.Host{Platform: platform},
+		jobs:      make(chan func(), 8),
 	}
 	s.h.OnChange = func() {
 		st := s.h.State()
-		app.Post(func() { s.state.Set(st) })
+		app.Post(func() {
+			if st.Session != s.state.GetUntracked().Session {
+				s.transfers.clear()
+			}
+			s.state.Set(st)
+		})
 	}
+	s.h.OnTransfer = func(t server.Transfer) { app.Post(func() { s.transfers.server(t) }) }
 	go func() {
 		for job := range s.jobs {
 			job()
@@ -109,6 +119,29 @@ func (s *hostServer) apply() {
 
 // endSession ends the running session, which restores the display.
 func (s *hostServer) endSession() { s.h.EndSession() }
+
+// sendFiles asks the user for files and sends them to the session's
+// client, into its downloads.
+func (s *hostServer) sendFiles() {
+	sendPicked(s.app, locales.SendFilesToClient(s.app), func(paths []string) { s.h.SendFiles(paths) })
+}
+
+// transferItems are the tray's items of the session's transfers: each
+// running one cancels it, and each failed one says why and goes.
+func (s *hostServer) transferItems() []desktop.MenuItem {
+	var items []desktop.MenuItem
+	for _, r := range s.transfers.rows.GetUntracked() {
+		id := r.ID
+		if r.Failed != "" {
+			items = append(items, desktop.MenuItem{Label: r.name() + ": " + locales.TransferFailed(s.app, r.Failed),
+				OnSelect: func() { s.transfers.dismiss(id) }})
+			continue
+		}
+		items = append(items, desktop.MenuItem{Label: locales.CancelTransfer(s.app, r.name(), strconv.Itoa(r.percent())),
+			OnSelect: func() { s.h.CancelTransfer(id) }})
+	}
+	return items
+}
 
 // stop stops the server, then runs done on the graph's goroutine.
 func (s *hostServer) stop(done func()) {

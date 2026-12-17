@@ -153,3 +153,19 @@ func TestBulkGoesLastButIsNotStarved(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFileSizesOver4GB(t *testing.T) {
+	const big = 5<<30 + 7
+	m, err := unmarshal(TypeFileStart, marshal(&FileStart{ID: 2, Kind: FileDrop, Total: big, Count: 1}))
+	if err != nil || m.(*FileStart).Total != big {
+		t.Errorf("FileStart: %+v, %v", m, err)
+	}
+	m, err = unmarshal(TypeFileEntry, marshal(&FileEntry{ID: 2, Path: "a.bin", Size: big}))
+	if err != nil || m.(*FileEntry).Size != big {
+		t.Errorf("FileEntry: %+v, %v", m, err)
+	}
+	h, err := unmarshal(TypeHello, marshal(&Hello{MinVersion: 1, MaxVersion: 1, Capabilities: CapFiles | CapServerFiles}))
+	if err != nil || !h.(*Hello).Capabilities.Has(CapServerFiles) || CapServerFiles != 1<<11 {
+		t.Errorf("CapServerFiles: %+v, %v", h, err)
+	}
+}

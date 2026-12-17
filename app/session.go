@@ -22,10 +22,13 @@ func openSession(app *core.Scope, c Connection) {
 		func(cx *core.Scope) core.Node { return SessionWindow(cx, c) })
 }
 
-// SessionWindow shows c's session under a bar to toggle full screen and to
-// disconnect, which closes the window, as closing it disconnects.
+// SessionWindow shows c's session under a bar to send files, toggle full
+// screen and disconnect, which closes the window, as closing it
+// disconnects. The session's transfers show over its picture.
 func SessionWindow(cx *core.Scope, c Connection) core.Node {
 	colors := ui.ColorsOf(cx)
+	session := core.NewSignal[*client.Session](cx, nil)
+	ts := newTransfers(cx)
 	bar := core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 10), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
@@ -34,6 +37,21 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		Children: []core.Node{
 			ui.Text(c.Name, 13, ui.Semibold, colors.Text),
 			ui.Spacer{},
+			ui.Button{
+				Variant:  ui.ButtonGhost,
+				Size:     ui.SizeSmall,
+				TestID:   "send-files",
+				Text:     locales.SendFiles(cx),
+				Icon:     lucide.Upload,
+				Disabled: func() bool { s := session.Get(); return s == nil || !s.CanSendFiles() },
+				OnPress: func() {
+					s := session.GetUntracked()
+					if s == nil {
+						return
+					}
+					sendPicked(cx, locales.SendFilesTo(cx, c.Name), func(paths []string) { s.SendFiles(paths) })
+				},
+			},
 			ui.Button{
 				Variant:  ui.ButtonGhost,
 				Size:     ui.SizeSmall,
@@ -51,10 +69,17 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 				OnPress: func() { desktop.CurrentWindow(cx).Close() }},
 		},
 	}
-	return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{
-		bar,
-		sessionView(cx, c, func() { desktop.CurrentWindow(cx).Close() }, nil),
-	}}
+	v := sessionView(cx, c, func() { desktop.CurrentWindow(cx).Close() }, func(cx *core.Scope, s *client.Session) core.Node {
+		return transferList(cx, ts, s.CancelTransfer)
+	})
+	v.OnState = func(_ client.SessionState, s *client.Session) {
+		session.Set(s)
+		if s == nil {
+			ts.clear()
+		}
+	}
+	v.OnTransfer = ts.client
+	return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{bar, v}}
 }
 
 func fullScreenText(cx *core.Scope) string {
@@ -66,7 +91,7 @@ func fullScreenText(cx *core.Scope) string {
 
 // sessionView configures client.SessionView for c with localized messages and
 // labels.
-func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *core.Scope, s *client.Session) core.Node) core.Node {
+func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *core.Scope, s *client.Session) core.Node) client.SessionView {
 	return client.SessionView{
 		Dial:      func(ctx context.Context) (io.ReadWriteCloser, error) { return openStream(ctx, c) },
 		Decoders:  decoders,

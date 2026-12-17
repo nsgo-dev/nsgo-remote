@@ -1,9 +1,7 @@
 package host
 
 import (
-	"os"
-	"path/filepath"
-
+	"github.com/oneo-me/nsgo-remote/internal/folders"
 	"github.com/oneo-me/nsgo-remote/server"
 )
 
@@ -15,7 +13,7 @@ func (h *Host) configureFiles(cfg *server.Config) {
 	if cfg.Files == nil {
 		cfg.Files = &server.Files{DropDir: h.DropDir, TempDir: h.TempDir, Adjust: h.AdjustFile}
 		if cfg.Files.DropDir == nil {
-			cfg.Files.DropDir = desktopDir
+			cfg.Files.DropDir = folders.Desktop
 		}
 	}
 	if h.NoFiles {
@@ -34,12 +32,34 @@ func clipboardOrNil(c server.Clipboard, err error) server.Clipboard {
 	return c
 }
 
-// homeDesktop returns the Desktop folder in the home of the user running
-// the host.
-func homeDesktop() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+// server returns the host's server once a start or Serve made it.
+func (h *Host) server() *server.Server {
+	h.initMu.Lock()
+	defer h.initMu.Unlock()
+	return h.srv
+}
+
+// CanSendFiles reports whether a session runs whose client takes files
+// sent with SendFiles.
+func (h *Host) CanSendFiles() bool {
+	srv := h.server()
+	return srv != nil && srv.CanSendFiles()
+}
+
+// SendFiles sends the local files and folders at paths to the running
+// session's client, into its folder of received files, as
+// server.Server.SendFiles does. OnTransfer hears its progress.
+func (h *Host) SendFiles(paths []string) (uint32, error) {
+	srv := h.server()
+	if srv == nil {
+		return 0, server.ErrNoSession
 	}
-	return filepath.Join(home, "Desktop"), nil
+	return srv.SendFiles(paths)
+}
+
+// CancelTransfer stops transfer id of the running session either way.
+func (h *Host) CancelTransfer(id uint32) {
+	if srv := h.server(); srv != nil {
+		srv.CancelTransfer(id)
+	}
 }

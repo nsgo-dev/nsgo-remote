@@ -33,3 +33,4 @@ A working remote desktop over the user's channel.
 ## M4 Complete
 
 - The Android client, once NSGo can load FFmpeg and draw a stream's frames on Android.
+- Files of any size sent both ways: picked in or dropped on the client, or sent from the server's tray, with progress and cancel.
