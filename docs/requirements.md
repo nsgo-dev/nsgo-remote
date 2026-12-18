@@ -24,7 +24,7 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 | Library | Server and client sessions on an `io.ReadWriteCloser`, and a client view NSGo apps place |
 | Server | Built into the desktop app on Windows, macOS and Linux, turned on in its settings, listening on the address and port set there |
 | Tray | Closing the window keeps the app and its server running in the tray; the app can start at sign-in |
-| Client | Windows, macOS, Linux, iOS and iPadOS; Android once NSGo can run it ([roadmap](roadmap.md#m4-complete)) |
+| Client | Windows, macOS, Linux, iOS and iPadOS; Android once NSGo can run it ([#75](https://github.com/oneo-me/nsgo-remote/issues/75)) |
 | Picture | Hardware H.264, HEVC and AV1 encoding and decoding, software where there is none |
 | Cursor | Its shape and position sent apart from the picture and drawn by the client |
 | Input | Keyboard by physical key and by text, mouse, wheel, and touch mapped to the mouse |

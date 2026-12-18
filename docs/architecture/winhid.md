@@ -4,7 +4,9 @@ Some Windows apps watch win32k's input events and refuse to run beside automatio
 
 ## Driver
 
-The driver in `drivers/winhid/driver` is a UMDF 2 upper filter over the inbox Virtual HID Framework. `vhf.sys` is the function driver of a root-enumerated device, set up through `hidvhf.inf`'s `vhfservice` sections; the filter opens the stack below it as a file and creates its HID device there. UMDF 2.25 keeps it running from Windows 10 2004 on. The filter knows nothing of remote desktops: a device interface, open to SYSTEM and Administrators alone, takes input reports and submits them to VHF in order. Its contract with `internal/inject` lives in `public.h`, versioned so an older or newer driver is refused instead of misread. Keep it this thin so the built binary rarely changes.
+The driver in `drivers/winhid/driver` is a UMDF 2 upper filter over the inbox Virtual HID Framework. `vhf.sys` is the function driver of a root-enumerated device, set up through `hidvhf.inf`'s `vhfservice` sections; the filter opens the stack below it as a file and creates its HID device there. UMDF 2.25 keeps it running from Windows 10 2004 on.
+
+The filter knows nothing of remote desktops: a device interface, open to SYSTEM and Administrators alone, takes input reports and submits them to VHF in order. Its contract with `internal/inject` lives in `public.h`, versioned so an older or newer driver is refused instead of misread. Keep it this thin so the built binary rarely changes.
 
 One report descriptor has a top-level collection for each report ID, which Windows enumerates as devices of their own:
 
@@ -18,7 +20,9 @@ Every button goes on the relative mouse, so a press made at a placed position an
 
 ## Text
 
-Typed text never goes through `SendInput`. On the Default desktop the injector puts the text on the clipboard and presses Ctrl+V. The clipboard renders the text only when an app asks for it, so the injector knows the app took it. Clipboard history and monitoring apps are told to skip it, and the session sees no change while pastes run; a copy from the client meanwhile is kept for the restore. A moment after the last paste the clipboard gets back the text, image or files it held, unless an app took it over. Line breaks and tabs are their keys, as a keyboard's. Where the clipboard must be left alone, on the secure desktop, the injector types the characters the layout has keys for.
+Typed text never goes through `SendInput`. On the Default desktop the injector puts the text on the clipboard and presses Ctrl+V. The clipboard renders the text only when an app asks for it, so the injector knows the app took it.
+
+Clipboard history and monitoring apps are told to skip it, and the session sees no change while pastes run; a copy from the client meanwhile is kept for the restore. A moment after the last paste the clipboard gets back the text, image or files it held, unless an app took it over. Line breaks and tabs are their keys, as a keyboard's. Where the clipboard must be left alone, on the secure desktop, the injector types the characters the layout has keys for.
 
 ## Package and signing
 

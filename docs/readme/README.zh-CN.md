@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/icon.png" alt="NSGo Remote" width="128">
+  <img src="../../assets/icon.png" alt="NSGo Remote" width="128">
 </p>
 
 <h1 align="center">NSGo Remote</h1>
 
 <p align="center">
-  <strong>简体中文</strong> |
-  <a href="README.md">English</a>
+  <a href="../../README.md">English</a> |
+  <strong>简体中文</strong>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 ## 功能
 
-- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或 Linux 桌面，Linux 上可以是 X11 或 Hyprland 等 wlroots 合成器。
+- 一个应用：可从 Windows、macOS、Linux 和 iOS 连接；在设置里打开服务端，就能共享 Windows、macOS 或 Linux 桌面，Linux 上可以是 GNOME、KDE、X11 或 Hyprland 等 wlroots 合成器。
 - 硬件视频编解码，光标由客户端绘制。
 - 服务端分辨率跟随客户端窗口，会话结束后还原。
 - 没有账号和中继：通过你已有的 VPN 或隧道，按 IP 地址和端口连接。
@@ -36,12 +36,14 @@
 
 ## 使用
 
-- **连接。** 添加连接，填写名称、服务端的 IP 地址和端口（默认 47100），然后连接：服务端的桌面会在单独的窗口里打开，可以切换全屏。窗口“显示”菜单里的“统计信息”或 Ctrl+Alt+Shift+S（Mac 上为 Control+Option+Shift+S）会在画面上显示往返时间、延迟、帧率、码率、编码和丢帧。
-- **共享这台电脑。** 在设置里打开“允许远程控制本机”。在你把监听的 IP 地址改成 `0.0.0.0` 或 VPN 地址之前，服务端只监听 `127.0.0.1`；端口需要在防火墙里放行。在 macOS 上，按提示给应用授予屏幕录制和辅助功能权限。
+- **连接。** 添加连接，填写名称、服务端的 IP 地址和端口（默认 47100），然后连接。服务端的桌面会在单独的窗口里打开，可以切换全屏。
+- **查看链路。** 会话窗口“显示”菜单里的“统计信息”或 Ctrl+Alt+Shift+S（Mac 上为 Control+Option+Shift+S）会显示往返时间、延迟、帧率、码率、编码和丢帧。
+- **共享这台电脑。** 在设置里打开“允许远程控制本机”，再设置它监听的 IP 地址，如 `0.0.0.0` 或 VPN 地址；在此之前它只监听 `127.0.0.1`。
+- **放行端口。** 在防火墙里放行服务端的端口。在 macOS 上，按提示给应用授予屏幕录制和辅助功能权限。
 - **发送文件。** 把文件和文件夹拖到会话上，或点会话栏里的“发送文件”，它们会出现在服务端的桌面上。服务端的托盘可以把文件发到已连接客户端的“下载”文件夹。传输在发起的一端显示进度，并且可以取消。
 - **保持运行。** 关闭窗口后服务端在托盘中继续运行，托盘菜单显示已连接的客户端，可以断开它或退出；打开“登录时启动”后，应用会在登录时直接启动到托盘。
 
-[需求](docs/requirements.md)说明以后的版本会加什么，[路线图](docs/roadmap.md)说明按什么顺序做。
+[需求](../requirements.md)说明最终版本包含什么；计划中的工作记录在 [GitHub Issues](https://github.com/oneo-me/nsgo-remote/issues) 里。
 
 ## 库
 
@@ -80,10 +82,10 @@ cd app && go tool nsgo build -target ios  # iPhone 包，包含 FFmpeg 的 frame
 cd app && NSGO_REMOTE_ADDRESS=127.0.0.1:47100 go tool nsgo test -run TestRemote  # 等到在应用设置里开启的服务端的画面；配合 -target ios_simulator、用 -env 传入它和指向解压后模拟器 frameworks 的 NSGO_MEDIA_FFMPEG 时，TestRemoteInput 向服务端打字并点按
 ```
 
-设计见 [ARCHITECTURE.md](ARCHITECTURE.md)，协作方式见 [AGENTS.md](AGENTS.md)。
+设计见 [ARCHITECTURE.md](../../ARCHITECTURE.md)，协作方式见 [AGENTS.md](../../AGENTS.md)。
 
 ## 许可证
 
-本项目以 [MIT 许可证](LICENSE) 授权。所用的 FFmpeg 库来自 NSGo Media，以 LGPL 2.1 或更新版本授权。
+本项目以 [MIT 许可证](../../LICENSE) 授权。所用的 FFmpeg 库来自 NSGo Media，以 LGPL 2.1 或更新版本授权。
 
 除非你明确声明，否则你提交的任何贡献均以 MIT 许可证授权，不附加任何额外条款或条件。

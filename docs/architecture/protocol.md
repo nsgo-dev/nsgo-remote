@@ -35,11 +35,15 @@ A user's channel usually gives one stream, so the protocol never needs a second 
 
 ## Liveness and latency
 
-Both ends send heartbeats that carry the sender's clock and echo the other end's with how long it was held, which gives each end the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error. The server adapts its bit rate and frame rate to the round trip, the frames its send queue dropped and how long pictures waited to be written, since a stream whose buffers fill shows it there first; the round trip and each frame's capture time also feed the client's statistics overlay.
+Both ends send heartbeats that carry the sender's clock and echo the other end's with how long it was held, which gives each end the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error.
+
+The server adapts its bit rate and frame rate to the round trip, the frames its send queue dropped and how long pictures waited to be written, since a stream whose buffers fill shows it there first; the round trip and each frame's capture time also feed the client's statistics overlay.
 
 ## Input
 
-Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view. A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does. Deltas are the client's mouse motion in its physical pixels, one for one, so a game's sensitivity never changes with the window or the picture's scale.
+Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view.
+
+A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does. Deltas are the client's mouse motion in its physical pixels, one for one, so a game's sensitivity never changes with the window or the picture's scale.
 
 ## Displays
 
@@ -51,6 +55,10 @@ On Windows, a `TypeSAS` request triggers Ctrl+Alt+Del so the client can reach th
 
 ## Clipboard and files
 
-Each end watches its clipboard and sends what it takes after a change: text and a PNG image as one message, or files and folders as a transfer whose files the receiver puts on its own clipboard once all have arrived. Files go eagerly rather than when pasted, since a paste on one end cannot wait on the stream; a copy over 256 MB sends its text and the size it left behind instead. Content an end applied from the other is never sent back, and a newer copy cancels the transfer of an older one. A client that sends its clipboard but takes none says so in its hello, so the server never reads its own; a server from before that sends anyway, and the client drops it and refuses its files. Because the clipboard's messages and transfers share the ordered bulk lane, the other end applies them in the order they were copied.
+Each end watches its clipboard and sends what it takes after a change: text and a PNG image as one message, or files and folders as a transfer whose files the receiver puts on its own clipboard once all have arrived. Files go eagerly rather than when pasted, since a paste on one end cannot wait on the stream; a copy over 256 MB sends its text and the size it left behind instead. Content an end applied from the other is never sent back, and a newer copy cancels the transfer of an older one.
 
-Files a user sends, dropped on or picked in the client or sent by the server, go as a transfer to the receiver's drop folder. A client takes the server's only when its hello announces it, so a server never sends files to a client from before them. A transfer is a start announcing its kind and size, then each entry by relative path with its data, then an end. The receiver answers with a result, which also stops a sender still sending when it refuses or fails. Received names never replace a file: a dropped entry that collides takes the next free name such as `name (2).ext`, and paths that climb out of the destination are refused. Canceling on either end, or the session ending, removes what was written.
+A client that sends its clipboard but takes none says so in its hello, so the server never reads its own; a server from before that sends anyway, and the client drops it and refuses its files. Because the clipboard's messages and transfers share the ordered bulk lane, the other end applies them in the order they were copied.
+
+Files a user sends, dropped on or picked in the client or sent by the server, go as a transfer to the receiver's drop folder. A client takes the server's only when its hello announces it, so a server never sends files to a client from before them.
+
+A transfer is a start announcing its kind and size, then each entry by relative path with its data, then an end. The receiver answers with a result, which also stops a sender still sending when it refuses or fails. Received names never replace a file: a dropped entry that collides takes the next free name such as `name (2).ext`, and paths that climb out of the destination are refused. Canceling on either end, or the session ending, removes what was written.
