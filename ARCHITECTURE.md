@@ -2,7 +2,7 @@
 
 NSGo Remote is a Go module on [NSGo](https://github.com/nsgo-dev/nsgo). A server session captures a display, encodes it, sends it with the cursor over a byte stream and injects the input it receives. A client session decodes the picture into an NSGo view and sends the view's input and size back.
 
-The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requirements](docs/requirements.md) what the final version must do. The first version, [M1](docs/roadmap.md#m1-first-version), is built; what this document marks as a goal or gives a later milestone is design.
+The [requirements](docs/requirements.md) say what the final version must do, and [GitHub Issues](https://github.com/oneo-me/nsgo-remote/issues) track what is left. What this document marks as a goal is design, not built.
 
 ## Code map
 
@@ -12,10 +12,10 @@ The [roadmap](docs/roadmap.md) says what is built and what comes next, and [requ
 | `client` | The public client session on a stream, `View` drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
 | `host` | The public headless server host: platform backends, display journal, one session at a time with handoff, on TCP or caller-provided streams |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
-| `internal/capture` | Frames of the display shown: DXGI Desktop Duplication, ScreenCaptureKit, wlroots screen copy, the portal's PipeWire stream or X11 MIT-SHM as DAMAGE reports changes; all displays composed into one picture |
+| `internal/capture` | Frames of the display shown on each system, or of all displays composed into one picture |
 | `internal/portal` | GNOME and KDE through xdg-desktop-portal: a RemoteDesktop session per server session, its PipeWire stream carrying picture and cursor |
 | `internal/dbus`, `internal/pipewire` | A D-Bus client on the wire protocol, and PipeWire's video and sound streams through libpipewire |
-| `internal/audio` | The server's sound: WASAPI loopback, ScreenCaptureKit, and PipeWire's monitor of the default output |
+| `internal/audio` | The server's sound on each system |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package, offering AV1 and HEVC where hardware encodes them, then H.264 |
 | `internal/adapt` | Following the link with the bit rate and frame rate |
 | `internal/inject` | Input into the server's session on each system, on Windows through NSGo Remote's HID driver or `SendInput`, typing text through spare key codes |
@@ -38,7 +38,8 @@ NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and th
 
 - Import only NSGo's and NSGo Media's public packages, so the module works with their releases and never forks them.
 - Never use cgo or write C; reach systems through purego or `syscall`. The one exception is the Windows HID driver's source under `drivers/winhid/driver`, which no Go package builds.
-- Never open a network connection on the user's behalf: the client dials only the address and port the user saved, and the server listens only where its settings say, on `127.0.0.1` unless changed. Neither authenticates nor encrypts. The sole exception is macOS locked-screen capture, which connects to local Screen Sharing only while the session is locked.
+- Never open a network connection on the user's behalf: the client dials only the address the user saved, and the server listens only where its settings say, `127.0.0.1` unless changed. Neither authenticates nor encrypts.
+- Connect to local Screen Sharing only for macOS locked-screen capture, and only while the session is locked.
 - Keep one desktop app: the server is code in the app, never a program or system service of its own, so it always runs in the signed-in user's desktop session.
 - Keep every queue bounded by frames, not time: capture keeps the newest frame, the encoder takes one at a time, and the send queue holds at most one picture frame behind input and control.
 - Send input, cursor and control, then sound, before picture data, and clipboard and file data after it, so a large frame or transfer never delays a click.
@@ -49,7 +50,8 @@ NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and th
 - Keep `host` and `server` free of NSGo UI imports, so headless binaries can embed the server without UI or cgo dependencies.
 - Leave the client app's look to `app`: the client's views draw only the picture and cursor, with the caller's labels and overlays.
 - The reactive graph belongs to NSGo's engine goroutine; session workers reach it only through `Scope.Post` and never block on it.
-- Draw the picture in a `gpu.View` from the decoder's NV12 planes, with no view-tree commit per frame, falling back to `core.Image` where NSGo has no GPU or the GPU or decoder cannot; the planes are copied out of hardware decoders until NSGo Media hands frames to `gpu.Device.ImportTexture` ([nsgo-media#104](https://github.com/nsgo-dev/nsgo-media/issues/104)).
+- Draw the picture in a `gpu.View` from the decoder's NV12 planes, with no view-tree commit per frame, and fall back to `core.Image` where the GPU or decoder cannot.
+- Copy the planes out of hardware decoders until NSGo Media hands frames to `gpu.Device.ImportTexture` ([nsgo-media#104](https://github.com/nsgo-dev/nsgo-media/issues/104)).
 
 ## Core flows
 

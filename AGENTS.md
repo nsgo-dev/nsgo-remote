@@ -27,7 +27,8 @@ Run the build, check and test commands in [README Development](README.md#develop
 - Update a document only when a fact its reader needs changes, and keep it within its budget; check its size after editing it.
 - Avoid labels and descriptions that restate a heading or value; let the layout explain.
 - Write only what code and comments cannot show: purpose, boundaries and reasons, not names, fields, defaults or step-by-step behavior.
-- Record completed user-visible outcomes as one-clause `Unreleased` bullets in [CHANGELOG.md](CHANGELOG.md), crediting each pull request's author, such as `(#12 by @alice)`. Before the first release, `Unreleased` is the first version's notes.
+- Record completed user-visible outcomes as one-sentence bullets of at most 120 characters in a kebab-case fragment under [changelog.d/](changelog.d/README.md), crediting each pull request's author, such as `(#12 by @alice)`. Never edit `CHANGELOG.md` outside a release.
+- Track planned work in GitHub Issues, never in a roadmap file.
 - Repair documents you touch instead of only appending to them.
-- Keep `README.md` and `README.zh-CN.md` equivalent; everything else, including code comments, is English.
+- Keep `README.md` and `docs/readme/README.zh-CN.md` equivalent; everything else, including code comments, is English.
 - Keep documentation on the code branch and reconcile it during merges.
