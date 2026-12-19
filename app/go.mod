@@ -3,7 +3,7 @@ module github.com/oneo-me/nsgo-remote/app
 go 1.27.5
 
 require (
-	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261218.0.20261219083156-02d9a774d49b
 	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261218093524-6fbcbbb8a670
 	github.com/oneo-me/nsgo-remote v0.0.0
 )

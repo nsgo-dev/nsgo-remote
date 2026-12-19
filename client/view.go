@@ -545,9 +545,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			unlockRel = nil
 			rel.unlock()
 		},
-		OnWheel: func(e core.WheelEvent) {
+		OnWheel: func(e core.WheelEvent) bool {
 			if s == nil {
-				return
+				return false
 			}
 			syncModifiers(e.Modifiers, 0)
 			dx, dy := wheelDelta(e.Delta)
@@ -557,6 +557,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if dx != 0 || dy != 0 {
 				_ = s.Wheel(dx, dy)
 			}
+			return true
 		},
 		OnTouch: onTouch,
 		OnKeyDown: func(e core.KeyEvent) bool {
