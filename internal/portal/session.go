@@ -3,6 +3,7 @@
 package portal
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ type session struct {
 
 	mu     sync.Mutex
 	stream stream
+	eis    eisInput
 	err    error
 	closed bool
 	format pipewire.Format
@@ -49,6 +51,14 @@ type session struct {
 	newest *capture.Frame
 	free   chan []byte
 	wake   chan struct{}
+
+	// prev holds the last emitted raw frame on the PipeWire thread so
+	// identical frames (such as software cursor damage in cursorMetadata
+	// mode) are skipped without waking the encoder.
+	prev    []byte
+	prevW   int
+	prevH   int
+	prevFmt uint32
 
 	cursor     server.CursorState
 	shape      *server.CursorShape
@@ -188,6 +198,18 @@ func (s *session) end(err error) {
 	signal(s.cursorWake)
 }
 
+func (s *session) getEIS() eisInput {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.eis
+}
+
+func (s *session) eisWithSize() (eisInput, int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.eis, s.format.Width, s.format.Height
+}
+
 // close stops the stream and closes the portal's session and the
 // connection.
 func (s *session) close() {
@@ -196,12 +218,17 @@ func (s *session) close() {
 	s.mu.Lock()
 	st := s.stream
 	s.stream = nil
+	eis := s.eis
+	s.eis = nil
 	s.closed = true
 	if f := s.newest; f != nil {
 		s.newest = nil
 		f.Done()
 	}
 	s.mu.Unlock()
+	if eis != nil {
+		eis.Close()
+	}
 	if st != nil {
 		st.Close()
 	}
@@ -218,9 +245,36 @@ func signal(ch chan struct{}) {
 	}
 }
 
+// frameEqual reports whether packed prev (row bytes per line) equals data
+// (stride bytes per line) across h rows.
+func frameEqual(prev, data []byte, row, stride, h int) bool {
+	if stride == row {
+		return bytes.Equal(prev, data[:row*h])
+	}
+	for y := range h {
+		if !bytes.Equal(prev[y*row:(y+1)*row], data[y*stride:y*stride+row]) {
+			return false
+		}
+	}
+	return true
+}
+
 // frame copies a picture from the stream's thread into a buffer of its own,
-// in place of one Next has not taken.
+// in place of one Next has not taken. When the cursor is sent apart as
+// metadata, frames byte-identical to the previous emitted picture are
+// skipped so software cursor damage never wakes the video encoder.
 func (s *session) frame(f pipewire.Format, data []byte, stride int) {
+	w, h := f.Width&^1, f.Height&^1
+	if w <= 0 || h <= 0 {
+		return
+	}
+	row := w * 4
+	if s.d.cursorMode == cursorMetadata && s.prevW == w && s.prevH == h && s.prevFmt == f.Format && len(s.prev) == row*h {
+		if frameEqual(s.prev, data, row, stride, h) {
+			return
+		}
+	}
+
 	s.mu.Lock()
 	s.format = f
 	if s.factor == 0 && s.size[0] > 0 {
@@ -238,11 +292,6 @@ func (s *session) frame(f pipewire.Format, data []byte, stride int) {
 	if closed {
 		return
 	}
-	w, h := f.Width&^1, f.Height&^1
-	if w <= 0 || h <= 0 {
-		return
-	}
-	row := w * 4
 	var buf []byte
 	select {
 	case buf = <-s.free:
@@ -257,6 +306,13 @@ func (s *session) frame(f pipewire.Format, data []byte, stride int) {
 		for y := range h {
 			copy(buf[y*row:(y+1)*row], data[y*stride:])
 		}
+	}
+	if s.d.cursorMode == cursorMetadata {
+		if len(s.prev) != row*h {
+			s.prev = make([]byte, row*h)
+		}
+		copy(s.prev, buf)
+		s.prevW, s.prevH, s.prevFmt = w, h, f.Format
 	}
 	if f.Format == pipewire.FormatRGBx || f.Format == pipewire.FormatRGBA {
 		capture.SwapRB(buf, w, h, row)
@@ -380,11 +436,23 @@ func (s *session) nextCursor(ctx context.Context) (server.CursorState, bool, err
 type capturer struct{ d *Desktop }
 
 func (c *capturer) Next(ctx context.Context) (server.Frame, error) {
-	s, err := c.d.acquire(ctx)
-	if err != nil {
+	restarted := false
+	for {
+		s, err := c.d.acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		f, err := s.next(ctx)
+		if err == nil {
+			return f, nil
+		}
+		if errors.Is(err, pipewire.ErrStreamLost) && ctx.Err() == nil && !restarted {
+			restarted = true
+			c.d.restart(s)
+			continue
+		}
 		return nil, err
 	}
-	return s.next(ctx)
 }
 
 // cursor reports the cursor of the open session.

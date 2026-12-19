@@ -420,6 +420,8 @@ func (s *session) receive(view wire.View) {
 	if r, ok := inj.(ReleaseInjector); ok {
 		defer r.ReleaseAll()
 	}
+	in := newInputQueue(inj, s.cfg.SendSAS)
+	defer in.close()
 	if view.Width > 0 && view.Height > 0 {
 		s.follow(&view)
 	}
@@ -434,23 +436,17 @@ func (s *session) receive(view wire.View) {
 		case *wire.KeyframeRequest:
 			s.keyframe.Store(true)
 		case *wire.Key:
-			inj.Key(m.Usage, m.Down)
+			in.push(inputEvent{kind: inputKey, usage: m.Usage, down: m.Down})
 		case *wire.Text:
-			inj.Text(m.Text)
+			in.push(inputEvent{kind: inputText, text: m.Text})
 		case *wire.Pointer:
-			inj.Pointer(int(m.X), int(m.Y), Buttons(m.Buttons))
+			in.push(inputEvent{kind: inputPointer, x: int(m.X), y: int(m.Y), buttons: Buttons(m.Buttons)})
 		case *wire.PointerDelta:
-			if d, ok := inj.(PointerDeltaInjector); ok {
-				d.PointerDelta(int(m.DX), int(m.DY), Buttons(m.Buttons))
-			}
+			in.push(inputEvent{kind: inputPointerDelta, x: int(m.DX), y: int(m.DY), buttons: Buttons(m.Buttons)})
 		case *wire.Wheel:
-			inj.Wheel(int(m.DX), int(m.DY))
+			in.push(inputEvent{kind: inputWheel, x: int(m.DX), y: int(m.DY)})
 		case *wire.SAS:
-			if s.cfg.SendSAS != nil {
-				s.cfg.SendSAS()
-			} else if sas, ok := inj.(SASInjector); ok {
-				sas.SendSAS()
-			}
+			in.push(inputEvent{kind: inputSAS})
 		case *wire.SelectDisplay:
 			if s.cfg.Displays != nil {
 				s.selectDisplay(m.ID)

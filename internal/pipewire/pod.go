@@ -247,7 +247,13 @@ type Format struct {
 	Width, Height int
 }
 
-var errPod = errors.New("pipewire: malformed format")
+var (
+	errPod = errors.New("pipewire: malformed format")
+	// ErrStreamLost reports a video stream whose producer tore down its
+	// negotiated format without restoring it, as Mutter does when a monitor's
+	// mode changes mid-session.
+	ErrStreamLost = errors.New("pipewire: the stream producer closed")
+)
 
 // parseFormat reads a Format param's video format and size.
 func parseFormat(b []byte) (Format, error) {

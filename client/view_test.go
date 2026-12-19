@@ -1068,3 +1068,132 @@ func TestViewWheelConsumption(t *testing.T) {
 		}
 	})
 }
+
+func TestCursorBoundsAtHotspotAlignment(t *testing.T) {
+	c := cursorSnapshot{width: 10, height: 12, hotX: 2, hotY: 3}
+
+	// Pillarboxed 160x100 in 400x200 -> pic (40,0) 320x200 (scale 2x).
+	pic := fitRect(core.Size{Width: 400, Height: 200}, 160, 100)
+	// Interior point (200, 100) maps to pic pixel (80, 50) -> matches server cursorBounds.
+	got := cursorBoundsAt(pic, 160, 100, c, core.Point{X: 200, Y: 100})
+	want := cursorBounds(pic, 160, 100, cursorSnapshot{width: 10, height: 12, hotX: 2, hotY: 3, x: 80, y: 50})
+	if got != want {
+		t.Errorf("pillarbox interior: got %+v, want %+v", got, want)
+	}
+	// Left pillarbox bar clamps hotspot to left edge of pic (x=40).
+	clamped := cursorBoundsAt(pic, 160, 100, c, core.Point{X: 5, Y: 100})
+	if clamped.Origin.X != 36 || clamped.Origin.Y != 94 || clamped.Size.Width != 20 || clamped.Size.Height != 24 {
+		t.Errorf("pillarbox clamped: got %+v, want (36,94) 20x24", clamped)
+	}
+
+	// Letterboxed 200x100 in 200x200 -> pic (0,50) 200x100 (scale 1x).
+	lpic := fitRect(core.Size{Width: 200, Height: 200}, 200, 100)
+	lclamped := cursorBoundsAt(lpic, 200, 100, c, core.Point{X: 80, Y: 10})
+	if lclamped.Origin.X != 78 || lclamped.Origin.Y != 47 || lclamped.Size.Width != 10 || lclamped.Size.Height != 12 {
+		t.Errorf("letterbox clamped: got %+v, want (78,47) 10x12", lclamped)
+	}
+
+	// Scaled picture (e.g. PictureScale=2 -> 80x50 stretched into 320x200, scale 4x).
+	spic := fitRect(core.Size{Width: 400, Height: 200}, 80, 50)
+	sgot := cursorBoundsAt(spic, 80, 50, c, core.Point{X: 200, Y: 100})
+	if sgot.Origin.X != 192 || sgot.Origin.Y != 88 || sgot.Size.Width != 40 || sgot.Size.Height != 48 {
+		t.Errorf("scaled picture: got %+v, want (192,88) 40x48", sgot)
+	}
+}
+
+func TestViewLocalCursorTrackingAndFallback(t *testing.T) {
+	dec := &fakeDecoders{codecs: []string{"h264"}}
+	s, peer := connectPipeCaps(t, dec, Config{Width: 400, Height: 200, Scale: 1}, wire.CapPointerDelta)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{
+		OS: core.OSMacOS, Idiom: core.IdiomDesktop, CanLockPointer: true,
+	}))
+
+	// 160x100 fits at (40, 0) 320x200 (scale 2x).
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	shape1 := make([]byte, 10*10*4)
+	for i := 3; i < len(shape1); i += 4 {
+		shape1[i] = 255
+	}
+	peer.conn.Send(&wire.CursorShape{Width: 10, Height: 10, HotX: 2, HotY: 3, Pixels: shape1})
+	peer.conn.Send(&wire.CursorPosition{X: 20, Y: 15, Visible: true})
+
+	// Before any local mouse move, cursorImg uses server-reported (20, 15) -> (40+18*2, 12*2) = (76, 24).
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		c := app.FindMounted("id:remote-cursor")
+		return c != nil && c.Frame.Origin.X == 76 && c.Frame.Origin.Y == 24
+	})
+
+	// Move mouse locally to (200, 100) without any server CursorPosition echo:
+	// cursorImg updates immediately to local position (200-2*2, 100-3*2) = (196, 94).
+	app.HoverAt("id:remote", core.Point{X: 200, Y: 100})
+	app.Settle()
+	expectPointer(t, peer.received, 80, 50, 0)
+	cur := app.FindMounted("id:remote-cursor")
+	if cur.Frame != (core.Bounds{Origin: core.Point{X: 196, Y: 94}, Size: core.Size{Width: 20, Height: 20}}) {
+		t.Fatalf("after local hover: frame=%+v, want (196,94) 20x20", cur.Frame)
+	}
+
+	// Stale server position echo must NOT pull the cursor back while local mouse is active.
+	peer.conn.Send(&wire.CursorPosition{X: 30, Y: 25, Visible: true})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		c := s.frames.cursor()
+		return c.x == 30 && c.y == 25
+	})
+	app.Advance(16 * time.Millisecond)
+	cur = app.FindMounted("id:remote-cursor")
+	if cur.Frame.Origin.X != 196 || cur.Frame.Origin.Y != 94 {
+		t.Fatalf("stale server echo moved local cursor: origin=%+v, want (196,94)", cur.Frame.Origin)
+	}
+
+	// Server changes cursor shape & hotspot (12x14, hot 4,5): updates immediately at local (200, 100)
+	// -> (200-4*2, 100-5*2) = (192, 90), size 24x28.
+	shape2 := make([]byte, 12*14*4)
+	for i := 3; i < len(shape2); i += 4 {
+		shape2[i] = 255
+	}
+	peer.conn.Send(&wire.CursorShape{Width: 12, Height: 14, HotX: 4, HotY: 5, Pixels: shape2})
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		c := app.FindMounted("id:remote-cursor")
+		return c != nil && c.Frame == (core.Bounds{Origin: core.Point{X: 192, Y: 90}, Size: core.Size{Width: 24, Height: 28}})
+	})
+
+	// OnMouseLeave falls back to latest server-reported position (30, 25) with shape2 (hot 4,5):
+	// (40 + (30-4)*2, (25-5)*2) = (92, 40).
+	app.HoverOut()
+	app.Settle()
+	cur = app.FindMounted("id:remote-cursor")
+	if cur.Frame.Origin.X != 92 || cur.Frame.Origin.Y != 40 {
+		t.Fatalf("after OnMouseLeave: origin=%+v, want (92,40)", cur.Frame.Origin)
+	}
+
+	// Relative / locked pointer mode clears local tracking and keeps cursor hidden while locked.
+	app.HoverAt("id:remote", core.Point{X: 200, Y: 100})
+	expectPointer(t, peer.received, 80, 50, 0)
+	app.MouseDownAt("id:remote", core.Point{X: 200, Y: 100}, core.MouseButtonRight)
+	expectPointer(t, peer.received, 80, 50, wire.ButtonRight)
+	setRemoteCursor(t, app, s, peer, 80, 50, false)
+	cur = app.FindMounted("id:remote-cursor")
+	if cur.Frame.Size.Width != 0 || cur.Frame.Size.Height != 0 {
+		t.Fatalf("while pointer locked: size=%+v, want 0x0", cur.Frame.Size)
+	}
+	// Moving while locked does not re-enable local cursor tracking.
+	app.HoverAt("id:remote", core.Point{X: 300, Y: 150})
+	app.PointerDelta(5, -3)
+	expectDelta(t, peer.received, 5, -3, wire.ButtonRight)
+	// Unlock by showing server cursor again at (50, 40): falls back to server (50, 40) -> (40+(50-4)*2, (40-5)*2) = (132, 70).
+	setRemoteCursor(t, app, s, peer, 50, 40, true)
+	cur = app.FindMounted("id:remote-cursor")
+	if cur.Frame.Origin.X != 132 || cur.Frame.Origin.Y != 70 {
+		t.Fatalf("after unlock: origin=%+v, want (132,70)", cur.Frame.Origin)
+	}
+}

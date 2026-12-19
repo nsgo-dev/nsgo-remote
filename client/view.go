@@ -63,6 +63,22 @@ type frameRef struct {
 	version uint64
 }
 
+type localCursorState struct {
+	active bool
+	pos    core.Point
+}
+
+func sameCursorAppearance(a, b cursorSnapshot) bool {
+	return a.visible == b.visible &&
+		a.hidden == b.hidden &&
+		a.img == b.img &&
+		a.version == b.version &&
+		a.width == b.width &&
+		a.height == b.height &&
+		a.hotX == b.hotX &&
+		a.hotY == b.hotY
+}
+
 // Render implements core.Node.
 func (v View) Render(cx *core.Scope) core.Node {
 	s := v.Session
@@ -72,6 +88,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 	size := core.NewSignal(cx, image.Point{})
 	onGPU := core.NewSignal(cx, s != nil && cx.Env().SupportsGPU() && !s.frames.refusedNV12() && !noGPU)
 	cursor := core.NewSignal(cx, cursorSnapshot{})
+	localCursor := core.NewSignal(cx, localCursorState{})
 	hideLocalCursor := core.NewSignal(cx, false)
 	// zoom is how far a pinch zoomed the picture in, placed at origin.
 	zoom := core.NewSignal(cx, zoomed{scale: 1})
@@ -131,6 +148,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 		available := s.CanPointerDelta() && cx.Env().CanLockPointer() && ref.HoldsFocus()
 		if rel.shouldLock(frameTime, c, buttons != 0, available) {
+			if localCursor.GetUntracked().active {
+				cursor.Set(c)
+				localCursor.Set(localCursorState{})
+			}
 			unlockRel = ref.LockPointer()
 			rel.lock()
 		}
@@ -163,8 +184,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 		curCursor := cursor.GetUntracked()
 		if c := s.frames.cursor(); c.seq != lastCursorSq {
 			lastCursorSq = c.seq
+			if !localCursor.GetUntracked().active || !sameCursorAppearance(curCursor, c) {
+				cursor.Set(c)
+			}
 			curCursor = c
-			cursor.Set(c)
 		}
 		pw, ph := picSize(false)
 		wantHide := curCursor.visible && curCursor.img != nil && pw > 0 && ph > 0
@@ -430,7 +453,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 		})
 	}
 
+	cursorTestID := ""
+	if v.TestID != "" {
+		cursorTestID = v.TestID + "-cursor"
+	}
 	cursorImg := core.Image{
+		TestID: cursorTestID,
 		SourceFunc: func() core.ImageSource {
 			c := cursor.Get()
 			if !c.visible || c.img == nil {
@@ -445,7 +473,12 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if !c.visible || c.img == nil || pw <= 0 || ph <= 0 {
 				return core.Style{Position: core.Absolute, Width: core.Pt(0), Height: core.Pt(0)}
 			}
-			cb := cursorBounds(placed(true), pw, ph, c)
+			var cb core.Bounds
+			if lc := localCursor.Get(); lc.active {
+				cb = cursorBoundsAt(placed(true), pw, ph, c, lc.pos)
+			} else {
+				cb = cursorBounds(placed(true), pw, ph, c)
+			}
 			return core.Style{
 				Position: core.Absolute,
 				Left:     core.Pt(cb.Origin.X),
@@ -517,18 +550,33 @@ func (v View) Render(cx *core.Scope) core.Node {
 			if s != nil {
 				rel.press(s.frames.cursor().seq)
 			}
+			if !rel.locked {
+				localCursor.Set(localCursorState{active: true, pos: e.Position})
+			}
 			buttons |= mouseButton(e.Button)
 			sendPointer(e.Position)
 		},
 		OnMouseUp: func(e core.MouseButtonEvent) {
 			syncModifiers(e.Modifiers, 0)
+			if !rel.locked {
+				localCursor.Set(localCursorState{active: true, pos: e.Position})
+			}
 			buttons &^= mouseButton(e.Button)
 			sendPointer(e.Position)
 		},
 		OnMouseMove: func(e core.MouseEvent) {
 			syncModifiers(e.Modifiers, 0)
 			if !rel.locked {
+				localCursor.Set(localCursorState{active: true, pos: e.Position})
 				sendPointer(e.Position)
+			}
+		},
+		OnMouseLeave: func(core.MouseEvent) {
+			if localCursor.GetUntracked().active {
+				if s != nil {
+					cursor.Set(s.frames.cursor())
+				}
+				localCursor.Set(localCursorState{})
 			}
 		},
 		OnPointerDelta: func(dx, dy float64) {
@@ -723,6 +771,28 @@ func cursorBounds(pic core.Bounds, picW, picH int, c cursorSnapshot) core.Bounds
 		Origin: core.Point{
 			X: pic.Origin.X + core.Points(float64(c.x-c.hotX)*sx),
 			Y: pic.Origin.Y + core.Points(float64(c.y-c.hotY)*sy),
+		},
+		Size: core.Size{
+			Width:  core.Points(float64(c.width) * sx),
+			Height: core.Points(float64(c.height) * sy),
+		},
+	}
+}
+
+// cursorBoundsAt places the remote cursor's image in view points over pic,
+// aligning its hot spot with the local pointer position pos clamped to pic.
+func cursorBoundsAt(pic core.Bounds, picW, picH int, c cursorSnapshot, pos core.Point) core.Bounds {
+	if picW <= 0 || picH <= 0 || c.width <= 0 || c.height <= 0 || pic.Size.Width <= 0 || pic.Size.Height <= 0 {
+		return core.Bounds{}
+	}
+	sx := float64(pic.Size.Width) / float64(picW)
+	sy := float64(pic.Size.Height) / float64(picH)
+	x := min(max(pos.X, pic.Origin.X), pic.Origin.X+pic.Size.Width)
+	y := min(max(pos.Y, pic.Origin.Y), pic.Origin.Y+pic.Size.Height)
+	return core.Bounds{
+		Origin: core.Point{
+			X: x - core.Points(float64(c.hotX)*sx),
+			Y: y - core.Points(float64(c.hotY)*sy),
 		},
 		Size: core.Size{
 			Width:  core.Points(float64(c.width) * sx),
