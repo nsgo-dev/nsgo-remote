@@ -34,8 +34,10 @@ type session struct {
 	// 0 until known.
 	factor float64
 
-	done chan struct{}
-	once sync.Once
+	done          chan struct{}
+	once          sync.Once
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
 
 	mu     sync.Mutex
 	stream stream
@@ -53,16 +55,31 @@ type session struct {
 	hidden     bool
 	cursorNew  bool
 	cursorWake chan struct{}
+
+	clipMu       sync.Mutex
+	clipEnabled  bool
+	clipOwner    bool
+	clipGen      uint64
+	clipTypes    []string
+	clipOwn      server.ClipboardContent
+	clipOffers   map[string][]byte
+	ownerCh      <-chan *dbus.Message
+	transferCh   <-chan *dbus.Message
+	stopOwner    func()
+	stopTransfer func()
 }
 
 func newSession(d *Desktop, ctx context.Context, conn *dbus.Conn) *session {
+	sctx, scancel := context.WithCancel(ctx)
 	return &session{
 		d: d, ctx: ctx, conn: conn,
-		sender:     strings.ReplaceAll(strings.TrimPrefix(conn.Unique(), ":"), ".", "_"),
-		done:       make(chan struct{}),
-		free:       make(chan []byte, 4),
-		wake:       make(chan struct{}, 1),
-		cursorWake: make(chan struct{}, 1),
+		sender:        strings.ReplaceAll(strings.TrimPrefix(conn.Unique(), ":"), ".", "_"),
+		done:          make(chan struct{}),
+		sessionCtx:    sctx,
+		sessionCancel: scancel,
+		free:          make(chan []byte, 4),
+		wake:          make(chan struct{}, 1),
+		cursorWake:    make(chan struct{}, 1),
 	}
 }
 
@@ -163,7 +180,10 @@ func (s *session) end(err error) {
 		s.err = err
 	}
 	s.mu.Unlock()
-	s.once.Do(func() { close(s.done) })
+	s.once.Do(func() {
+		s.sessionCancel()
+		close(s.done)
+	})
 	signal(s.wake)
 	signal(s.cursorWake)
 }
@@ -172,6 +192,7 @@ func (s *session) end(err error) {
 // connection.
 func (s *session) close() {
 	s.end(errors.New("portal: the session closed"))
+	s.stopClipboard()
 	s.mu.Lock()
 	st := s.stream
 	s.stream = nil
