@@ -75,6 +75,9 @@ func TestPortalSession(t *testing.T) {
 	if cfg.Cursor == nil {
 		t.Fatal("the portal sends no cursor apart")
 	}
+	if cfg.Clipboard == nil {
+		t.Fatal("the portal provides no clipboard")
+	}
 	cfg.Display = display.NewJournal(s.journal, modes)
 	srv := server.New(cfg)
 	a, b := net.Pipe()
@@ -163,6 +166,120 @@ func cmp(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func TestPortalClipboard(t *testing.T) {
+	if os.Getenv(portalTest) == "" {
+		t.Skipf("set %s=1 to test clipboard through this GNOME or KDE desktop portal", portalTest)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state", "nsgo-remote-test"))
+	cfg, _, err := backends()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Clipboard == nil {
+		t.Fatal("portal backends returned nil Clipboard")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frameDone := make(chan error, 1)
+	go func() {
+		_, err := cfg.Capturer.Next(ctx)
+		frameDone <- err
+	}()
+	select {
+	case err := <-frameDone:
+		if err != nil {
+			t.Fatalf("Capturer.Next: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for portal session to start")
+	}
+
+	count, ok := cfg.Clipboard.ChangeCount()
+	if !ok {
+		t.Skip("portal did not grant clipboard access (enable Allow Clipboard Access in the portal dialog)")
+	}
+
+	// Write text through the portal and verify a GNOME Wayland app reads it,
+	// then have the app copy new text and read it back through the portal.
+	const wantWrite = "nsgo-remote-portal-write"
+	const wantRead = "nsgo-remote-portal-read"
+	if err := cfg.Clipboard.Write(server.ClipboardContent{Text: wantWrite}); err != nil {
+		t.Fatalf("Clipboard.Write: %v", err)
+	}
+	afterWrite, ok := cfg.Clipboard.ChangeCount()
+	if !ok || afterWrite <= count {
+		t.Fatalf("ChangeCount after Write = %d (%v), want > %d", afterWrite, ok, count)
+	}
+
+	dir := t.TempDir()
+	outPath := filepath.Join(dir, "got.txt")
+	py := `import sys, gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+out_path, want_write, want_read = sys.argv[1], sys.argv[2], sys.argv[3]
+win = Gtk.Window(title="nsgo-clip-test")
+win.set_default_size(200, 100)
+win.show_all()
+cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+state = {"step": 0}
+def tick():
+    if state["step"] == 0:
+        txt = cb.wait_for_text()
+        if txt == want_write:
+            with open(out_path, "w") as f:
+                f.write(txt)
+            cb.set_text(want_read, -1)
+            cb.store()
+            state["step"] = 1
+    elif state["step"] < 25:
+        state["step"] += 1
+    else:
+        Gtk.main_quit()
+        return False
+    return True
+GLib.timeout_add(100, tick)
+GLib.timeout_add(8000, Gtk.main_quit)
+Gtk.main()
+`
+	cmd := exec.Command("python3", "-c", py, outPath, wantWrite, wantRead)
+	cmd.Env = append(os.Environ(), "WAYLAND_DISPLAY="+cmp(os.Getenv("WAYLAND_DISPLAY"), "wayland-0"))
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start gtk helper: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		data, err := os.ReadFile(outPath)
+		if err == nil && string(data) == wantWrite {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GTK helper did not read %q from portal clipboard (got %q)", wantWrite, string(data))
+		}
+	}
+
+	var got server.ClipboardContent
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		n, ok := cfg.Clipboard.ChangeCount()
+		if ok && n > afterWrite {
+			if c, err := cfg.Clipboard.Read(); err == nil && c.Text == wantRead {
+				got = c
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("portal clipboard did not read %q from GTK helper (last count=%d, got=%+v)", wantRead, n, got)
+		}
+	}
 }
 
 func TestPortalRestoreAfterKill(t *testing.T) {

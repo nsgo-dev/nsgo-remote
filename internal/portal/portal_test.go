@@ -37,6 +37,21 @@ type fakePortal struct {
 	streams  []*fakeStream
 	opened   chan *fakeStream
 	size     []any
+
+	owners           map[string]bool
+	clipboardVersion uint32
+	clipboardEnabled bool
+	requestClipErr   error
+	selData          map[string][]byte
+	selReadHook      func(mime string) (int, error)
+	writeDone        chan writeDoneEvent
+	transfers        map[uint32][]byte
+}
+
+type writeDoneEvent struct {
+	serial  uint32
+	success bool
+	data    []byte
 }
 
 type fakeStream struct {
@@ -50,7 +65,17 @@ type fakeStream struct {
 func (s *fakeStream) Close() { s.once.Do(func() { close(s.closed) }) }
 
 func newFakePortal(t *testing.T) *fakePortal {
-	return &fakePortal{t: t, tokens: []string{"token-1", "token-2"}, opened: make(chan *fakeStream, 4), size: []any{int32(1280), int32(800)}}
+	return &fakePortal{
+		t:                t,
+		tokens:           []string{"token-1", "token-2"},
+		opened:           make(chan *fakeStream, 4),
+		size:             []any{int32(1280), int32(800)},
+		clipboardVersion: 1,
+		clipboardEnabled: true,
+		selData:          map[string][]byte{},
+		writeDone:        make(chan writeDoneEvent, 8),
+		transfers:        map[uint32][]byte{},
+	}
 }
 
 func (p *fakePortal) desktop(tokenPath string) *Desktop {
@@ -113,6 +138,18 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 		screenCast + ".AvailableSourceTypes":    uint32(7),
 		screenCast + ".AvailableCursorModes":    uint32(7),
 	}
+	p.mu.Lock()
+	if p.clipboardVersion > 0 {
+		props[clipboardIface+".version"] = p.clipboardVersion
+	}
+	p.mu.Unlock()
+	bus.Handle("org.freedesktop.DBus", "NameHasOwner", func(m *dbus.Message) (string, []any, error) {
+		name, _ := m.Body[0].(string)
+		p.mu.Lock()
+		owned := p.owners[name]
+		p.mu.Unlock()
+		return "b", []any{owned}, nil
+	})
 	bus.Handle("org.freedesktop.DBus.Properties", "Get", func(m *dbus.Message) (string, []any, error) {
 		v, ok := props[m.Body[0].(string)+"."+m.Body[1].(string)]
 		if !ok {
@@ -148,18 +185,110 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 			tok, p.tokens = p.tokens[0], p.tokens[1:]
 		}
 		size := p.size
+		clipEnabled := p.clipboardEnabled
 		p.mu.Unlock()
 		streamProps := map[string]any{"source_type": dbus.MakeVariant(uint32(1))}
 		if size != nil {
 			streamProps["size"] = dbus.Variant{Sig: "(ii)", Value: size}
 		}
-		return respond(m, code, map[string]any{
+		results := map[string]any{
 			"devices":       dbus.MakeVariant(uint32(3)),
 			"restore_token": dbus.MakeVariant(tok),
 			"streams": dbus.Variant{Sig: "a(ua{sv})", Value: []any{
 				[]any{uint32(44), streamProps},
 			}},
-		})
+		}
+		if clipEnabled {
+			results["clipboard_enabled"] = dbus.MakeVariant(true)
+		}
+		return respond(m, code, results)
+	})
+	bus.Handle(clipboardIface, "RequestClipboard", func(m *dbus.Message) (string, []any, error) {
+		p.record(m)
+		p.mu.Lock()
+		err := p.requestClipErr
+		p.mu.Unlock()
+		return "", nil, err
+	})
+	bus.Handle(clipboardIface, "SetSelection", func(m *dbus.Message) (string, []any, error) {
+		p.record(m)
+		return "", nil, nil
+	})
+	bus.Handle(clipboardIface, "SelectionRead", func(m *dbus.Message) (string, []any, error) {
+		p.record(m)
+		mime, _ := m.Body[1].(string)
+		p.mu.Lock()
+		hook := p.selReadHook
+		data, ok := p.selData[mime]
+		p.mu.Unlock()
+		if hook != nil {
+			fd, err := hook(mime)
+			if err != nil {
+				return "", nil, err
+			}
+			return "h", []any{dbus.UnixFD(fd)}, nil
+		}
+		if !ok {
+			return "", nil, &dbus.Error{Name: "org.freedesktop.DBus.Error.Failed", Message: "no " + mime}
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			return "", nil, err
+		}
+		go func() {
+			_, _ = w.Write(data)
+			w.Close()
+		}()
+		defer r.Close()
+		fd, err := syscall.Dup(int(r.Fd()))
+		return "h", []any{dbus.UnixFD(fd)}, err
+	})
+	bus.Handle(clipboardIface, "SelectionWrite", func(m *dbus.Message) (string, []any, error) {
+		p.record(m)
+		serial, _ := m.Body[1].(uint32)
+		r, w, err := os.Pipe()
+		if err != nil {
+			return "", nil, err
+		}
+		go func() {
+			var buf []byte
+			tmp := make([]byte, 4096)
+			for {
+				n, rerr := r.Read(tmp)
+				if n > 0 {
+					buf = append(buf, tmp[:n]...)
+				}
+				if rerr != nil {
+					break
+				}
+			}
+			r.Close()
+			p.mu.Lock()
+			p.transfers[serial] = buf
+			p.mu.Unlock()
+		}()
+		defer w.Close()
+		fd, err := syscall.Dup(int(w.Fd()))
+		return "h", []any{dbus.UnixFD(fd)}, err
+	})
+	bus.Handle(clipboardIface, "SelectionWriteDone", func(m *dbus.Message) (string, []any, error) {
+		p.record(m)
+		serial, _ := m.Body[1].(uint32)
+		ok, _ := m.Body[2].(bool)
+		// Wait briefly for the pipe reader goroutine to capture EOF after the
+		// client closed its write end before calling SelectionWriteDone.
+		var data []byte
+		if ok {
+			eventually(p.t, "transfer bytes", func() bool {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				var found bool
+				data, found = p.transfers[serial]
+				return found
+			})
+		}
+		p.writeDone <- writeDoneEvent{serial: serial, success: ok, data: data}
+		return "", nil, nil
 	})
 	bus.Handle(screenCast, "OpenPipeWireRemote", func(m *dbus.Message) (string, []any, error) {
 		p.record(m)
@@ -429,5 +558,54 @@ func TestDeclinedAndClosed(t *testing.T) {
 	bus.Emit(handle, sessionIface, "Closed", "a{sv}", map[string]any{})
 	if err := <-errs; err == nil || !strings.Contains(err.Error(), "closed the session") {
 		t.Errorf("Next after the desktop closed the session returned %v", err)
+	}
+}
+
+func TestLogicalInputDetection(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		env         string
+		owners      map[string]bool
+		wantLogical bool
+	}{
+		{
+			name:        "explicit GNOME env",
+			env:         "ubuntu:GNOME",
+			wantLogical: false,
+		},
+		{
+			name:        "explicit KDE env overrides D-Bus",
+			env:         "KDE",
+			owners:      map[string]bool{"org.gnome.Mutter.DisplayConfig": true},
+			wantLogical: true,
+		},
+		{
+			name:        "empty env with Mutter D-Bus owner",
+			env:         "",
+			owners:      map[string]bool{"org.gnome.Mutter.DisplayConfig": true},
+			wantLogical: false,
+		},
+		{
+			name:        "empty env with GNOME Shell D-Bus owner",
+			env:         "",
+			owners:      map[string]bool{"org.gnome.Shell": true},
+			wantLogical: false,
+		},
+		{
+			name:        "empty env without GNOME D-Bus owner",
+			env:         "",
+			owners:      map[string]bool{"org.kde.KWin": true},
+			wantLogical: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CURRENT_DESKTOP", tc.env)
+			p := newFakePortal(t)
+			p.owners = tc.owners
+			d := p.desktop(filepath.Join(t.TempDir(), "token"))
+			if d.logicalInput != tc.wantLogical {
+				t.Fatalf("logicalInput = %v, want %v", d.logicalInput, tc.wantLogical)
+			}
+		})
 	}
 }

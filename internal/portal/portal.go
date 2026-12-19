@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oneo-me/nsgo-remote/internal/dbus"
@@ -26,12 +27,13 @@ import (
 )
 
 const (
-	busName       = "org.freedesktop.portal.Desktop"
-	objectPath    = dbus.ObjectPath("/org/freedesktop/portal/desktop")
-	remoteDesktop = "org.freedesktop.portal.RemoteDesktop"
-	screenCast    = "org.freedesktop.portal.ScreenCast"
-	requestIface  = "org.freedesktop.portal.Request"
-	sessionIface  = "org.freedesktop.portal.Session"
+	busName        = "org.freedesktop.portal.Desktop"
+	objectPath     = dbus.ObjectPath("/org/freedesktop/portal/desktop")
+	remoteDesktop  = "org.freedesktop.portal.RemoteDesktop"
+	screenCast     = "org.freedesktop.portal.ScreenCast"
+	clipboardIface = "org.freedesktop.portal.Clipboard"
+	requestIface   = "org.freedesktop.portal.Request"
+	sessionIface   = "org.freedesktop.portal.Session"
 
 	devicesKeyboard = 1
 	devicesPointer  = 2
@@ -63,6 +65,8 @@ type Desktop struct {
 	// rdVersion is the RemoteDesktop interface's version; from 2 it keeps
 	// the user's choice.
 	rdVersion uint32
+	// clipboardVersion is the Clipboard interface's version, 0 when absent.
+	clipboardVersion uint32
 	// cursorMode is how the stream carries the cursor: apart as metadata
 	// where the portal offers it, else painted in.
 	cursorMode uint32
@@ -73,11 +77,12 @@ type Desktop struct {
 	logicalInput bool
 	scale        func() float64
 
-	startMu sync.Mutex
-	mu      sync.Mutex
-	cur     *session
-	changed chan struct{}
-	inj     server.ReleaseInjector
+	startMu   sync.Mutex
+	mu        sync.Mutex
+	cur       *session
+	changed   chan struct{}
+	inj       server.ReleaseInjector
+	clipCount atomic.Int64
 }
 
 // New returns the remote desktop of the session bus's desktop portal, or an
@@ -87,7 +92,6 @@ func New(tokenPath string) (*Desktop, error) {
 	d.open = func(fd int, node uint32, cursor bool, h pipewire.Handler) (stream, error) {
 		return pipewire.Open(fd, node, cursor, h)
 	}
-	d.logicalInput = !strings.Contains(strings.ToUpper(os.Getenv("XDG_CURRENT_DESKTOP")), "GNOME")
 	if err := d.probe(); err != nil {
 		return nil, err
 	}
@@ -143,7 +147,35 @@ func (d *Desktop) probe() error {
 			d.cursorMode = cursorEmbedded
 		}
 	}
+	if v, err := uint(clipboardIface, "version"); err == nil && v >= 1 {
+		d.clipboardVersion = v
+	}
+	if desktop := os.Getenv("XDG_CURRENT_DESKTOP"); desktop != "" {
+		d.logicalInput = !strings.Contains(strings.ToUpper(desktop), "GNOME")
+	} else {
+		d.logicalInput = !isGNOME(ctx, conn)
+	}
 	return nil
+}
+
+// isGNOME reports whether GNOME owns its session D-Bus names, used when
+// XDG_CURRENT_DESKTOP is unset, as in a server started over SSH.
+func isGNOME(ctx context.Context, conn *dbus.Conn) bool {
+	for _, name := range []string{"org.gnome.Mutter.DisplayConfig", "org.gnome.Shell"} {
+		if hasOwner(ctx, conn, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOwner(ctx context.Context, conn *dbus.Conn, name string) bool {
+	r, err := conn.Call(ctx, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", name)
+	if err != nil || len(r.Body) != 1 {
+		return false
+	}
+	owned, _ := r.Body[0].(bool)
+	return owned
 }
 
 // SetScale sets how to read the shared monitor's scale, for a portal that
@@ -160,6 +192,15 @@ func (d *Desktop) Cursor() server.Cursor {
 		return nil
 	}
 	return &cursor{d: d}
+}
+
+// Clipboard returns the clipboard through the desktop portal, or nil when
+// the portal does not offer org.freedesktop.portal.Clipboard.
+func (d *Desktop) Clipboard() server.Clipboard {
+	if d.clipboardVersion == 0 {
+		return nil
+	}
+	return &clipboard{d: d}
 }
 
 // Injector returns the injector through the remote desktop, which releases
@@ -298,8 +339,14 @@ func (d *Desktop) start(ctx context.Context) (_ *session, err error) {
 	if _, err := s.request(ctx, screenCast, "SelectSources", "oa{sv}", s.handle, sources); err != nil {
 		return nil, err
 	}
+	clipRequested := d.clipboardVersion > 0 && s.requestClipboard(ctx)
 	if res, err = s.request(ctx, remoteDesktop, "Start", "osa{sv}", s.handle, "", map[string]any{}); err != nil {
 		return nil, err
+	}
+	if enabled, _ := value(res, "clipboard_enabled").(bool); clipRequested && enabled {
+		s.enableClipboard()
+	} else if clipRequested {
+		s.stopClipboard()
 	}
 	if t, ok := value(res, "restore_token").(string); ok && t != "" {
 		d.saveRestoreToken(t)

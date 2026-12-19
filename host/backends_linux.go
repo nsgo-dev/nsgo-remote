@@ -137,9 +137,13 @@ func portalBackends() (server.Config, display.Backend, error) {
 			modes = nil
 		}
 	}
+	clip := clipboardOrNil(sysclip.New())
+	if clip == nil {
+		clip = d.Clipboard()
+	}
 	cfg := server.Config{
 		Capturer: d.Capturer(), Encoders: enc, Injector: d.Injector(),
-		Clipboard: clipboardOrNil(sysclip.New()),
+		Clipboard: clip,
 		Audio:     audioOrNil(audio.New()),
 	}
 	if c := d.Cursor(); c != nil {

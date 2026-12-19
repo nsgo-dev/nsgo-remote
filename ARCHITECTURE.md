@@ -13,7 +13,7 @@ The [requirements](docs/requirements.md) say what the final version must do, and
 | `host` | The public headless server host: platform backends, display journal, one session at a time with handoff, on TCP or caller-provided streams |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of the display shown on each system, or of all displays composed into one picture |
-| `internal/portal` | GNOME and KDE through xdg-desktop-portal: a RemoteDesktop session per server session, its PipeWire stream carrying picture and cursor |
+| `internal/portal` | GNOME and KDE through xdg-desktop-portal: a RemoteDesktop session per server session, its PipeWire stream carrying picture and cursor, and its clipboard where the compositor offers no data control |
 | `internal/dbus`, `internal/pipewire` | A D-Bus client on the wire protocol, and PipeWire's video and sound streams through libpipewire |
 | `internal/audio` | The server's sound on each system |
 | `internal/encode` | Low-latency video encoders backed by NSGo Media's codec package, offering AV1 and HEVC where hardware encodes them, then H.264 |
