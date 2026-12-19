@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -117,11 +118,21 @@ type Stream struct {
 
 	format Format
 	ended  bool
-	// closing and gone are under streamsMu: Close was called, and the
-	// loop is destroyed.
-	closing, gone bool
-	done          chan struct{}
+	// wasStreaming, awaitingFormat, lostTimer, closing and gone are under
+	// streamsMu: closing says Close was called, gone says the loop is
+	// destroyed, and lostTimer fires if a streaming producer clears its
+	// format without renegotiating.
+	wasStreaming   bool
+	awaitingFormat bool
+	lostTimer      *time.Timer
+	closing, gone  bool
+	done           chan struct{}
 }
+
+// streamLostGrace is how long a streaming video stream waits for a new
+// format after its producer clears SPA_PARAM_Format before declaring the
+// producer gone.
+const streamLostGrace = 400 * time.Millisecond
 
 var (
 	streamsMu sync.Mutex
@@ -230,6 +241,7 @@ func (s *Stream) run(fd int, node uint32, started chan<- error) {
 }
 
 func (s *Stream) teardown() {
+	s.stopLostTimer()
 	if s.stream != 0 {
 		pwStreamDisconnect(s.stream)
 		pwStreamDestroy(s.stream)
@@ -254,10 +266,48 @@ func (s *Stream) teardown() {
 	streamsMu.Unlock()
 }
 
+func (s *Stream) stopLostTimer() {
+	streamsMu.Lock()
+	if s.lostTimer != nil {
+		s.lostTimer.Stop()
+		s.lostTimer = nil
+	}
+	s.awaitingFormat = false
+	streamsMu.Unlock()
+}
+
+func (s *Stream) armLostTimer() {
+	streamsMu.Lock()
+	if !s.wasStreaming || s.closing || s.ended || s.gone {
+		streamsMu.Unlock()
+		return
+	}
+	s.awaitingFormat = true
+	if s.lostTimer != nil {
+		s.lostTimer.Reset(streamLostGrace)
+		streamsMu.Unlock()
+		return
+	}
+	s.lostTimer = time.AfterFunc(streamLostGrace, func() {
+		streamsMu.Lock()
+		stillLost := s.awaitingFormat && !s.closing && !s.ended && !s.gone
+		s.lostTimer = nil
+		streamsMu.Unlock()
+		if stillLost {
+			s.end(ErrStreamLost)
+		}
+	})
+	streamsMu.Unlock()
+}
+
 // Close stops the stream and waits until its thread is done.
 func (s *Stream) Close() {
 	streamsMu.Lock()
 	s.closing = true
+	if s.lostTimer != nil {
+		s.lostTimer.Stop()
+		s.lostTimer = nil
+	}
 	if !s.gone {
 		pwMainLoopQuit(s.loop)
 	}
@@ -266,19 +316,27 @@ func (s *Stream) Close() {
 }
 
 // end reports the stream's end once, unless Close ended it, and stops its
-// loop. It runs on the stream's thread.
+// loop. Safe to call from either the stream's thread or the lost-stream timer.
 func (s *Stream) end(err error) {
 	streamsMu.Lock()
-	closing := s.closing
-	streamsMu.Unlock()
 	if s.ended {
+		streamsMu.Unlock()
 		return
 	}
 	s.ended = true
+	closing := s.closing
+	gone := s.gone
+	if s.lostTimer != nil {
+		s.lostTimer.Stop()
+		s.lostTimer = nil
+	}
+	if !gone {
+		pwMainLoopQuit(s.loop)
+	}
+	streamsMu.Unlock()
 	if !closing && s.h.End != nil {
 		s.h.End(err)
 	}
-	pwMainLoopQuit(s.loop)
 }
 
 func onStateChanged(data, old, state uintptr, msg *byte) {
@@ -287,6 +345,15 @@ func onStateChanged(data, old, state uintptr, msg *byte) {
 		return
 	}
 	switch int32(uint32(state)) {
+	case stateStreaming:
+		streamsMu.Lock()
+		s.wasStreaming = true
+		if s.lostTimer != nil {
+			s.lostTimer.Stop()
+			s.lostTimer = nil
+		}
+		s.awaitingFormat = false
+		streamsMu.Unlock()
 	case stateError:
 		text := "unknown error"
 		if msg != nil {
@@ -304,9 +371,14 @@ func onParamChanged(data, id uintptr, param *uint32) {
 	s := lookup(data)
 	// An audio stream takes the one format it offers, in the buffers
 	// PipeWire chooses.
-	if s == nil || s.audio != nil || uint32(id) != paramFormat || param == nil {
+	if s == nil || s.audio != nil || uint32(id) != paramFormat {
 		return
 	}
+	if param == nil {
+		s.armLostTimer()
+		return
+	}
+	s.stopLostTimer()
 	f, err := parseFormat(unsafe.Slice((*byte)(unsafe.Pointer(param)), 8+int(*param)))
 	if err != nil {
 		s.end(err)

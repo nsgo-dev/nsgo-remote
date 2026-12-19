@@ -46,6 +46,8 @@ type fakePortal struct {
 	selReadHook      func(mime string) (int, error)
 	writeDone        chan writeDoneEvent
 	transfers        map[uint32][]byte
+	eisErr           error
+	mappingID        string
 }
 
 type writeDoneEvent struct {
@@ -186,10 +188,14 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 		}
 		size := p.size
 		clipEnabled := p.clipboardEnabled
+		mappingID := p.mappingID
 		p.mu.Unlock()
 		streamProps := map[string]any{"source_type": dbus.MakeVariant(uint32(1))}
 		if size != nil {
 			streamProps["size"] = dbus.Variant{Sig: "(ii)", Value: size}
+		}
+		if mappingID != "" {
+			streamProps["mapping_id"] = dbus.MakeVariant(mappingID)
 		}
 		results := map[string]any{
 			"devices":       dbus.MakeVariant(uint32(3)),
@@ -289,6 +295,23 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 		}
 		p.writeDone <- writeDoneEvent{serial: serial, success: ok, data: data}
 		return "", nil, nil
+	})
+	bus.Handle(remoteDesktop, "ConnectToEIS", func(m *dbus.Message) (string, []any, error) {
+		p.record(m)
+		p.mu.Lock()
+		err := p.eisErr
+		p.mu.Unlock()
+		if err != nil {
+			return "", nil, err
+		}
+		r, w, err := os.Pipe()
+		if err != nil {
+			return "", nil, err
+		}
+		defer r.Close()
+		defer w.Close()
+		fd, err := syscall.Dup(int(r.Fd()))
+		return "h", []any{dbus.UnixFD(fd)}, err
 	})
 	bus.Handle(screenCast, "OpenPipeWireRemote", func(m *dbus.Message) (string, []any, error) {
 		p.record(m)
@@ -607,5 +630,297 @@ func TestLogicalInputDetection(t *testing.T) {
 				t.Fatalf("logicalInput = %v, want %v", d.logicalInput, tc.wantLogical)
 			}
 		})
+	}
+}
+
+type fakeEIS struct {
+	mu        sync.Mutex
+	mappingID string
+	calls     []string
+	closed    bool
+}
+
+func (f *fakeEIS) add(s string) {
+	f.mu.Lock()
+	f.calls = append(f.calls, s)
+	f.mu.Unlock()
+}
+
+func (f *fakeEIS) PointerMotionAbsolute(x, y float64, fw, fh int) {
+	f.add("abs " + strings.TrimSpace(strings.Join([]string{itoa(int(x)), itoa(int(y)), itoa(fw), itoa(fh)}, ",")))
+}
+func (f *fakeEIS) PointerMotion(dx, dy float64)  { f.add("rel " + itoa(int(dx)) + "," + itoa(int(dy))) }
+func (f *fakeEIS) PointerButton(b int32, p bool) { f.add("btn " + itoa(int(b)) + "," + boolStr(p)) }
+func (f *fakeEIS) PointerAxisDiscrete(a uint32, s int32) {
+	f.add("axis " + itoa(int(a)) + "," + itoa(int(s)))
+}
+func (f *fakeEIS) KeyboardKeycode(c int32, p bool) { f.add("key " + itoa(int(c)) + "," + boolStr(p)) }
+func (f *fakeEIS) KeyboardKeysym(s int32, p bool)  { f.add("sym " + itoa(int(s)) + "," + boolStr(p)) }
+func (f *fakeEIS) Close() {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
+}
+
+func boolStr(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func TestPortalSkipsUnchangedFrames(t *testing.T) {
+	p := newFakePortal(t)
+	d := p.desktop(filepath.Join(t.TempDir(), "token"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	frames := make(chan server.Frame, 8)
+	go func() {
+		for {
+			f, err := d.Capturer().Next(ctx)
+			if err != nil {
+				return
+			}
+			frames <- f
+		}
+	}()
+	cursors := make(chan server.CursorState, 8)
+	go func() {
+		for {
+			c, err := d.Cursor().Next(ctx)
+			if err != nil {
+				return
+			}
+			cursors <- c
+		}
+	}()
+
+	st := <-p.opened
+	fmtBGRx := pipewire.Format{Format: pipewire.FormatBGRx, Width: 4, Height: 2}
+	// Stride padded to 24 bytes (> 4*4=16) to test row-wise comparison.
+	stride := 24
+	buf1 := make([]byte, stride*2)
+	buf1[0], buf1[4], buf1[stride+0] = 10, 20, 30
+
+	// First frame always arrives.
+	st.h.Cursor(pipewire.Cursor{Visible: true, X: 1, Y: 2})
+	st.h.Frame(fmtBGRx, buf1, stride)
+	f1 := <-frames
+	f1.(*capture.Frame).Done()
+	c1 := <-cursors
+	if c1.X != 1 || c1.Y != 2 {
+		t.Fatalf("first cursor = (%d,%d), want (1,2)", c1.X, c1.Y)
+	}
+
+	// Second buffer with identical visible pixels (even if stride padding bytes differ):
+	// video frame is skipped, while cursor update still arrives immediately.
+	bufDup := append([]byte(nil), buf1...)
+	bufDup[16] = 99 // padding byte outside row=16
+	st.h.Cursor(pipewire.Cursor{Visible: true, X: 3, Y: 1})
+	st.h.Frame(fmtBGRx, bufDup, stride)
+	c2 := <-cursors
+	if c2.X != 3 || c2.Y != 1 {
+		t.Fatalf("second cursor = (%d,%d), want (3,1)", c2.X, c2.Y)
+	}
+	select {
+	case unexpected := <-frames:
+		unexpected.(*capture.Frame).Done()
+		t.Fatal("duplicate frame was emitted instead of skipped")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Changing a single visible pixel delivers a new frame immediately.
+	bufChanged := append([]byte(nil), buf1...)
+	bufChanged[stride+15] = 77
+	st.h.Frame(fmtBGRx, bufChanged, stride)
+	select {
+	case f2 := <-frames:
+		f2.(*capture.Frame).Done()
+	case <-time.After(time.Second):
+		t.Fatal("changed frame was not delivered")
+	}
+
+	// Dimension change delivers a new frame even with zeroed bytes.
+	fmtSmall := pipewire.Format{Format: pipewire.FormatBGRx, Width: 2, Height: 2}
+	st.h.Frame(fmtSmall, make([]byte, 2*4*2), 8)
+	select {
+	case f3 := <-frames:
+		w, h := f3.Size()
+		f3.(*capture.Frame).Done()
+		if w != 2 || h != 2 {
+			t.Fatalf("resized frame = %dx%d, want 2x2", w, h)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("resized frame was not delivered")
+	}
+}
+
+func TestPortalConnectToEISAndFallback(t *testing.T) {
+	t.Run("uses_eis_when_available", func(t *testing.T) {
+		p := newFakePortal(t)
+		p.mappingID = "mon-1"
+		d := p.desktop(filepath.Join(t.TempDir(), "token"))
+		fe := &fakeEIS{}
+		d.canEIS = func() bool { return true }
+		d.openEIS = func(fd int, mappingID string) (eisInput, error) {
+			os.NewFile(uintptr(fd), "eis").Close()
+			fe.mappingID = mappingID
+			return fe, nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f, err := d.Capturer().Next(ctx)
+			if err == nil {
+				f.(*capture.Frame).Done()
+			}
+		}()
+		st := <-p.opened
+		st.h.Frame(pipewire.Format{Format: pipewire.FormatBGRx, Width: 640, Height: 480}, make([]byte, 640*480*4), 640*4)
+		<-done
+
+		if fe.mappingID != "mon-1" {
+			t.Fatalf("EIS mapping_id = %q, want mon-1", fe.mappingID)
+		}
+		inj := d.Injector()
+		inj.Pointer(100, 200, server.ButtonLeft)
+		inj.(server.PointerDeltaInjector).PointerDelta(5, -3, server.ButtonLeft)
+		inj.Wheel(0, 120)
+		inj.Key(inject.KeyA, true)
+		inj.Text("a")
+
+		fe.mu.Lock()
+		got := append([]string(nil), fe.calls...)
+		fe.mu.Unlock()
+		want := []string{
+			"abs 100,200,640,480",
+			"btn 272,true",
+			"rel 5,-3",
+			"axis 0,-1",
+			"key 30,true",
+			"sym 97,true",
+			"sym 97,false",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("EIS calls:\n got %v\nwant %v", got, want)
+		}
+		for _, m := range []string{"NotifyPointerMotionAbsolute", "NotifyPointerMotion", "NotifyPointerButton", "NotifyPointerAxisDiscrete", "NotifyKeyboardKeycode", "NotifyKeyboardKeysym"} {
+			if len(p.called(m)) != 0 {
+				t.Errorf("unexpected D-Bus %s call while EIS active", m)
+			}
+		}
+
+		cancel()
+		eventually(t, "EIS to close", func() bool {
+			fe.mu.Lock()
+			defer fe.mu.Unlock()
+			return fe.closed
+		})
+	})
+
+	t.Run("falls_back_to_dbus_when_eis_fails", func(t *testing.T) {
+		p := newFakePortal(t)
+		p.eisErr = &dbus.Error{Name: "org.freedesktop.DBus.Error.NotSupported"}
+		d := p.desktop(filepath.Join(t.TempDir(), "token"))
+		d.canEIS = func() bool { return true }
+		d.openEIS = func(fd int, _ string) (eisInput, error) {
+			t.Fatal("openEIS should not be called when ConnectToEIS errors")
+			return nil, nil
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			f, err := d.Capturer().Next(ctx)
+			if err == nil {
+				f.(*capture.Frame).Done()
+			}
+		}()
+		st := <-p.opened
+		st.h.Frame(pipewire.Format{Format: pipewire.FormatBGRx, Width: 320, Height: 200}, make([]byte, 320*200*4), 320*4)
+		eventually(t, "session ready", func() bool { return d.current() != nil })
+
+		d.Injector().Pointer(10, 20, 0)
+		if len(p.called("NotifyPointerMotionAbsolute")) != 1 {
+			t.Fatalf("NotifyPointerMotionAbsolute calls = %d, want 1", len(p.called("NotifyPointerMotionAbsolute")))
+		}
+	})
+}
+
+func TestPortalRecoversOnStreamLost(t *testing.T) {
+	p := newFakePortal(t)
+	d := p.desktop(filepath.Join(t.TempDir(), "token"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	frames := make(chan server.Frame, 4)
+	errs := make(chan error, 1)
+	go func() {
+		for {
+			f, err := d.Capturer().Next(ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			frames <- f
+		}
+	}()
+
+	// Initial stream delivers 4x2 frame.
+	st1 := <-p.opened
+	st1.h.Frame(pipewire.Format{Format: pipewire.FormatBGRx, Width: 4, Height: 2}, make([]byte, 4*2*4), 16)
+	f1 := <-frames
+	w1, h1 := f1.Size()
+	f1.(*capture.Frame).Done()
+	if w1 != 4 || h1 != 2 {
+		t.Fatalf("first frame = %dx%d, want 4x2", w1, h1)
+	}
+
+	// Simulate Mutter destroying its PipeWire node on mid-session mode switch.
+	st1.h.End(pipewire.ErrStreamLost)
+
+	// Portal transparently reopens a second stream using the saved restore token.
+	st2 := <-p.opened
+	st2.h.Frame(pipewire.Format{Format: pipewire.FormatBGRx, Width: 8, Height: 4}, make([]byte, 8*4*4), 32)
+	select {
+	case f2 := <-frames:
+		w2, h2 := f2.Size()
+		f2.(*capture.Frame).Done()
+		if w2 != 8 || h2 != 4 {
+			t.Fatalf("recovered frame = %dx%d, want 8x4", w2, h2)
+		}
+	case err := <-errs:
+		t.Fatalf("Next failed instead of recovering: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for recovered frame")
+	}
+
+	if got := len(p.called("Start")); got != 2 {
+		t.Fatalf("Start calls = %d, want 2", got)
 	}
 }

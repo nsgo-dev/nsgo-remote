@@ -54,6 +54,17 @@ var ErrDeclined = errors.New("portal: the user declined to share the desktop")
 // stream is a PipeWire stream a session receives.
 type stream interface{ Close() }
 
+// eisInput injects input directly over an EIS socket returned by ConnectToEIS.
+type eisInput interface {
+	PointerMotionAbsolute(x, y float64, frameW, frameH int)
+	PointerMotion(dx, dy float64)
+	PointerButton(button int32, pressed bool)
+	PointerAxisDiscrete(axis uint32, steps int32)
+	KeyboardKeycode(code int32, pressed bool)
+	KeyboardKeysym(sym int32, pressed bool)
+	Close()
+}
+
 // Desktop is the desktop portal's remote desktop. Its capturer opens a
 // portal session as a server session's first frame is asked for, and closes
 // it as that server session ends; the cursor and injector use the session
@@ -62,6 +73,8 @@ type Desktop struct {
 	tokenPath string
 	dial      func() (*dbus.Conn, error)
 	open      func(fd int, node uint32, cursor bool, h pipewire.Handler) (stream, error)
+	canEIS    func() bool
+	openEIS   func(fd int, mappingID string) (eisInput, error)
 	// rdVersion is the RemoteDesktop interface's version; from 2 it keeps
 	// the user's choice.
 	rdVersion uint32
@@ -92,6 +105,8 @@ func New(tokenPath string) (*Desktop, error) {
 	d.open = func(fd int, node uint32, cursor bool, h pipewire.Handler) (stream, error) {
 		return pipewire.Open(fd, node, cursor, h)
 	}
+	d.canEIS = eisAvailable
+	d.openEIS = openEIS
 	if err := d.probe(); err != nil {
 		return nil, err
 	}
@@ -272,6 +287,14 @@ func (d *Desktop) acquire(ctx context.Context) (*session, error) {
 	return s, nil
 }
 
+// restart releases s so the next acquire opens a fresh portal session, as
+// needed when Mutter destroys its PipeWire stream on a monitor mode change.
+func (d *Desktop) restart(s *session) {
+	d.startMu.Lock()
+	defer d.startMu.Unlock()
+	d.release(s)
+}
+
 // release lets go of the input s holds and closes it, unless it closed.
 // d.startMu is held.
 func (d *Desktop) release(s *session) {
@@ -371,6 +394,19 @@ func (d *Desktop) start(ctx context.Context) (_ *session, err error) {
 		h, _ := size[1].(int32)
 		s.size = [2]int{int(w), int(h)}
 	}
+	mappingID, _ := value(props, "mapping_id").(string)
+
+	if d.canEIS != nil && d.openEIS != nil && d.canEIS() {
+		if eisReply, eisErr := conn.Call(ctx, busName, objectPath, remoteDesktop, "ConnectToEIS", "oa{sv}", s.handle, map[string]any{}); eisErr == nil && len(eisReply.Body) == 1 {
+			if eisFD, ok := eisReply.Body[0].(dbus.UnixFD); ok {
+				if eis, err := d.openEIS(int(eisFD), mappingID); err == nil {
+					s.mu.Lock()
+					s.eis = eis
+					s.mu.Unlock()
+				}
+			}
+		}
+	}
 
 	reply, err := conn.Call(ctx, busName, objectPath, screenCast, "OpenPipeWireRemote", "oa{sv}", s.handle, map[string]any{})
 	if err != nil {
@@ -439,10 +475,15 @@ func value(m map[string]any, key string) any {
 	return m[key]
 }
 
-// The RemoteDesktop notifications, sent through the open session.
+// The RemoteDesktop notifications, sent through the open session: over EIS
+// when ConnectToEIS succeeded, else through the portal's D-Bus methods.
 
 func (d *Desktop) PointerMotionAbsolute(x, y float64) {
 	if s := d.current(); s != nil {
+		if eis, fw, fh := s.eisWithSize(); eis != nil {
+			eis.PointerMotionAbsolute(x, y, fw, fh)
+			return
+		}
 		x, y = s.toStream(x, y)
 		s.notify("NotifyPointerMotionAbsolute", "udd", s.node, x, y)
 	}
@@ -450,30 +491,50 @@ func (d *Desktop) PointerMotionAbsolute(x, y float64) {
 
 func (d *Desktop) PointerMotion(dx, dy float64) {
 	if s := d.current(); s != nil {
+		if eis := s.getEIS(); eis != nil {
+			eis.PointerMotion(dx, dy)
+			return
+		}
 		s.notify("NotifyPointerMotion", "dd", dx, dy)
 	}
 }
 
 func (d *Desktop) PointerButton(button int32, pressed bool) {
 	if s := d.current(); s != nil {
+		if eis := s.getEIS(); eis != nil {
+			eis.PointerButton(button, pressed)
+			return
+		}
 		s.notify("NotifyPointerButton", "iu", button, state(pressed))
 	}
 }
 
 func (d *Desktop) PointerAxisDiscrete(axis uint32, steps int32) {
 	if s := d.current(); s != nil {
+		if eis := s.getEIS(); eis != nil {
+			eis.PointerAxisDiscrete(axis, steps)
+			return
+		}
 		s.notify("NotifyPointerAxisDiscrete", "ui", axis, steps)
 	}
 }
 
 func (d *Desktop) KeyboardKeycode(code int32, pressed bool) {
 	if s := d.current(); s != nil {
+		if eis := s.getEIS(); eis != nil {
+			eis.KeyboardKeycode(code, pressed)
+			return
+		}
 		s.notify("NotifyKeyboardKeycode", "iu", code, state(pressed))
 	}
 }
 
 func (d *Desktop) KeyboardKeysym(sym int32, pressed bool) {
 	if s := d.current(); s != nil {
+		if eis := s.getEIS(); eis != nil {
+			eis.KeyboardKeysym(sym, pressed)
+			return
+		}
 		s.notify("NotifyKeyboardKeysym", "iu", sym, state(pressed))
 	}
 }
