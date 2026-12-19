@@ -1013,3 +1013,58 @@ func TestViewInvertScroll(t *testing.T) {
 		expectWheel(t, peer.received, 60, -120)
 	})
 }
+
+func TestViewWheelConsumption(t *testing.T) {
+	t.Run("nil_session_declines", func(t *testing.T) {
+		outerCalls := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+				OnWheel: func(e core.WheelEvent) bool {
+					outerCalls++
+					return true
+				},
+				Children: []core.Node{
+					View{
+						TestID: "remote",
+						Style:  core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+					},
+				},
+			}
+		}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+		app.Wheel("id:remote", core.Point{X: 0, Y: 100}, core.Modifiers{})
+		if outerCalls != 1 {
+			t.Fatalf("outer OnWheel calls = %d, want 1", outerCalls)
+		}
+	})
+
+	t.Run("active_session_consumes", func(t *testing.T) {
+		dec := &fakeDecoders{codecs: []string{"h264"}}
+		s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
+
+		outerCalls := 0
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+				OnWheel: func(e core.WheelEvent) bool {
+					outerCalls++
+					return true
+				},
+				Children: []core.Node{
+					View{
+						Session: s,
+						TestID:  "remote",
+						Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
+					},
+				},
+			}
+		}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+
+		app.Wheel("id:remote", core.Point{X: 0, Y: 100}, core.Modifiers{})
+		expectWheel(t, peer.received, 0, -120)
+		if outerCalls != 0 {
+			t.Fatalf("outer OnWheel calls = %d, want 0", outerCalls)
+		}
+	})
+}
