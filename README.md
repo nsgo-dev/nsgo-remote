@@ -24,7 +24,8 @@
 
 - One app: connect from Windows, macOS, Linux and iOS, and share a Windows, macOS or Linux desktop, on GNOME, KDE, X11 or a wlroots compositor such as Hyprland, by turning on its server in settings.
 - Hardware video encoding and decoding, with the cursor drawn by the client.
-- The server's resolution follows the client's window, restored when the session ends.
+- The server's resolution follows the controlling client's window, restored when the session ends.
+- Read-only mode and multi-client sharing: view a screen without sending input or changing its display, lock a server to read-only, or share one screen with multiple viewers at once.
 - No accounts or relays: connect by IP address and port through the VPN or tunnel you already have.
 - The clipboard follows across, text, images and files, both ways or one way as each connection sets, and files of any size go both ways: dropped on or picked in the session to the server's desktop, and sent from the server's tray to the client's downloads.
 - Closing the window keeps the app, and its server, running in the tray.
@@ -36,12 +37,13 @@ Build the packages with [Go](https://go.dev/dl/) 1.27.5 or later: `cd app && go 
 
 ## Use
 
-- **Connect.** Add a connection with a name, the server's IP address and its port, 47100 unless changed, then connect. The server's desktop opens in a window of its own, which can go full screen.
+- **Connect.** Add a connection with a name, IP address and port (47100 unless changed), then connect. Each session opens in its own window and can go full screen.
+- **Read-only viewing.** Enable Read-only on a saved connection to view without sending input, or toggle it in the session bar or View menu whenever the server allows control.
 - **Watch the link.** The session's View menu, Statistics, or Ctrl+Alt+Shift+S (Control+Option+Shift+S on a Mac) shows the round trip, latency, frame rate, bit rate, codec and dropped frames.
-- **Share this computer.** In settings, turn on Allow remote control of this computer, then set the IP address it listens on, such as `0.0.0.0` or your VPN's address; until then it listens on `127.0.0.1`.
-- **Open the port.** Let the server's port through your firewall. On macOS, grant the app Screen Recording and Accessibility when it asks.
+- **Share this computer.** Turn on Allow remote control in settings and set its listen address (such as `0.0.0.0` or your VPN address; default `127.0.0.1`). Enable Read-only mode to share view-only, or Allow multiple connections for concurrent viewers.
+- **Open the port.** Let the server's port through your firewall. On macOS, grant the app Screen Recording, and Accessibility when remote control is enabled, when it asks.
 - **Send files.** Drop files and folders on the session or choose Send files in its bar; they arrive on the server's desktop. The server's tray sends files to the connected client's downloads. Transfers show their progress where they started, with a way to cancel.
-- **Keep it running.** Closing the window keeps the server running in the tray, whose menu names the connected client, disconnects it and quits; Start at sign-in starts the app there.
+- **Keep it running.** Closing the window keeps the server running in the tray, whose menu lists connected clients, disconnects one or all of them, and quits; Start at sign-in starts the app there.
 
 The [requirements](docs/requirements.md) say what the final version holds; planned work is tracked in [GitHub Issues](https://github.com/oneo-me/nsgo-remote/issues).
 

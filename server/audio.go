@@ -78,65 +78,6 @@ var audioRetry atomic.Int64
 
 func init() { audioRetry.Store(int64(2 * time.Second)) }
 
-// sound captures, encodes and sends the system's sound until ctx is done.
-// Sound is a comfort: when it cannot be captured or encoded, the session
-// goes on without it.
-func (s *session) sound(ctx context.Context) {
-	open := s.cfg.AudioEncoder
-	if open == nil {
-		open = NewOpusEncoder
-	}
-	for {
-		enc, err := open()
-		if err != nil {
-			return // no encoder now means none later
-		}
-		s.captureSound(ctx, enc)
-		enc.Close()
-		t := time.NewTimer(time.Duration(audioRetry.Load()))
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-t.C:
-		}
-	}
-}
-
-// captureSound sends what one capture delivers until it fails or ctx is
-// done.
-func (s *session) captureSound(ctx context.Context, enc AudioEncoder) {
-	c, err := s.cfg.Audio.Open()
-	if err != nil {
-		return
-	}
-	defer c.Close()
-	var f audioFramer
-	for {
-		pcm, at, err := c.Read(ctx)
-		if err != nil {
-			return
-		}
-		failed := false
-		f.add(pcm, at, func(frame []float32, at time.Time) {
-			if failed {
-				return
-			}
-			pkt, err := enc.Encode(frame)
-			if err != nil {
-				failed = true
-				return
-			}
-			if len(pkt) > 0 {
-				s.conn.SendAudio(&wire.Audio{Time: s.conn.Clock(at), Data: pkt})
-			}
-		})
-		if failed {
-			return
-		}
-	}
-}
-
 // audioJump is how far a capture's time may stray from the samples counted
 // before the framer takes it as a gap and starts again from it.
 const audioJump = 20 * time.Millisecond

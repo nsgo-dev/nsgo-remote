@@ -1,6 +1,6 @@
 # Requirements
 
-NSGo Remote is a remote desktop for [NSGo](https://github.com/nsgo-dev/nsgo): a Go library and one app on it. Every desktop build of the app is a client and carries the server, which a setting turns on; the server shows its desktop to one client and takes its input over a TCP connection the user's channel carries. Its display follows the client's size while connected.
+NSGo Remote is a remote desktop for [NSGo](https://github.com/nsgo-dev/nsgo): a Go library and one app on it. Every desktop build of the app is a client and carries the server, which a setting turns on; the server shows its desktop to one or more clients, with at most one controlling it, over a TCP connection the user's channel carries. Its display follows a controlling client's size while connected.
 
 ## Problem
 
@@ -8,7 +8,7 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 
 ## Users
 
-- People controlling their own Windows, macOS and Linux machines from a desktop or an iPhone and iPad, over a channel they set up themselves.
+- People controlling or viewing Windows, macOS and Linux machines from a desktop or an iPhone and iPad, over a channel they set up themselves.
 - Developers of NSGo apps embedding a remote session, server or client, through the library.
 
 ## Principles
@@ -28,7 +28,9 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 | Picture | Hardware H.264, HEVC and AV1 encoding and decoding, software where there is none |
 | Cursor | Its shape and position sent apart from the picture and drawn by the client |
 | Input | Keyboard by physical key and by text, mouse, wheel, and touch mapped to the mouse |
-| Display | The server's resolution and scale follow the client's window or screen, and return to the old mode when the session ends |
+| Display | The server's resolution and scale follow the controlling client's window or screen, and return to the old mode when it ends |
+| Read-only | Server-enforced or client-side view-only sessions with no input, display changes, clipboard writes or file uploads |
+| Multi-client | Multiple concurrent clients sharing one server's capture, with at most one controlling session at a time |
 | Multiple displays | Choosing a display, or showing all of them |
 | Exact sizes | A virtual display matching any client size where the system's modes do not |
 | Sound | The server's sound played by the client |
@@ -42,7 +44,6 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 ## Out of scope
 
 - Accounts, discovery, relays, NAT traversal, authentication and encryption: the user's channel provides them.
-- More than one client on a server at a time.
 - A server program or system service of its own: no sign-in screen, UAC secure desktop or machine with nobody signed in.
 - Connecting through commands such as `ssh`; the user's channel forwards or exposes the port instead.
 - Session recording, chat and remote printing.

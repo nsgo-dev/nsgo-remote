@@ -12,7 +12,7 @@ import (
 
 // openSettings opens the settings window, or shows the one already open.
 func openSettings(app *core.Scope, s *hostServer) {
-	height := core.Points(210)
+	height := core.Points(298)
 	if virtualDisplays {
 		height += 44
 	}
@@ -53,6 +53,12 @@ func SettingsView(cx *core.Scope, s *hostServer) core.Node {
 			Checked: s.on, OnChange: func(on bool) { s.setOn(on) }}},
 		addressField(locales.Address(cx), "listen", 0, core.KeyboardURL, host, "127.0.0.1"),
 		addressField(locales.Port(cx), "port", 1, core.KeyboardNumber, port, defaultPort),
+		ui.FormRow{Title: locales.ReadOnly(cx), Control: ui.Switch{
+			TestID: "readOnly", Label: locales.ReadOnly(cx),
+			Checked: s.readOnly, OnChange: func(ro bool) { s.setReadOnly(ro) }}},
+		ui.FormRow{Title: locales.AllowMultiple(cx), Control: ui.Switch{
+			TestID: "allowMultiple", Label: locales.AllowMultiple(cx),
+			Checked: s.allowMultiple, OnChange: func(allow bool) { s.setAllowMultiple(allow) }}},
 	}
 	if virtualDisplays {
 		server = append(server, ui.FormRow{Title: locales.VirtualDisplay(cx), Control: ui.Switch{

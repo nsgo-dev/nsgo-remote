@@ -134,6 +134,54 @@ func Refuse(rwc io.ReadWriteCloser, reason string) error {
 	return err
 }
 
+// Accept runs the server side of the handshake on rwc: it reads the client's
+// Hello, checks for a common protocol version, and calls decide to choose the
+// Hello to reply with or an error to refuse the session with. Returning a
+// non-nil error from decide sends a Bye with err.Error() in place of a Hello,
+// closes rwc, and returns that error.
+func Accept(rwc io.ReadWriteCloser, hb Heartbeats, decide func(remote *Hello) (Hello, error)) (*Conn, *Hello, error) {
+	timer := time.AfterFunc(hb.Timeout, func() { rwc.Close() })
+	r := newFrameReader(rwc)
+	remote, err := readHello(r)
+	if !timer.Stop() {
+		return nil, nil, ErrTimeout
+	}
+	if err != nil {
+		rwc.Close()
+		return nil, nil, err
+	}
+	local := Hello{MinVersion: MinVersion, MaxVersion: MaxVersion}
+	v, ok := version(&local, remote)
+	if !ok {
+		err := &VersionError{
+			Local:  [2]uint16{local.MinVersion, local.MaxVersion},
+			Remote: [2]uint16{remote.MinVersion, remote.MaxVersion},
+		}
+		bt := time.AfterFunc(byeWait, func() { rwc.Close() })
+		_, _ = rwc.Write(appendFrames(nil, TypeHello, marshal(&local)))
+		exchange(rwc, r, &Bye{Reason: err.Error()})
+		bt.Stop()
+		rwc.Close()
+		return nil, nil, err
+	}
+	reply, err := decide(remote)
+	if err != nil {
+		Refuse(rwc, err.Error())
+		return nil, remote, err
+	}
+	reply.MinVersion, reply.MaxVersion = MinVersion, MaxVersion
+	wtimer := time.AfterFunc(hb.Timeout, func() { rwc.Close() })
+	_, err = rwc.Write(appendFrames(nil, TypeHello, marshal(&reply)))
+	if !wtimer.Stop() {
+		return nil, nil, ErrTimeout
+	}
+	if err != nil {
+		rwc.Close()
+		return nil, nil, err
+	}
+	return newConn(rwc, r, hb, v), remote, nil
+}
+
 func newConn(rwc io.ReadWriteCloser, r *frameReader, hb Heartbeats, version uint16) *Conn {
 	c := &Conn{
 		rwc:     rwc,

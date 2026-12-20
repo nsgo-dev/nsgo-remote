@@ -43,7 +43,7 @@ func open(t *testing.T, hb Heartbeats) (client, server *Conn) {
 
 func everyMessage() []Message {
 	return []Message{
-		&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264", "hevc"}, View: View{Width: 2560, Height: 1600, Scale: 2}, Capabilities: CapPointerDelta | CapClipboard | CapFiles},
+		&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264", "hevc"}, View: View{Width: 2560, Height: 1600, Scale: 2}, Capabilities: CapPointerDelta | CapClipboard | CapFiles | CapReadOnly},
 		&Bye{Reason: "closed"},
 		&Heartbeat{Time: 3, Echo: 2, Held: 1},
 		&View{Width: 1920, Height: 1080, Scale: 1.25},
@@ -745,5 +745,67 @@ func TestSlowReaderBoundsTheQueue(t *testing.T) {
 	// One unit is being written and at most one waits.
 	if dropped < 98 {
 		t.Errorf("dropped %d of 100 units on a stalled stream", dropped)
+	}
+}
+
+func TestReadOnlyCapabilityAndAccept(t *testing.T) {
+	if CapReadOnly != 1<<14 {
+		t.Fatalf("CapReadOnly = %#x, want 1<<14", CapReadOnly)
+	}
+	// Round-trip CapReadOnly in Hello.
+	h := &Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264"}, Capabilities: CapReadOnly | CapDisplays}
+	got, err := unmarshal(TypeHello, marshal(h))
+	if err != nil {
+		t.Fatalf("unmarshal Hello with CapReadOnly: %v", err)
+	}
+	if !reflect.DeepEqual(got, h) {
+		t.Errorf("round-trip Hello = %+v, want %+v", got, h)
+	}
+
+	// Accept admits a peer and exchanges CapReadOnly both ways.
+	a, b := net.Pipe()
+	type res struct {
+		c      *Conn
+		remote *Hello
+		err    error
+	}
+	done := make(chan res, 1)
+	go func() {
+		c, remote, err := Accept(b, fast, func(r *Hello) (Hello, error) {
+			return Hello{Codecs: []string{"h264"}, Capabilities: CapReadOnly}, nil
+		})
+		done <- res{c, remote, err}
+	}()
+	cli, srvHello, err := Open(a, Hello{Codecs: []string{"h264"}, Capabilities: CapReadOnly}, fast)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer cli.Close("done")
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("Accept: %v", r.err)
+	}
+	defer r.c.Close("done")
+	if !srvHello.Capabilities.Has(CapReadOnly) || !r.remote.Capabilities.Has(CapReadOnly) {
+		t.Errorf("CapReadOnly not exchanged: server=%#x client=%#x", srvHello.Capabilities, r.remote.Capabilities)
+	}
+
+	// Accept refuses a peer inside decide, delivering ClosedError to Open.
+	a2, b2 := net.Pipe()
+	refuseErr := errors.New("busy")
+	done2 := make(chan error, 1)
+	go func() {
+		_, _, err := Accept(b2, fast, func(r *Hello) (Hello, error) {
+			return Hello{}, refuseErr
+		})
+		done2 <- err
+	}()
+	_, _, err = Open(a2, Hello{Codecs: []string{"h264"}}, fast)
+	var closed *ClosedError
+	if !errors.As(err, &closed) || closed.Reason != refuseErr.Error() {
+		t.Errorf("Open after Accept refusal: %v, want ClosedError(%q)", err, refuseErr.Error())
+	}
+	if err := <-done2; err != refuseErr {
+		t.Errorf("Accept refusal error = %v, want %v", err, refuseErr)
 	}
 }

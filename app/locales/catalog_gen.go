@@ -59,21 +59,23 @@ func For(cx *core.Scope) Messages {
 // its method, for code that calls the messages by name, such as a
 // binding that declares them to another language.
 var Parameters = map[string][]string{
-	"Connecting":       {"name"},
-	"Refused":          {"address"},
-	"NoAnswer":         {"address"},
-	"Unreachable":      {"address", "error_"},
-	"ServerRefused":    {"reason"},
-	"ServerEnded":      {"reason"},
-	"NoSession":        {"error_"},
-	"SessionFailed":    {"error_"},
-	"ConnectedFrom":    {"address"},
-	"SendFilesTo":      {"name"},
-	"TransferProgress": {"done", "total"},
-	"TransferFailed":   {"error_"},
-	"CancelTransfer":   {"name", "percent"},
-	"CodecUndecodable": {"codec"},
-	"CodecUnencodable": {"codec"},
+	"Connecting":        {"name"},
+	"Refused":           {"address"},
+	"NoAnswer":          {"address"},
+	"Unreachable":       {"address", "error_"},
+	"ServerRefused":     {"reason"},
+	"ServerEnded":       {"reason"},
+	"NoSession":         {"error_"},
+	"SessionFailed":     {"error_"},
+	"ConnectedFrom":     {"address"},
+	"SendFilesTo":       {"name"},
+	"TransferProgress":  {"done", "total"},
+	"TransferFailed":    {"error_"},
+	"CancelTransfer":    {"name", "percent"},
+	"CodecUndecodable":  {"codec"},
+	"CodecUnencodable":  {"codec"},
+	"ConnectedReadOnly": {"address"},
+	"ClientReadOnly":    {"address"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -81,22 +83,24 @@ var Parameters = map[string][]string{
 // of the others; a key or a field left out leaves the message to the
 // catalog.
 type Translation struct {
-	Texts            map[string]string
-	Connecting       func(name string) string
-	Refused          func(address string) string
-	NoAnswer         func(address string) string
-	Unreachable      func(address string, error_ string) string
-	ServerRefused    func(reason string) string
-	ServerEnded      func(reason string) string
-	NoSession        func(error_ string) string
-	SessionFailed    func(error_ string) string
-	ConnectedFrom    func(address string) string
-	SendFilesTo      func(name string) string
-	TransferProgress func(done string, total string) string
-	TransferFailed   func(error_ string) string
-	CancelTransfer   func(name string, percent string) string
-	CodecUndecodable func(codec string) string
-	CodecUnencodable func(codec string) string
+	Texts             map[string]string
+	Connecting        func(name string) string
+	Refused           func(address string) string
+	NoAnswer          func(address string) string
+	Unreachable       func(address string, error_ string) string
+	ServerRefused     func(reason string) string
+	ServerEnded       func(reason string) string
+	NoSession         func(error_ string) string
+	SessionFailed     func(error_ string) string
+	ConnectedFrom     func(address string) string
+	SendFilesTo       func(name string) string
+	TransferProgress  func(done string, total string) string
+	TransferFailed    func(error_ string) string
+	CancelTransfer    func(name string, percent string) string
+	CodecUndecodable  func(codec string) string
+	CodecUnencodable  func(codec string) string
+	ConnectedReadOnly func(address string) string
+	ClientReadOnly    func(address string) string
 }
 
 var supplyMu sync.Mutex
@@ -162,6 +166,9 @@ const (
 	textNoCommonCodec
 	textDroppedFrames
 	textSound
+	textReadOnly
+	textAllowMultiple
+	textDisconnectAll
 	numTexts
 )
 
@@ -225,24 +232,27 @@ var keyOfText = [numTexts]string{
 	"noCommonCodec",
 	"droppedFrames",
 	"sound",
+	"readOnly",
+	"allowMultiple",
+	"disconnectAll",
 }
 
 // textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortMatch the window's size with a virtual displayClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecAutomaticThe server and this device have no video codec in common.Dropped framesSound",
+var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortMatch the window's size with a virtual displayClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecAutomaticThe server and this device have no video codec in common.Dropped framesSoundRead-onlyAllow multiple connectionsDisconnect all",
 	[]uint16{
 		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
 		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 46,
 		9, 9, 18, 20, 3, 16, 16, 16, 10, 13, 13, 4, 6, 10, 7, 12,
-		10, 7, 10, 8, 5, 9, 57, 14, 5,
+		10, 7, 10, 8, 5, 9, 57, 14, 5, 9, 26, 14,
 	})
 
 // textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口用虚拟显示器匹配窗口大小剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码自动服务端和本设备没有共同支持的视频编码。丢帧声音",
+var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口用虚拟显示器匹配窗口大小剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码自动服务端和本设备没有共同支持的视频编码。丢帧声音只读允许多个连接全部断开",
 	[]uint16{
 		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
 		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 36,
 		9, 6, 21, 21, 6, 15, 18, 18, 12, 15, 12, 6, 6, 12, 9, 15,
-		12, 6, 6, 6, 6, 6, 57, 6, 6,
+		12, 6, 6, 6, 6, 6, 57, 6, 6, 6, 18, 12,
 	})
 
 // texts returns the messages without arguments in lang, nil for a
@@ -330,6 +340,8 @@ func init() {
 		i18n.MessageSpec{Key: "cancelTransfer", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}, {Name: "percent", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "codecUndecodable", Params: []i18n.Param{{Name: "codec", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "codecUnencodable", Params: []i18n.Param{{Name: "codec", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "connectedReadOnly", Params: []i18n.Param{{Name: "address", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "clientReadOnly", Params: []i18n.Param{{Name: "address", Kind: i18n.ParamString}}},
 	)
 }
 
@@ -407,6 +419,12 @@ func Supply(lang string, t Translation) {
 	}
 	if t.CodecUnencodable != nil {
 		s.CodecUnencodable = t.CodecUnencodable
+	}
+	if t.ConnectedReadOnly != nil {
+		s.ConnectedReadOnly = t.ConnectedReadOnly
+	}
+	if t.ClientReadOnly != nil {
+		s.ClientReadOnly = t.ClientReadOnly
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -1499,3 +1517,122 @@ func Sound(cx *core.Scope) string { return textFor(cx, textSound) }
 
 // Sound is the package's Sound in the language of msgs.
 func (msgs Messages) Sound() string { return msgs.text(textSound) }
+
+// ReadOnly says "Read-only"
+// in the language the app shows under cx.
+//
+// Read-only mode where no keyboard, mouse, clipboard or file writes reach the server.
+func ReadOnly(cx *core.Scope) string { return textFor(cx, textReadOnly) }
+
+// ReadOnly is the package's ReadOnly in the language of msgs.
+func (msgs Messages) ReadOnly() string { return msgs.text(textReadOnly) }
+
+// AllowMultiple says "Allow multiple connections"
+// in the language the app shows under cx.
+//
+// A server setting allowing multiple clients to view concurrently, with at most one controlling.
+func AllowMultiple(cx *core.Scope) string { return textFor(cx, textAllowMultiple) }
+
+// AllowMultiple is the package's AllowMultiple in the language of msgs.
+func (msgs Messages) AllowMultiple() string { return msgs.text(textAllowMultiple) }
+
+// ConnectedReadOnly says "Connected: {address} (read-only)"
+// in the language the app shows under cx.
+//
+// A tray menu item showing a connected read-only client's address.
+func ConnectedReadOnly(cx *core.Scope, address string) string {
+	return For(cx).ConnectedReadOnly(address)
+}
+
+// ConnectedReadOnly is the package's ConnectedReadOnly in the language of msgs.
+func (msgs Messages) ConnectedReadOnly(address string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ConnectedReadOnly(address))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "connectedReadOnly", address); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].ConnectedReadOnly; f != nil {
+					return f(address)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "connectedReadOnly", address); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].ConnectedReadOnly; f != nil {
+					return f(address)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Connected: " + msgs.arg(address) + " (read-only)"
+		case "zh-Hans":
+			return "已连接：" + address + "（只读）"
+		}
+	}
+}
+
+// ClientReadOnly says "{address} (read-only)"
+// in the language the app shows under cx.
+//
+// A client's address with a read-only indicator in a multi-client tray menu.
+func ClientReadOnly(cx *core.Scope, address string) string { return For(cx).ClientReadOnly(address) }
+
+// ClientReadOnly is the package's ClientReadOnly in the language of msgs.
+func (msgs Messages) ClientReadOnly(address string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.ClientReadOnly(address))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "clientReadOnly", address); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].ClientReadOnly; f != nil {
+					return f(address)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "clientReadOnly", address); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].ClientReadOnly; f != nil {
+					return f(address)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(address) + " (read-only)"
+		case "zh-Hans":
+			return address + "（只读）"
+		}
+	}
+}
+
+// DisconnectAll says "Disconnect all"
+// in the language the app shows under cx.
+//
+// A tray menu item ending every active client session.
+func DisconnectAll(cx *core.Scope) string { return textFor(cx, textDisconnectAll) }
+
+// DisconnectAll is the package's DisconnectAll in the language of msgs.
+func (msgs Messages) DisconnectAll() string { return msgs.text(textDisconnectAll) }

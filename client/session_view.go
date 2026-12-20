@@ -132,10 +132,14 @@ type SessionView struct {
 	NoAudio bool
 	// Muted, when set and returning true, silences the sound while the
 	// session lasts, as the session's SetMuted does.
-	Muted  func() bool
-	Style  core.Style
-	Class  string
-	TestID string
+	Muted func() bool
+	// ReadOnly, when set and returning true, runs the session read-only:
+	// when true before connecting, the handshake announces CapReadOnly; while
+	// connected on a controllable session, it toggles local read-only mode.
+	ReadOnly func() bool
+	Style    core.Style
+	Class    string
+	TestID   string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -290,6 +294,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			ReceiveDir:     v.ReceiveDir,
 			NoReceiveFiles: v.NoReceiveFiles,
 			NoAudio:        v.NoAudio,
+			ReadOnly:       v.ReadOnly != nil && core.Untracked(cx, v.ReadOnly),
 		}
 		if v.OnTransfer != nil {
 			cfg.OnTransfer = func(t Transfer) {
@@ -391,6 +396,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						Session:      s,
 						PictureScale: v.PictureScale,
 						InvertScroll: v.InvertScroll,
+						ReadOnly:     v.ReadOnly,
 						Shortcuts:    v.Shortcuts,
 						TestID:       "session",
 						Style:        core.Style{FlexGrow: 1},

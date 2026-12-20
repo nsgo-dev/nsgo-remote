@@ -110,7 +110,13 @@ type Config struct {
 	NoAudio bool
 	// AudioDecoder, when set, opens the sound's decoder in place of
 	// NewOpusDecoder.
-	AudioDecoder  func() (AudioDecoder, error)
+	AudioDecoder func() (AudioDecoder, error)
+	// ReadOnly connects in read-only mode: the client announces CapReadOnly,
+	// sends a zero View so older servers do not resize their display, omits
+	// CapFiles, and disables client-to-server clipboard sending while keeping
+	// server-to-client clipboard and file reception controlled by Clipboard,
+	// NoClipboard, and NoReceiveFiles.
+	ReadOnly      bool
 	Width, Height int
 	Scale         float64
 }
@@ -166,15 +172,16 @@ func offer(d Decoders, forced string) ([]string, error) {
 
 // Session is a session with a server.
 type Session struct {
-	cfg     Config
-	conn    *wire.Conn
-	codec   string
-	caps    wire.Capabilities
-	frames  frameStore
-	stats   statsTracker
-	closing atomic.Bool
-	done    chan struct{}
-	err     error
+	cfg      Config
+	conn     *wire.Conn
+	codec    string
+	caps     wire.Capabilities
+	readOnly atomic.Bool
+	frames   frameStore
+	stats    statsTracker
+	closing  atomic.Bool
+	done     chan struct{}
+	err      error
 
 	files *transfer.Manager
 	clip  *transfer.ClipboardSync
@@ -201,11 +208,24 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	}
 	hello := wire.Hello{
 		Codecs:       codecs,
-		View:         wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)},
-		Capabilities: wire.CapFiles | wire.CapDisplays,
+		Capabilities: wire.CapDisplays,
+	}
+	if cfg.ReadOnly {
+		hello.Capabilities |= wire.CapReadOnly
+	} else {
+		hello.View = wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)}
+		hello.Capabilities |= wire.CapFiles
 	}
 	if cfg.NoClipboard {
 		cfg.Clipboard = ClipboardOff
+	}
+	if cfg.ReadOnly {
+		switch cfg.Clipboard {
+		case ClipboardBoth:
+			cfg.Clipboard = ClipboardServerToClient
+		case ClipboardClientToServer:
+			cfg.Clipboard = ClipboardOff
+		}
 	}
 	switch cfg.Clipboard {
 	case ClipboardBoth, ClipboardServerToClient:
@@ -234,12 +254,37 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		return nil, err
 	}
 	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{})}
+	if !s.CanControl() {
+		s.readOnly.Store(true)
+	}
 	if !cfg.NoAudio {
 		s.audio = newAudioPlayer(cfg.AudioDecoder)
 	}
 	s.startTransfers(hello.Capabilities)
 	go s.receive()
 	return s, nil
+}
+
+// ServerReadOnly reports whether the server announced CapReadOnly in its
+// handshake, enforcing read-only mode for this session.
+func (s *Session) ServerReadOnly() bool { return s.caps.Has(wire.CapReadOnly) }
+
+// CanControl reports whether this session may send control input: true only
+// when neither end negotiated CapReadOnly at handshake.
+func (s *Session) CanControl() bool { return !s.cfg.ReadOnly && !s.caps.Has(wire.CapReadOnly) }
+
+// ReadOnly reports whether the session is currently read-only, either because
+// control was not negotiated at handshake or local read-only mode is enabled.
+func (s *Session) ReadOnly() bool { return !s.CanControl() || s.readOnly.Load() }
+
+// SetReadOnly toggles local read-only mode at runtime. Enabling control
+// (ro == false) when CanControl is false returns errors.ErrUnsupported.
+func (s *Session) SetReadOnly(ro bool) error {
+	if !ro && !s.CanControl() {
+		return errors.ErrUnsupported
+	}
+	s.readOnly.Store(ro)
+	return nil
 }
 
 // Codec is the codec the picture comes in.
@@ -273,33 +318,50 @@ func (s *Session) Close() error {
 }
 
 // Resize tells the server the view's size in physical pixels and its scale,
-// once a resize settles.
+// once a resize settles. It does not send while ReadOnly is true.
 func (s *Session) Resize(width, height int, scale float64) error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
 	return s.conn.Send(&wire.View{Width: uint32(width), Height: uint32(height), Scale: float32(scale)})
 }
 
 // Key presses or releases a key by its USB HID usage on the keyboard page.
 func (s *Session) Key(usage uint16, down bool) error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
 	return s.conn.Send(&wire.Key{Usage: usage, Down: down})
 }
 
 // Text sends typed text.
-func (s *Session) Text(text string) error { return s.conn.Send(&wire.Text{Text: text}) }
+func (s *Session) Text(text string) error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
+	return s.conn.Send(&wire.Text{Text: text})
+}
 
 // Pointer moves the pointer to a position in the picture's pixels with
 // buttons pressed.
 func (s *Session) Pointer(x, y int, buttons Buttons) error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
 	return s.conn.Send(&wire.Pointer{X: int32(x), Y: int32(y), Buttons: wire.Buttons(buttons)})
 }
 
-// CanPointerDelta reports whether the server takes PointerDelta.
-func (s *Session) CanPointerDelta() bool { return s.caps&wire.CapPointerDelta != 0 }
+// CanPointerDelta reports whether the server takes PointerDelta and the
+// session is not read-only.
+func (s *Session) CanPointerDelta() bool {
+	return !s.ReadOnly() && s.caps&wire.CapPointerDelta != 0
+}
 
 // PointerDelta moves the pointer by dx and dy, right and down, as a mouse
 // counting that many does, with buttons pressed after the move: what a game
 // that hides the cursor and warps it back reads. Deltas waiting to be sent
 // add up rather than replace each other. It returns errors.ErrUnsupported
-// when the server does not take them.
+// when the server does not take them or the session is read-only.
 func (s *Session) PointerDelta(dx, dy int, buttons Buttons) error {
 	if !s.CanPointerDelta() {
 		return errors.ErrUnsupported
@@ -310,17 +372,26 @@ func (s *Session) PointerDelta(dx, dy int, buttons Buttons) error {
 // Wheel scrolls by 120ths of a notch: a positive dy up, as a wheel turned
 // away from the user, and a positive dx right.
 func (s *Session) Wheel(dx, dy int) error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
 	return s.conn.Send(&wire.Wheel{DX: int32(dx), DY: int32(dy)})
 }
 
 // SendSAS asks the server to send the Secure Attention Sequence (Ctrl+Alt+Del).
 func (s *Session) SendSAS() error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
 	return s.conn.Send(&wire.SAS{})
 }
 
 // Authenticate replies to the server's AuthRequest with credentials. Passing
 // empty username and password cancels authentication.
 func (s *Session) Authenticate(username, password string) error {
+	if s.ReadOnly() {
+		return errors.ErrUnsupported
+	}
 	return s.conn.Send(&wire.AuthResponse{Username: username, Password: password})
 }
 

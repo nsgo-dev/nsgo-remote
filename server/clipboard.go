@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/oneo-me/nsgo-remote/internal/transfer"
@@ -90,29 +91,199 @@ func transferOf(p transfer.Progress) Transfer {
 // count.
 var clipboardPoll = 250 * time.Millisecond
 
-// caps returns the features cfg offers the client.
-func (cfg *Config) caps() wire.Capabilities {
+// caps returns the features cfg offers the client for a session with readOnly.
+func (cfg *Config) caps(readOnly bool) wire.Capabilities {
 	var caps wire.Capabilities
 	if cfg.Clipboard != nil {
 		caps |= wire.CapClipboard
+		if readOnly {
+			caps |= wire.CapClipboardSendOnly
+		}
 	}
-	if cfg.Files != nil && cfg.Files.DropDir != nil {
+	if !readOnly && cfg.Files != nil && cfg.Files.DropDir != nil {
 		caps |= wire.CapFiles
 	}
 	return caps
 }
 
+type clipboardSub struct {
+	follow  bool
+	initial bool
+}
+
+type clipboardApply struct {
+	from    *session
+	content transfer.Content
+}
+
+// clipboardHub serializes all calls to server.Clipboard on a single goroutine
+// across concurrent sessions, polling local changes once and fanning them out
+// to every attached session that takes server clipboard updates.
+type clipboardHub struct {
+	cb Clipboard
+
+	mu      sync.Mutex
+	subs    map[*session]*clipboardSub
+	hasLast bool
+	last    transfer.Content
+	applyCh chan clipboardApply
+	running bool
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+func newClipboardHub(cb Clipboard) *clipboardHub {
+	return &clipboardHub{
+		cb:      cb,
+		subs:    map[*session]*clipboardSub{},
+		applyCh: make(chan clipboardApply, 1),
+	}
+}
+
+func (h *clipboardHub) attach(s *session, follow bool) {
+	h.mu.Lock()
+	for !h.running && h.done != nil {
+		done := h.done
+		h.mu.Unlock()
+		<-done
+		h.mu.Lock()
+	}
+	sub := &clipboardSub{follow: follow, initial: true}
+	h.subs[s] = sub
+	if h.running {
+		if follow && h.hasLast && !h.last.Empty() {
+			s.clip.Changed(h.last, true)
+			sub.initial = false
+		}
+	} else {
+		h.hasLast = false
+		h.last = transfer.Content{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		h.running = true
+		h.cancel = cancel
+		h.done = done
+		go h.run(ctx, done)
+	}
+	h.mu.Unlock()
+}
+
+func (h *clipboardHub) detach(s *session) {
+	h.mu.Lock()
+	delete(h.subs, s)
+	empty := len(h.subs) == 0
+	var cancel context.CancelFunc
+	var done chan struct{}
+	if empty && h.running {
+		cancel, done = h.cancel, h.done
+		h.running = false
+		h.cancel = nil
+	}
+	h.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+func (h *clipboardHub) apply(from *session, c transfer.Content) {
+	if from.readOnly {
+		return
+	}
+	for {
+		select {
+		case h.applyCh <- clipboardApply{from: from, content: c}:
+			return
+		default:
+			select {
+			case <-h.applyCh:
+			default:
+			}
+		}
+	}
+}
+
+func (h *clipboardHub) run(ctx context.Context, done chan struct{}) {
+	defer func() {
+		h.mu.Lock()
+		if h.done == done {
+			h.running = false
+			h.cancel = nil
+			h.done = nil
+		}
+		h.mu.Unlock()
+		close(done)
+	}()
+
+	ticker := time.NewTicker(clipboardPoll)
+	defer ticker.Stop()
+
+	lastCount, known := int64(0), false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case req := <-h.applyCh:
+			if h.cb.Write(ClipboardContent(req.content)) == nil {
+				lastCount, known = h.cb.ChangeCount()
+				h.mu.Lock()
+				h.last, h.hasLast = req.content, true
+				for s, sub := range h.subs {
+					sub.initial = false
+					if s != req.from && sub.follow && s.clip != nil {
+						s.clip.Changed(req.content, false)
+					}
+				}
+				h.mu.Unlock()
+			}
+		case <-ticker.C:
+			h.mu.Lock()
+			anyFollow := false
+			for _, sub := range h.subs {
+				if sub.follow {
+					anyFollow = true
+					break
+				}
+			}
+			h.mu.Unlock()
+			if !anyFollow {
+				continue
+			}
+			n, ok := h.cb.ChangeCount()
+			if !ok || (known && n == lastCount) {
+				continue
+			}
+			c, err := h.cb.Read()
+			if err != nil {
+				continue
+			}
+			lastCount, known = n, true
+			content := transfer.Content(c)
+			h.mu.Lock()
+			h.last, h.hasLast = content, true
+			for s, sub := range h.subs {
+				if sub.follow && s.clip != nil {
+					s.clip.Changed(content, sub.initial)
+					sub.initial = false
+				}
+			}
+			h.mu.Unlock()
+		}
+	}
+}
+
 // startTransfers starts the session's transfers and clipboard for the
 // features both ends take.
-func (s *session) startTransfers(ctx context.Context, peer wire.Capabilities) {
-	both := s.cfg.caps() & peer
+func (s *session) startTransfers(peer wire.Capabilities) {
+	both := s.cfg.caps(s.readOnly) & peer
 	if both == 0 && !peer.Has(wire.CapServerFiles) {
 		return
 	}
 	var opts transfer.Options
 	if f := s.cfg.Files; f != nil {
 		opts.TempDir, opts.Adjust = f.TempDir, f.Adjust
-		if both.Has(wire.CapFiles) {
+		if !s.readOnly && both.Has(wire.CapFiles) {
 			opts.DropDir = f.DropDir
 		}
 	}
@@ -120,97 +291,87 @@ func (s *session) startTransfers(ctx context.Context, peer wire.Capabilities) {
 		opts.OnProgress = func(p transfer.Progress) { s.cfg.OnTransfer(transferOf(p)) }
 	}
 	// The client numbers its transfers from 1.
-	s.files = transfer.New(s.conn, opts, 2)
-	if !both.Has(wire.CapClipboard) {
+	m := transfer.New(s.conn, opts, 2)
+	s.srv.mu.Lock()
+	s.files = m
+	s.srv.mu.Unlock()
+	if !both.Has(wire.CapClipboard) || s.srv.clip == nil {
 		return
 	}
-	apply := make(chan transfer.Content, 1)
 	// A client keeping its clipboard one way takes none of this end's.
 	noSend := s.peer.Has(wire.CapClipboardSendOnly)
-	s.clip = transfer.NewClipboardSync(s.files, transfer.ClipboardOptions{
-		NoSend: noSend,
+	// A read-only session never writes to the server's clipboard.
+	noReceive := s.readOnly
+	s.clip = transfer.NewClipboardSync(m, transfer.ClipboardOptions{
+		NoSend:    noSend,
+		NoReceive: noReceive,
 		Apply: func(c transfer.Content) {
-			select {
-			case <-apply:
-			default:
-			}
-			apply <- c
+			s.srv.clip.apply(s, c)
 		},
 	})
-	s.clipDone = make(chan struct{})
-	go s.clipboard(ctx, apply, !noSend)
-}
-
-// clipboard writes what the client sends to the session's clipboard and,
-// with follow, follows the clipboard, from one goroutine.
-func (s *session) clipboard(ctx context.Context, apply <-chan transfer.Content, follow bool) {
-	defer close(s.clipDone)
-	cb := s.cfg.Clipboard
-	var tick <-chan time.Time
-	if follow {
-		ticker := time.NewTicker(clipboardPoll)
-		defer ticker.Stop()
-		tick = ticker.C
-	}
-	last, known := int64(0), false
-	initial := true
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case c := <-apply:
-			if cb.Write(ClipboardContent(c)) == nil {
-				last, known = cb.ChangeCount()
-				initial = false
-			}
-		case <-tick:
-			n, ok := cb.ChangeCount()
-			if !ok || (known && n == last) {
-				continue
-			}
-			c, err := cb.Read()
-			if err != nil {
-				continue
-			}
-			last, known = n, true
-			s.clip.Changed(transfer.Content(c), initial)
-			initial = false
-		}
-	}
+	s.clipAttached = true
+	s.srv.clip.attach(s, !noSend)
 }
 
 // CanSendFiles reports whether a session runs whose client takes files
 // sent with SendFiles.
 func (s *Server) CanSendFiles() bool {
-	ss := s.cur.Load()
-	return ss != nil && ss.files != nil && ss.peer.Has(wire.CapServerFiles)
+	return s.fileSession() != nil
+}
+
+// fileSession returns the controlling session if it accepts server files, or
+// the first active session that does.
+func (s *Server) fileSession() *session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.controller != nil && s.controller.files != nil && s.controller.peer.Has(wire.CapServerFiles) {
+		return s.controller
+	}
+	for _, ss := range s.sessions {
+		if ss.files != nil && ss.peer.Has(wire.CapServerFiles) {
+			return ss
+		}
+	}
+	return nil
 }
 
 // SendFiles sends the local files and folders at paths, folders with
-// everything below them, to the running session's client, which puts them
-// in its folder of received files, its user's downloads unless it says
-// otherwise, beside what is there. It returns the transfer's ID at once;
-// Config.OnTransfer hears its progress and how it ends, and CancelTransfer
-// stops it. Ending the session cancels it, and the client removes what it
-// wrote.
+// everything below them, to an active session's client (preferring the
+// controlling session), which puts them in its folder of received files, its
+// user's downloads unless it says otherwise, beside what is there. It returns
+// the transfer's ID at once; Config.OnTransfer hears its progress and how it
+// ends, and CancelTransfer stops it. Ending the session cancels it, and the
+// client removes what it wrote.
 func (s *Server) SendFiles(paths []string) (uint32, error) {
-	ss := s.cur.Load()
-	switch {
-	case ss == nil:
+	s.mu.Lock()
+	hasAny := len(s.sessions) > 0
+	s.mu.Unlock()
+	if !hasAny {
 		return 0, ErrNoSession
-	case ss.files == nil || !ss.peer.Has(wire.CapServerFiles):
+	}
+	ss := s.fileSession()
+	if ss == nil {
 		return 0, ErrNoFileReceive
-	case len(paths) == 0:
+	}
+	if len(paths) == 0 {
 		return 0, errors.New("server: no files to send")
 	}
 	return ss.files.Send(context.Background(), wire.FileDrop, paths, nil), nil
 }
 
-// CancelTransfer stops transfer id of the running session either way, and
+// CancelTransfer stops transfer id on any active session either way, and
 // the end receiving it removes what it wrote.
 func (s *Server) CancelTransfer(id uint32) {
-	if ss := s.cur.Load(); ss != nil && ss.files != nil {
-		ss.files.Cancel(id)
+	s.mu.Lock()
+	var targets []*transfer.Manager
+	for _, ss := range s.sessions {
+		if ss.files != nil {
+			targets = append(targets, ss.files)
+		}
+	}
+	s.mu.Unlock()
+	for _, m := range targets {
+		m.Cancel(id)
 	}
 }
 
@@ -226,13 +387,18 @@ func (s *session) handleTransfer(m wire.Message) {
 
 // stopTransfers ends the session's transfers once it stopped receiving.
 func (s *session) stopTransfers() {
-	if s.clipDone != nil {
-		<-s.clipDone
+	if s.clipAttached {
+		s.srv.clip.detach(s)
+		s.clipAttached = false
 	}
 	if s.clip != nil {
 		s.clip.Close()
 	}
-	if s.files != nil {
-		s.files.Close()
+	s.srv.mu.Lock()
+	files := s.files
+	s.files = nil
+	s.srv.mu.Unlock()
+	if files != nil {
+		files.Close()
 	}
 }

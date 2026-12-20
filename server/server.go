@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -220,6 +221,27 @@ type Config struct {
 	// AudioEncoder, when set, opens the sound's encoder in place of
 	// NewOpusEncoder.
 	AudioEncoder func() (AudioEncoder, error)
+	// ReadOnly enforces read-only mode for sessions served via Serve: the
+	// server announces CapReadOnly, omits CapPointerDelta and CapFiles,
+	// ignores input and display-follow requests, and rejects client file
+	// drops and clipboard writes.
+	ReadOnly bool
+	// MaxSessions bounds how many sessions may run concurrently: 0 defaults
+	// to 1, positive values allow up to MaxSessions concurrent sessions, and
+	// negative values allow unlimited concurrent sessions. At most one
+	// non-read-only (controlling) session may be active at a time.
+	MaxSessions int
+}
+
+// SessionOptions configures a single session served by Server.ServeWith.
+type SessionOptions struct {
+	// ReadOnly enforces read-only mode for this session regardless of
+	// Config.ReadOnly or what the client announces.
+	ReadOnly bool
+	// OnStart, when set, is called once the handshake and codec negotiation
+	// succeed and the session is attached to the server's media hubs,
+	// reporting its effective read-only state.
+	OnStart func(readOnly bool)
 }
 
 type (
@@ -238,30 +260,63 @@ var (
 	ErrTimeout = wire.ErrTimeout
 )
 
-// Server serves one client at a time.
+// Server serves client sessions over caller-provided byte streams.
 type Server struct {
-	cfg  Config
-	busy atomic.Bool
-	// cur is the running session once its transfers started.
-	cur atomic.Pointer[session]
+	cfg Config
+
+	mu         sync.Mutex
+	sessions   []*session
+	controller *session
+
+	capture *captureHub
+	cursor  *cursorHub
+	audio   *audioHub
+	clip    *clipboardHub
+
+	// dispMu guards the display shown, the controlling session's last view,
+	// and the display list subscribers.
+	dispMu       sync.Mutex
+	shown        string
+	hostSelected bool
+	ctrlView     wire.View
+	dispActive   int
+	dispSubs     map[*session]*wire.DisplayList
+	dispRunning  bool
+	dispCancel   context.CancelFunc
+	dispDone     chan struct{}
 }
 
 // New returns a server on cfg.
-func New(cfg Config) *Server { return &Server{cfg: cfg} }
-
-// Serve runs a session on stream until either end closes it, the stream
-// breaks, the client misses its heartbeats or ctx is done, then restores the
-// display. It refuses a stream with ErrBusy while another session runs. It
-// returns nil when the client closed the session, and closes stream.
-func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err error) {
-	if !s.busy.CompareAndSwap(false, true) {
-		wire.Refuse(stream, ErrBusy.Error())
-		return ErrBusy
+func New(cfg Config) *Server {
+	s := &Server{
+		cfg:      cfg,
+		capture:  newCaptureHub(cfg.Capturer, cfg.Encoders),
+		dispSubs: map[*session]*wire.DisplayList{},
 	}
-	defer s.busy.Store(false)
-	codecs := s.cfg.Encoders.Codecs()
-	caps := s.cfg.caps()
-	if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
+	if cfg.Cursor != nil {
+		s.cursor = newCursorHub(cfg.Cursor)
+	}
+	if cfg.Audio != nil {
+		s.audio = newAudioHub(cfg.Audio, cfg.AudioEncoder)
+	}
+	if cfg.Clipboard != nil {
+		s.clip = newClipboardHub(cfg.Clipboard)
+	}
+	return s
+}
+
+func (s *Server) maxSessions() int {
+	if s.cfg.MaxSessions == 0 {
+		return 1
+	}
+	return s.cfg.MaxSessions
+}
+
+func (s *Server) helloCaps(readOnly bool) wire.Capabilities {
+	caps := s.cfg.caps(readOnly)
+	if readOnly {
+		caps |= wire.CapReadOnly
+	} else if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
 		caps |= wire.CapPointerDelta
 	}
 	if s.cfg.Displays != nil {
@@ -270,34 +325,166 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) (err erro
 	if s.cfg.Audio != nil {
 		caps |= wire.CapAudio
 	}
-	conn, hello, err := wire.Open(stream, wire.Hello{Codecs: codecs, Capabilities: caps}, wire.DefaultHeartbeats)
+	return caps
+}
+
+func (s *Server) hasController() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.controller != nil
+}
+
+func (s *Server) sessionCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions)
+}
+
+func (s *Server) removeSession(ss *session) {
+	s.mu.Lock()
+	if i := slices.Index(s.sessions, ss); i >= 0 {
+		s.sessions = slices.Delete(s.sessions, i, i+1)
+	}
+	if s.controller == ss {
+		s.controller = nil
+	}
+	s.mu.Unlock()
+}
+
+// Serve runs a session on stream until either end closes it, the stream
+// breaks, the client misses its heartbeats or ctx is done, then restores the
+// display if this was a controlling session. It delegates to ServeWith using
+// Config.ReadOnly.
+func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) error {
+	return s.ServeWith(ctx, stream, SessionOptions{ReadOnly: s.cfg.ReadOnly})
+}
+
+// ServeWith runs a session on stream with per-session options. It refuses a
+// stream with ErrBusy when the session limit is reached or when another
+// non-read-only session is already active. It returns nil when the client
+// closed the session, and closes stream.
+func (s *Server) ServeWith(ctx context.Context, stream io.ReadWriteCloser, opts SessionOptions) (err error) {
+	limit := s.maxSessions()
+	s.mu.Lock()
+	full := limit > 0 && len(s.sessions) >= limit
+	s.mu.Unlock()
+	if full {
+		wire.Refuse(stream, ErrBusy.Error())
+		return ErrBusy
+	}
+
+	codecs := s.cfg.Encoders.Codecs()
+	caps := s.helloCaps(opts.ReadOnly)
+
+	var ss *session
+	var admitted bool
+	conn, hello, err := wire.Accept(stream, wire.DefaultHeartbeats, func(remote *wire.Hello) (wire.Hello, error) {
+		effectiveRO := opts.ReadOnly || remote.Capabilities.Has(wire.CapReadOnly)
+		s.mu.Lock()
+		if limit > 0 && len(s.sessions) >= limit {
+			s.mu.Unlock()
+			return wire.Hello{}, ErrBusy
+		}
+		if !effectiveRO && s.controller != nil {
+			s.mu.Unlock()
+			return wire.Hello{}, ErrBusy
+		}
+		ss = &session{srv: s, cfg: &s.cfg, peer: remote.Capabilities, readOnly: effectiveRO, onStart: opts.OnStart}
+		s.sessions = append(s.sessions, ss)
+		if !effectiveRO {
+			s.controller = ss
+		}
+		admitted = true
+		s.mu.Unlock()
+		return wire.Hello{Codecs: codecs, Capabilities: caps}, nil
+	})
 	if err != nil {
+		if admitted {
+			s.removeSession(ss)
+		}
 		return err
 	}
 	defer func() {
-		if rerr := s.cfg.Display.Restore(); rerr != nil {
-			err = errors.Join(err, rerr)
+		s.removeSession(ss)
+		if !ss.readOnly {
+			s.dispMu.Lock()
+			s.ctrlView = wire.View{}
+			var rerr error
+			if s.cfg.Display != nil {
+				rerr = s.cfg.Display.Restore()
+			}
+			s.dispMu.Unlock()
+			if rerr != nil {
+				err = errors.Join(err, rerr)
+			}
 		}
 	}()
+
 	codec, ok := wire.ChooseCodec(codecs, hello.Codecs)
 	if !ok {
 		conn.Close(ErrNoCodec.Error())
 		return ErrNoCodec
 	}
-	ss := &session{srv: s, cfg: &s.cfg, conn: conn, codec: codec, peer: hello.Capabilities}
+	ss.conn = conn
+	ss.codec = codec
 	return ss.run(ctx, hello.View)
+}
+
+// Displays returns the server's displays, or errors.ErrUnsupported when the
+// server has no Displays backend.
+func (s *Server) Displays() ([]DisplayInfo, error) {
+	if s.cfg.Displays == nil {
+		return nil, errors.ErrUnsupported
+	}
+	return s.cfg.Displays.Displays()
+}
+
+// SelectDisplay switches the display shown by the server (an ID from Displays,
+// "" for the primary display, or AllDisplays), restores and re-follows if a
+// controlling session is active, broadcasts the updated DisplayList to all
+// CapDisplays sessions, and forces a keyframe for all active sessions.
+func (s *Server) SelectDisplay(id string) error {
+	if s.cfg.Displays == nil {
+		return errors.ErrUnsupported
+	}
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	list, err := s.cfg.Displays.Displays()
+	if err != nil {
+		return err
+	}
+	shown := cmp.Or(s.shown, primaryOf(list))
+	target := cmp.Or(id, primaryOf(list))
+	if target != shown || s.dispActive == 0 {
+		if err := s.cfg.Displays.Show(id); err != nil {
+			return err
+		}
+		hasCtrl := s.hasController()
+		if hasCtrl && s.cfg.Display != nil {
+			s.cfg.Display.Restore()
+		}
+		s.shown = target
+		if s.dispActive == 0 {
+			s.hostSelected = true
+		}
+		if hasCtrl {
+			s.followShownLocked()
+		}
+		s.capture.requestKeyframeAll()
+		s.broadcastDisplaysLocked(true)
+	}
+	return nil
 }
 
 // session is one client's session.
 type session struct {
-	srv   *Server
-	cfg   *Config
-	conn  *wire.Conn
-	codec string
-	peer  wire.Capabilities // the client's features
-	// keyframe asks the encoder for a keyframe: the client asked, or the
-	// send queue dropped a unit the next ones would reference.
-	keyframe atomic.Bool
+	srv      *Server
+	cfg      *Config
+	conn     *wire.Conn
+	codec    string
+	peer     wire.Capabilities // the client's features
+	readOnly bool
+	onStart  func(readOnly bool)
 
 	endOnce sync.Once
 	err     error
@@ -307,16 +494,9 @@ type session struct {
 	authMu     sync.Mutex
 	authWait   chan wire.AuthResponse
 
-	files    *transfer.Manager
-	clip     *transfer.ClipboardSync
-	clipDone chan struct{}
-
-	// dispMu guards the display shown, by ID or AllDisplays with "" for
-	// the primary one, the last view and the last display list sent.
-	dispMu sync.Mutex
-	shown  string
-	view   wire.View
-	sent   *wire.DisplayList
+	files        *transfer.Manager
+	clip         *transfer.ClipboardSync
+	clipAttached bool
 }
 
 // end ends the session with err, unless it has already ended.
@@ -371,27 +551,25 @@ func (s *session) requestAuth(ctx context.Context, req AuthRequest) (string, str
 func (s *session) run(parent context.Context, view wire.View) error {
 	ctx, cancel := context.WithCancel(parent)
 	s.cancel = cancel
-	s.setAuthRequester(s.requestAuth)
-	defer s.setAuthRequester(nil)
-	s.startTransfers(ctx, s.peer)
-	s.srv.cur.Store(s)
-	if s.cfg.Displays != nil {
-		// A session starts on the primary display, whatever the last one
-		// showed.
-		s.cfg.Displays.Show("")
+	if !s.readOnly {
+		s.setAuthRequester(s.requestAuth)
+		defer s.setAuthRequester(nil)
+	}
+	s.startTransfers(s.peer)
+	s.srv.attachDisplay(s)
+	s.srv.capture.attach(s)
+	if s.srv.cursor != nil {
+		s.srv.cursor.attach(s)
+	}
+	audioAttached := s.srv.audio != nil && s.peer.Has(wire.CapAudio)
+	if audioAttached {
+		s.srv.audio.attach(s)
+	}
+	if s.onStart != nil {
+		s.onStart(s.readOnly)
 	}
 	var workers sync.WaitGroup
 	workers.Go(func() { s.receive(view) })
-	workers.Go(func() { s.stream(ctx) })
-	if s.cfg.Cursor != nil {
-		workers.Go(func() { s.cursor(ctx) })
-	}
-	if s.cfg.Displays != nil && s.peer.Has(wire.CapDisplays) {
-		workers.Go(func() { s.watchDisplays(ctx) })
-	}
-	if s.cfg.Audio != nil && s.peer.Has(wire.CapAudio) {
-		workers.Go(func() { s.sound(ctx) })
-	}
 	select {
 	case <-ctx.Done():
 		s.end(parent.Err())
@@ -403,7 +581,14 @@ func (s *session) run(parent context.Context, view wire.View) error {
 		reason = s.err.Error()
 	}
 	s.conn.Close(reason)
-	s.srv.cur.CompareAndSwap(s, nil)
+	s.srv.detachDisplay(s)
+	s.srv.capture.detach(s)
+	if s.srv.cursor != nil {
+		s.srv.cursor.detach(s)
+	}
+	if audioAttached {
+		s.srv.audio.detach(s)
+	}
 	workers.Wait()
 	s.stopTransfers()
 	var closed *wire.ClosedError
@@ -416,14 +601,19 @@ func (s *session) run(parent context.Context, view wire.View) error {
 // receive follows the view and injects input until the connection ends,
 // then releases what the input holds.
 func (s *session) receive(view wire.View) {
-	inj := s.cfg.Injector
-	if r, ok := inj.(ReleaseInjector); ok {
-		defer r.ReleaseAll()
-	}
-	in := newInputQueue(inj, s.cfg.SendSAS)
-	defer in.close()
-	if view.Width > 0 && view.Height > 0 {
-		s.follow(&view)
+	var in *inputQueue
+	if !s.readOnly {
+		inj := s.cfg.Injector
+		if r, ok := inj.(ReleaseInjector); ok {
+			defer r.ReleaseAll()
+		}
+		if inj != nil || s.cfg.SendSAS != nil {
+			in = newInputQueue(inj, s.cfg.SendSAS)
+			defer in.close()
+		}
+		if view.Width > 0 && view.Height > 0 {
+			s.follow(&view)
+		}
 	}
 	for {
 		m, err := s.conn.Receive()
@@ -432,32 +622,48 @@ func (s *session) receive(view wire.View) {
 		}
 		switch m := m.(type) {
 		case *wire.View:
-			s.follow(m)
+			if !s.readOnly {
+				s.follow(m)
+			}
 		case *wire.KeyframeRequest:
-			s.keyframe.Store(true)
+			s.srv.capture.requestKeyframe(s.codec)
 		case *wire.Key:
-			in.push(inputEvent{kind: inputKey, usage: m.Usage, down: m.Down})
+			if !s.readOnly && in != nil {
+				in.push(inputEvent{kind: inputKey, usage: m.Usage, down: m.Down})
+			}
 		case *wire.Text:
-			in.push(inputEvent{kind: inputText, text: m.Text})
+			if !s.readOnly && in != nil {
+				in.push(inputEvent{kind: inputText, text: m.Text})
+			}
 		case *wire.Pointer:
-			in.push(inputEvent{kind: inputPointer, x: int(m.X), y: int(m.Y), buttons: Buttons(m.Buttons)})
+			if !s.readOnly && in != nil {
+				in.push(inputEvent{kind: inputPointer, x: int(m.X), y: int(m.Y), buttons: Buttons(m.Buttons)})
+			}
 		case *wire.PointerDelta:
-			in.push(inputEvent{kind: inputPointerDelta, x: int(m.DX), y: int(m.DY), buttons: Buttons(m.Buttons)})
+			if !s.readOnly && in != nil {
+				in.push(inputEvent{kind: inputPointerDelta, x: int(m.DX), y: int(m.DY), buttons: Buttons(m.Buttons)})
+			}
 		case *wire.Wheel:
-			in.push(inputEvent{kind: inputWheel, x: int(m.DX), y: int(m.DY)})
+			if !s.readOnly && in != nil {
+				in.push(inputEvent{kind: inputWheel, x: int(m.DX), y: int(m.DY)})
+			}
 		case *wire.SAS:
-			in.push(inputEvent{kind: inputSAS})
+			if !s.readOnly && in != nil {
+				in.push(inputEvent{kind: inputSAS})
+			}
 		case *wire.SelectDisplay:
 			if s.cfg.Displays != nil {
-				s.selectDisplay(m.ID)
+				s.srv.clientSelectDisplay(s, m.ID)
 			}
 		case *wire.AuthResponse:
-			s.authMu.Lock()
-			ch := s.authWait
-			s.authWait = nil
-			s.authMu.Unlock()
-			if ch != nil {
-				ch <- *m
+			if !s.readOnly {
+				s.authMu.Lock()
+				ch := s.authWait
+				s.authWait = nil
+				s.authMu.Unlock()
+				if ch != nil {
+					ch <- *m
+				}
 			}
 		default:
 			s.handleTransfer(m)
@@ -465,21 +671,29 @@ func (s *session) receive(view wire.View) {
 	}
 }
 
-// follow sets the display shown for the view. A mode it cannot set leaves
-// the picture at the display's mode, which the client fits to its view.
+// follow sets the display shown for the controlling session's view. A mode it
+// cannot set leaves the picture at the display's mode, which the client fits
+// to its view.
 func (s *session) follow(v *wire.View) {
-	s.dispMu.Lock()
-	defer s.dispMu.Unlock()
-	s.view = *v
-	s.followShown()
+	if s.readOnly {
+		return
+	}
+	srv := s.srv
+	srv.dispMu.Lock()
+	defer srv.dispMu.Unlock()
+	srv.ctrlView = *v
+	srv.followShownLocked()
 }
 
-// followShown follows the last view with the display shown, and only it:
-// every display keeps its mode while all are shown, so their layout stays
-// the system's. Without Displays, the Display follows with the primary one.
-// The caller holds dispMu.
-func (s *session) followShown() {
-	v := s.view
+// followShownLocked follows the controlling session's last view with the
+// display shown, and only it: every display keeps its mode while all are
+// shown, so their layout stays the system's. Without Displays, the Display
+// follows with the primary one. The caller holds dispMu.
+func (s *Server) followShownLocked() {
+	if s.cfg.Display == nil {
+		return
+	}
+	v := s.ctrlView
 	if v.Width == 0 || v.Height == 0 || s.shown == AllDisplays {
 		return
 	}
@@ -517,58 +731,135 @@ func primaryOf(list []DisplayInfo) string {
 	return ""
 }
 
-// displayPoll is how often a session lists the displays for a change to
-// tell the client, a time.Duration; tests shorten it.
+// displayPoll is how often a server lists the displays for a change to tell
+// clients, a time.Duration; tests shorten it.
 var displayPoll atomic.Int64
 
 func init() { displayPoll.Store(int64(time.Second)) }
 
-// selectDisplay shows display id, or all of them, for the client. The
-// display shown before gets back its mode, as the journal kept it, and the
-// new one follows the view. The client hears the displays either way, so a
-// refused choice shows it what is shown.
-func (s *session) selectDisplay(id string) {
+func (s *Server) attachDisplay(ss *session) {
+	s.dispMu.Lock()
+	for !s.dispRunning && s.dispDone != nil {
+		done := s.dispDone
+		s.dispMu.Unlock()
+		<-done
+		s.dispMu.Lock()
+	}
+	first := s.dispActive == 0
+	s.dispActive++
+	if first && s.cfg.Displays != nil {
+		if !s.hostSelected {
+			// A new session starts on the primary display, whatever the last
+			// one showed, unless the host explicitly selected one while idle.
+			s.cfg.Displays.Show("")
+			s.shown = ""
+		}
+		s.hostSelected = false
+	}
+	if s.cfg.Displays != nil && ss.peer.Has(wire.CapDisplays) {
+		s.dispSubs[ss] = nil
+		s.sendDisplaysToLocked(ss, true)
+		if !s.dispRunning {
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			s.dispRunning = true
+			s.dispCancel = cancel
+			s.dispDone = done
+			go s.watchDisplays(ctx, done)
+		}
+	}
+	s.dispMu.Unlock()
+}
+
+func (s *Server) detachDisplay(ss *session) {
+	s.dispMu.Lock()
+	s.dispActive--
+	delete(s.dispSubs, ss)
+	var cancel context.CancelFunc
+	var done chan struct{}
+	if len(s.dispSubs) == 0 && s.dispRunning {
+		cancel, done = s.dispCancel, s.dispDone
+		s.dispRunning = false
+		s.dispCancel = nil
+	}
+	s.dispMu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+// clientSelectDisplay handles a client's SelectDisplay message. It is allowed
+// for the controlling session or when only a single session is connected. When
+// multiple read-only sessions are active without a controller, the request is
+// ignored and the current DisplayList is echoed back to keep the client in
+// sync.
+func (s *Server) clientSelectDisplay(ss *session, id string) {
+	s.mu.Lock()
+	total := len(s.sessions)
+	hasCtrl := s.controller != nil
+	allowed := !ss.readOnly || total <= 1
+	s.mu.Unlock()
+
 	s.dispMu.Lock()
 	defer s.dispMu.Unlock()
+	if !allowed {
+		s.sendDisplaysToLocked(ss, true)
+		return
+	}
 	shown := s.shown
 	if shown == "" || id == "" {
-		// The primary display goes by "" until the client names it.
+		// The primary display goes by "" until named.
 		if list, err := s.cfg.Displays.Displays(); err == nil {
 			shown, id = cmp.Or(shown, primaryOf(list)), cmp.Or(id, primaryOf(list))
 		}
 	}
 	if id != shown && s.cfg.Displays.Show(id) == nil {
-		s.cfg.Display.Restore()
+		if hasCtrl && s.cfg.Display != nil {
+			s.cfg.Display.Restore()
+		}
 		s.shown = id
-		s.followShown()
-		s.keyframe.Store(true)
+		if hasCtrl {
+			s.followShownLocked()
+		}
+		s.capture.requestKeyframeAll()
+		s.broadcastDisplaysLocked(true)
+		return
 	}
-	s.sendDisplays(true)
+	s.sendDisplaysToLocked(ss, true)
 }
 
-// watchDisplays tells the client the displays as the session starts and
-// whenever they change.
-func (s *session) watchDisplays(ctx context.Context) {
+// watchDisplays polls the server's displays and broadcasts changes to every
+// subscribed CapDisplays session.
+func (s *Server) watchDisplays(ctx context.Context, done chan struct{}) {
+	defer func() {
+		s.dispMu.Lock()
+		if s.dispDone == done {
+			s.dispRunning = false
+			s.dispCancel = nil
+			s.dispDone = nil
+		}
+		s.dispMu.Unlock()
+		close(done)
+	}()
 	t := time.NewTicker(time.Duration(displayPoll.Load()))
 	defer t.Stop()
 	for {
-		s.dispMu.Lock()
-		s.sendDisplays(false)
-		s.dispMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			s.dispMu.Lock()
+			s.broadcastDisplaysLocked(false)
+			s.dispMu.Unlock()
 		}
 	}
 }
 
-// sendDisplays sends the display list when it changed since the last sent,
-// or always. The caller holds dispMu.
-func (s *session) sendDisplays(always bool) {
+func (s *Server) buildDisplayListLocked() (*wire.DisplayList, bool) {
 	list, err := s.cfg.Displays.Displays()
 	if err != nil {
-		return
+		return nil, false
 	}
 	m := &wire.DisplayList{Displays: make([]wire.DisplayInfo, 0, len(list)), Shown: s.shown}
 	if m.Shown == "" {
@@ -580,119 +871,40 @@ func (s *session) sendDisplays(always bool) {
 			Width: uint32(d.Width), Height: uint32(d.Height), Scale: float32(d.Scale), Primary: d.Primary,
 		})
 	}
-	if !always && s.sent != nil && reflect.DeepEqual(s.sent, m) {
+	return m, true
+}
+
+func (s *Server) sendDisplaysToLocked(ss *session, always bool) {
+	m, ok := s.buildDisplayListLocked()
+	if !ok {
 		return
 	}
-	if s.conn.Send(m) == nil {
-		s.sent = m
+	if !always {
+		if prev := s.dispSubs[ss]; prev != nil && reflect.DeepEqual(prev, m) {
+			return
+		}
+	}
+	if ss.conn.Send(m) == nil {
+		if _, sub := s.dispSubs[ss]; sub {
+			s.dispSubs[ss] = m
+		}
+	}
+}
+
+func (s *Server) broadcastDisplaysLocked(always bool) {
+	m, ok := s.buildDisplayListLocked()
+	if !ok {
+		return
+	}
+	for ss, prev := range s.dispSubs {
+		if !always && prev != nil && reflect.DeepEqual(prev, m) {
+			continue
+		}
+		if ss.conn.Send(m) == nil {
+			s.dispSubs[ss] = m
+		}
 	}
 }
 
 // adaptConfig tunes how the stream follows the link; tests shorten it.
 var adaptConfig adapt.Config
-
-// stream captures, encodes and sends the picture, following the link with
-// the bit rate and frame rate.
-func (s *session) stream(ctx context.Context) {
-	var enc Encoder
-	var rate BitRateEncoder // enc's bit rate, when it can change
-	var bitRate int         // the bit rate rate is at
-	var width, height int
-	ctrl := adapt.New(adaptConfig)
-	var timer *time.Timer
-	defer func() {
-		if enc != nil {
-			enc.Close()
-		}
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-	// sent is when the last picture went to the send queue.
-	var sent time.Time
-	for {
-		// A capped frame rate waits out the interval; the capturer keeps the
-		// newest frame meanwhile.
-		if wait := time.Until(sent.Add(ctrl.Interval())); wait > 0 {
-			if timer == nil {
-				timer = time.NewTimer(wait)
-			} else {
-				timer.Reset(wait)
-			}
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				s.end(ctx.Err())
-				return
-			}
-		}
-		frame, err := s.cfg.Capturer.Next(ctx)
-		if err != nil {
-			s.end(err)
-			return
-		}
-		if w, h := frame.Size(); enc == nil || w != width || h != height {
-			if enc != nil {
-				enc.Close()
-				enc = nil
-			}
-			if enc, err = s.cfg.Encoders.New(s.codec, w, h); err != nil {
-				s.end(err)
-				return
-			}
-			width, height = w, h
-			s.keyframe.Store(true)
-			rate, _ = enc.(BitRateEncoder)
-			bitRate = 0
-			if rate != nil {
-				bitRate = rate.MaxBitRate()
-			}
-			ctrl.SetMax(bitRate)
-		}
-		ctrl.Update(time.Now(), s.conn.Stats())
-		if b := ctrl.BitRate(); rate != nil && b != bitRate {
-			if rate.SetBitRate(b) == nil {
-				bitRate = b
-			} else {
-				// An encoder that refuses a rate keeps its own; the frame
-				// rate follows the link alone.
-				rate = nil
-				ctrl.SetMax(0)
-			}
-		}
-		unit, key, err := enc.Encode(frame, s.keyframe.Swap(false))
-		if err != nil {
-			s.end(err)
-			return
-		}
-		if unit == nil {
-			continue
-		}
-		au := &wire.AccessUnit{
-			Width: uint32(width), Height: uint32(height),
-			Time: s.conn.Clock(frame.Time()), Key: key, Data: unit,
-		}
-		sent = time.Now()
-		if s.conn.SendPicture(au) > 0 {
-			s.keyframe.Store(true)
-		}
-	}
-}
-
-// cursor sends the cursor's shape and position.
-func (s *session) cursor(ctx context.Context) {
-	for {
-		st, err := s.cfg.Cursor.Next(ctx)
-		if err != nil {
-			s.end(err)
-			return
-		}
-		if sh := st.Shape; sh != nil {
-			s.conn.Send(&wire.CursorShape{
-				Width: uint32(sh.Width), Height: uint32(sh.Height),
-				HotX: uint32(sh.HotX), HotY: uint32(sh.HotY), Pixels: sh.Pixels,
-			})
-		}
-		s.conn.Send(&wire.CursorPosition{X: int32(st.X), Y: int32(st.Y), Visible: st.Visible})
-	}
-}

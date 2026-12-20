@@ -8,9 +8,9 @@ The [requirements](docs/requirements.md) say what the final version must do, and
 
 | Package | Responsibility |
 | --- | --- |
-| `server` | The public server session: `Serve` on a stream, one session at a time, the display restored as it ends |
-| `client` | The public client session on a stream, `View` drawing the picture and cursor and taking input, and `SessionView` for connection lifecycle, errors and overlays |
-| `host` | The public headless server host: platform backends, display journal, one session at a time with handoff, on TCP or caller-provided streams |
+| `server` | Public server: stream sessions, read-only enforcement, shared capture/cursor/sound fan-out and display restore |
+| `client` | Public client session, read-only mode, `View` for picture/cursor/input and `SessionView` for lifecycle and overlays |
+| `host` | Public headless server host: platform backends, display journal, single-session handoff or concurrent viewers, on TCP or caller streams |
 | `internal/wire` | The protocol: the handshake, framing, messages and the send queue's priorities ([protocol](docs/architecture/protocol.md)) |
 | `internal/capture` | Frames of the display shown on each system, or of all displays composed into one picture |
 | `internal/portal` | GNOME and KDE through xdg-desktop-portal: a RemoteDesktop session per server session, its PipeWire stream carrying picture and cursor, and its clipboard where the compositor offers no data control |
@@ -57,21 +57,21 @@ NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and th
 
 **Serve.** Turning the server on in the app's settings restores a journal left behind, then listens on the address and port set there. Embedded callers can hand the host any byte stream; it starts the backends on first use and refuses the stream if they fail. Closing the app window keeps the app and its server running in the tray; quitting ends the session and restores the display.
 
-**Connect.** The client dials a saved connection's address over TCP and hands the connection to a client session. The handshake exchanges versions, the codecs each end supports and the client's view size and scale; the session takes the best of AV1, HEVC and H.264 both have in hardware, else H.264, unless the connection forces one. A server that already has a session refuses the new one.
+**Connect.** The client dials a saved address over TCP and hands the stream to a session. Handshake exchanges versions, codecs, capabilities (including read-only) and view size; the session picks the best hardware codec both offer among AV1, HEVC and H.264, else H.264, unless forced. At most one controlling session runs at once; read-only viewers join concurrently when allowed, and a full server refuses new ones.
 
-**Follow.** The client sends its view's size in pixels and its scale whenever they settle. The server journals the shown display's mode and sets the closest one it offers, or, where none fits exactly, adds a virtual display of the view's size in its stead on macOS and Hyprland; the picture's units carry its new size, and the client fits the picture to its view.
+**Follow.** A controlling client sends its view's pixel size and scale once settled. The server journals the shown display's mode and sets the closest match, or adds a virtual display of that size on macOS and Hyprland; picture units carry the new size, and the client fits them to its view. Read-only sessions never alter the display.
 
-**Displays.** A server with several displays lists them to the client, which shows the primary first and can switch to another or to all of them in one picture mid-session. Only a single display shown follows the view ([display](docs/architecture/display.md#choosing-a-display)).
+**Displays.** A multi-display server lists its displays to clients, primary first; a sole session, the controlling session or the host can switch to one display or all composed together, while multiple read-only viewers share the active choice. Only a single display shown to a controlling session follows the view ([display](docs/architecture/display.md#choosing-a-display)).
 
-**Stream.** Capture delivers the newest frame when the screen changes; the encoder turns it into an access unit tuned for latency, with no B-frames. A frame the send queue cannot take yet is replaced by the next one, and the client asks for a keyframe when decoding fails or frames dropped. As the link slows, the server lowers the bit rate, then the frame rate, and raises them back once it clears, so a slow link gets a softer or slower picture rather than a late one.
+**Stream.** Shared capture runs while any session is attached, delivering the newest frame on screen changes; per-codec encoders emit low-latency units without B-frames, sending keyframes on join or drop. Unsent frames in a session's queue are replaced by newer ones without blocking capture or other sessions. On slow links the server lowers bit rate then frame rate and raises them back once clear.
 
-**Input.** The client view turns keys into physical key codes and typed text, touches into mouse actions, and the mouse into positions or, while a game hides the server's cursor, motion. The server injects them into its session in order.
+**Input.** The client maps keys to physical key codes and typed text, touches to mouse actions, and the mouse to positions or, while a game hides the cursor, raw motion; the server injects them in order. Read-only sessions suppress input on the client and never inject on the server.
 
-**Sound.** The server sends what its system plays as Opus stamped with the session clock, or no sound where it cannot capture it. The client delays it to the picture's latency or the packets' jitter, whichever is longer, and plays slightly faster or slower to follow drift between the clocks rather than skipping.
+**Sound.** While any session wants sound, shared capture encodes system audio as Opus and fans it out stamped with each session's clock. The client delays playback to match picture latency or jitter and adjusts playback rate to follow clock drift rather than skipping.
 
-**Clipboard and files.** While both ends take it, each copy on one end reaches the other's clipboard, files included up to 256 MB; each saved connection keeps it both ways, one way or off. Files and folders of any size go both ways: dropped on or picked in the client to the server user's desktop, and sent by the server into the client user's downloads, unless the host or client names another folder ([protocol](docs/architecture/protocol.md#clipboard-and-files)).
+**Clipboard and files.** When enabled on both ends, copies sync text, images and files up to 256 MB (two-way, one-way or off per connection). Files and folders of any size transfer both ways—dropped or picked in the client to the server's desktop, and sent from the server to the client's downloads ([protocol](docs/architecture/protocol.md#clipboard-and-files)). Read-only sessions refuse client-to-server clipboard writes and file uploads.
 
-**End.** Closing either end, a broken stream or a missed heartbeat ends the session; the server releases the keys and buttons the client held, then removes the virtual display, restores every mode in the journal and clears it.
+**End.** Closing either end, a broken stream or missed heartbeats end a session. When a controlling session ends, the server releases held input, removes any virtual display and restores the display journal; disconnecting a read-only viewer leaves an active controlling session untouched.
 
 ## Data and state
 

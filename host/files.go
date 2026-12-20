@@ -13,7 +13,10 @@ func (h *Host) configureFiles(cfg *server.Config) {
 	if h.NoAudio {
 		cfg.Audio = nil
 	}
-	if cfg.Files == nil {
+	if cfg.Files != nil {
+		f := *cfg.Files
+		cfg.Files = &f
+	} else {
 		cfg.Files = &server.Files{DropDir: h.DropDir, TempDir: h.TempDir, Adjust: h.AdjustFile}
 		if cfg.Files.DropDir == nil {
 			cfg.Files.DropDir = folders.Desktop

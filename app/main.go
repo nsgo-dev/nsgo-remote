@@ -4,11 +4,14 @@
 package main
 
 import (
+	"net"
+
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/oneo-me/nsgo-remote/app/locales"
+	"github.com/oneo-me/nsgo-remote/host"
 )
 
 // App shows the saved connections in the main window and opens a session
@@ -59,18 +62,67 @@ func newTray(app *core.Scope, srv *hostServer, show func()) {
 				{Label: locales.AllowRemoteControl(app), Checkable: true, Checked: core.Untracked(app, srv.on),
 					OnSelect: func() { srv.setOn(!core.Untracked(app, srv.on)) }},
 			}
-			if from := core.Untracked(app, func() string { return srv.sessionText(app) }); from != "" {
-				items = append(items, desktop.MenuItem{Label: from, Disabled: true})
+			sessions := srv.sessionList()
+			switch len(sessions) {
+			case 0:
+			case 1:
+				sess := sessions[0]
+				addr := sessionHost(sess.Address)
+				label := locales.ConnectedFrom(app, addr)
+				if sess.ReadOnly {
+					label = locales.ConnectedReadOnly(app, addr)
+				}
+				items = append(items, desktop.MenuItem{Label: label, Disabled: true})
 				if srv.h.CanSendFiles() {
 					items = append(items, desktop.MenuItem{Label: locales.SendFilesToClient(app), OnSelect: srv.sendFiles})
 				}
 				items = append(items, srv.transferItems()...)
 				items = append(items, desktop.MenuItem{Label: locales.Disconnect(app), OnSelect: srv.endSession})
+			default:
+				items = append(items, multiSessionItems(app, srv, sessions)...)
+				if srv.h.CanSendFiles() {
+					items = append(items, desktop.MenuItem{Label: locales.SendFilesToClient(app), OnSelect: srv.sendFiles})
+				}
+				items = append(items, srv.transferItems()...)
+				items = append(items, desktop.MenuItem{Label: locales.DisconnectAll(app), OnSelect: srv.endSession})
 			}
 			return append(items, desktop.MenuItem{Separator: true},
 				desktop.MenuItem{Label: locales.Quit(app), Role: desktop.MenuQuit})
 		},
 	})
+}
+
+func sessionHost(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
+}
+
+func multiSessionItems(app *core.Scope, srv *hostServer, sessions []host.SessionInfo) []desktop.MenuItem {
+	counts := map[string]int{}
+	for _, s := range sessions {
+		counts[sessionHost(s.Address)]++
+	}
+	items := make([]desktop.MenuItem, 0, len(sessions))
+	for _, s := range sessions {
+		id := s.ID
+		addr := sessionHost(s.Address)
+		if counts[addr] > 1 {
+			addr = s.Address
+		}
+		label := addr
+		if s.ReadOnly {
+			label = locales.ClientReadOnly(app, addr)
+		}
+		items = append(items, desktop.MenuItem{
+			Label: label,
+			Items: []desktop.MenuItem{
+				{Label: locales.Disconnect(app), OnSelect: func() { srv.endSessionByID(id) }},
+			},
+		})
+	}
+	return items
 }
 
 // trayIcon is a screen, sharing while a client is connected.

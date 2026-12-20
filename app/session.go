@@ -43,6 +43,24 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 	sound := core.NewSignal(cx, true)
 	toggleSound := func() { sound.Update(func(on bool) bool { return !on }) }
 	hasSound := func() bool { s := session.Get(); return s != nil && s.HasAudio() }
+	// readOnly tracks local read-only state; non-controllable sessions stay read-only.
+	readOnly := core.NewSignal(cx, c.ReadOnly)
+	canControl := func() bool { s := session.Get(); return s != nil && s.CanControl() }
+	isReadOnly := func() bool {
+		if s := session.Get(); s != nil && !s.CanControl() {
+			return true
+		}
+		return readOnly.Get()
+	}
+	toggleReadOnly := func() {
+		if s := session.GetUntracked(); s != nil && s.CanControl() {
+			next := !readOnly.GetUntracked()
+			if !next {
+				_ = s.SetReadOnly(false)
+			}
+			readOnly.Set(next)
+		}
+	}
 	show := func(id string) {
 		if s := session.GetUntracked(); s != nil {
 			s.SelectDisplay(id)
@@ -53,7 +71,17 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		if hasSound() {
 			soundItem = &desktop.MenuItem{Label: locales.Sound(cx), Checkable: true, Checked: sound.Get(), OnSelect: toggleSound}
 		}
-		desktop.SetApplicationMenu(cx, sessionMenu(cx, stats.Get(), toggleStats, soundItem, listOf(displays.Get()), show))
+		var roItem *desktop.MenuItem
+		if session.Get() != nil {
+			roItem = &desktop.MenuItem{
+				Label:     locales.ReadOnly(cx),
+				Checkable: true,
+				Checked:   isReadOnly(),
+				Disabled:  !canControl(),
+				OnSelect:  toggleReadOnly,
+			}
+		}
+		desktop.SetApplicationMenu(cx, sessionMenu(cx, stats.Get(), toggleStats, roItem, soundItem, listOf(displays.Get()), show))
 	})
 	bar := core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(6, 10), FlexShrink: core.NoShrink},
@@ -84,13 +112,32 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 					}
 				},
 			},
+			core.Show{
+				When: func() bool { return session.Get() != nil },
+				Then: func(cx *core.Scope) core.Node {
+					return ui.IconButton{
+						Variant:  ui.IconButtonGhost,
+						TestID:   "read-only",
+						Label:    locales.ReadOnly(cx),
+						Selected: isReadOnly,
+						Disabled: func() bool { return !canControl() },
+						Icon: func() *core.SVG {
+							if isReadOnly() {
+								return lucide.Eye()
+							}
+							return lucide.EyeOff()
+						},
+						OnPress: toggleReadOnly,
+					}
+				},
+			},
 			ui.Button{
 				Variant:  ui.ButtonGhost,
 				Size:     ui.SizeSmall,
 				TestID:   "send-files",
 				Text:     locales.SendFiles(cx),
 				Icon:     lucide.Upload,
-				Disabled: func() bool { s := session.Get(); return s == nil || !s.CanSendFiles() },
+				Disabled: func() bool { s := session.Get(); return s == nil || isReadOnly() || !s.CanSendFiles() },
 				OnPress: func() {
 					s := session.GetUntracked()
 					if s == nil {
@@ -124,12 +171,16 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 		if s == nil {
 			ts.clear()
 			displays.Set(nil)
+			readOnly.Set(c.ReadOnly)
+		} else if !s.CanControl() {
+			readOnly.Set(true)
 		}
 	}
 	v.OnDisplays = func(l client.DisplayList) { displays.Set(&l) }
 	v.OnTransfer = ts.client
 	v.ShowStats = stats.Get
 	v.Muted = func() bool { return !sound.Get() }
+	v.ReadOnly = isReadOnly
 	v.Shortcuts = []string{statsKey}
 	return core.View{Style: core.Style{FlexGrow: 1}, Children: []core.Node{bar, v}}
 }
@@ -213,10 +264,13 @@ func displayMenu(cx *core.Scope, displays *core.Signal[*client.DisplayList], sho
 // standard menus, and everywhere a View menu toggling the statistics, the
 // sound when sound is its item and, for a server of several displays,
 // choosing the one shown.
-func sessionMenu(cx *core.Scope, stats bool, toggleStats func(), sound *desktop.MenuItem, displays client.DisplayList, show func(id string)) []desktop.MenuItem {
+func sessionMenu(cx *core.Scope, stats bool, toggleStats func(), readOnly, sound *desktop.MenuItem, displays client.DisplayList, show func(id string)) []desktop.MenuItem {
 	view := desktop.MenuItem{Label: locales.View(cx), Items: []desktop.MenuItem{
 		{Label: locales.Statistics(cx), Shortcut: statsKey, Checkable: true, Checked: stats, OnSelect: toggleStats},
 	}}
+	if readOnly != nil {
+		view.Items = append(view.Items, *readOnly)
+	}
 	if sound != nil {
 		view.Items = append(view.Items, *sound)
 	}
@@ -252,9 +306,9 @@ func sessionMenu(cx *core.Scope, stats bool, toggleStats func(), sound *desktop.
 }
 
 // sessionView configures client.SessionView for c with localized messages and
-// labels.
+// labels. Read-only connections default clipboard and incoming files off.
 func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *core.Scope, s *client.Session) core.Node) client.SessionView {
-	return client.SessionView{
+	v := client.SessionView{
 		Dial:      func(ctx context.Context) (io.ReadWriteCloser, error) { return openStream(ctx, c) },
 		Decoders:  decoders,
 		Clipboard: c.Clipboard,
@@ -275,4 +329,9 @@ func sessionView(cx *core.Scope, c Connection, onClose func(), overlay func(cx *
 		OnClose: onClose,
 		Overlay: overlay,
 	}
+	if c.ReadOnly {
+		v.NoClipboard = true
+		v.NoReceiveFiles = true
+	}
+	return v
 }

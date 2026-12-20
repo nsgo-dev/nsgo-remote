@@ -95,15 +95,32 @@ type draft struct {
 	Clipboard        client.ClipboardMode
 	Codec            string
 	NoSound          bool
+	ReadOnly         bool
 }
 
 func (d draft) connection(id string) Connection {
-	return Connection{ID: id, Name: d.Name, Address: joinAddress(d.Host, d.Port), Clipboard: d.Clipboard, Codec: d.Codec, NoSound: d.NoSound}
+	return Connection{
+		ID:        id,
+		Name:      d.Name,
+		Address:   joinAddress(d.Host, d.Port),
+		Clipboard: d.Clipboard,
+		Codec:     d.Codec,
+		NoSound:   d.NoSound,
+		ReadOnly:  d.ReadOnly,
+	}
 }
 
 // editDialog edits c, a new connection when it has no ID.
 func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func()) core.Node {
-	d := core.NewSignal(cx, draft{Name: c.Name, Host: c.Host(), Port: c.Port(), Clipboard: c.Clipboard, Codec: c.Codec, NoSound: c.NoSound})
+	d := core.NewSignal(cx, draft{
+		Name:      c.Name,
+		Host:      c.Host(),
+		Port:      c.Port(),
+		Clipboard: c.Clipboard,
+		Codec:     c.Codec,
+		NoSound:   c.NoSound,
+		ReadOnly:  c.ReadOnly,
+	})
 	set := func(fn func(*draft)) {
 		d.Update(func(v draft) draft { fn(&v); return v })
 	}
@@ -172,6 +189,12 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 				ui.Switch{TestID: "sound", Label: locales.Sound(cx),
 					Checked:  func() bool { return !d.Get().NoSound },
 					OnChange: func(on bool) { set(func(v *draft) { v.NoSound = !on }) }},
+			}},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
+				ui.Text(locales.ReadOnly(cx), 12, ui.Medium, ui.ColorsOf(cx).Muted),
+				ui.Switch{TestID: "readOnly", Label: locales.ReadOnly(cx),
+					Checked:  func() bool { return d.Get().ReadOnly },
+					OnChange: func(ro bool) { set(func(v *draft) { v.ReadOnly = ro }) }},
 			}},
 		}}},
 		Footer: []core.Node{
