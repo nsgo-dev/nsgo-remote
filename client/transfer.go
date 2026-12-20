@@ -137,7 +137,7 @@ func (s *Session) startTransfers(local wire.Capabilities) {
 		return
 	}
 	s.clip = transfer.NewClipboardSync(s.files, transfer.ClipboardOptions{
-		NoSend:    !s.cfg.Clipboard.sends(),
+		NoSend:    !s.cfg.Clipboard.sends() || !s.CanControl() || s.caps.Has(wire.CapClipboardSendOnly),
 		NoReceive: !s.cfg.Clipboard.receives(),
 		Apply:     s.inbox.put,
 		OnSkip: func(size int64, remote bool) {
@@ -186,8 +186,11 @@ func (s *Session) stopTransfers() {
 	}
 }
 
-// CanSendFiles reports whether the server takes files sent with SendFiles.
-func (s *Session) CanSendFiles() bool { return s.files != nil && s.caps.Has(wire.CapFiles) }
+// CanSendFiles reports whether the server takes files sent with SendFiles and
+// the session is not read-only.
+func (s *Session) CanSendFiles() bool {
+	return !s.ReadOnly() && s.files != nil && s.caps.Has(wire.CapFiles)
+}
 
 // SyncsClipboard reports whether the session keeps the two clipboards in
 // step, either way.
@@ -195,7 +198,9 @@ func (s *Session) SyncsClipboard() bool { return s.clip != nil }
 
 // SendsClipboard reports whether the session sends this end's copies to
 // the server.
-func (s *Session) SendsClipboard() bool { return s.clip != nil && s.cfg.Clipboard.sends() }
+func (s *Session) SendsClipboard() bool {
+	return s.clip != nil && s.cfg.Clipboard.sends() && !s.ReadOnly() && !s.caps.Has(wire.CapClipboardSendOnly)
+}
 
 // SendFiles sends the local files and folders at paths, folders with
 // everything below them, into the server's drop folder, its signed-in
@@ -204,6 +209,9 @@ func (s *Session) SendsClipboard() bool { return s.clip != nil && s.cfg.Clipboar
 // and how it ends, and CancelTransfer stops it. Ending the session cancels
 // it, and the server removes what it wrote.
 func (s *Session) SendFiles(paths []string) (uint32, error) {
+	if s.ReadOnly() {
+		return 0, errors.ErrUnsupported
+	}
 	if !s.CanSendFiles() {
 		return 0, ErrNoFileDrop
 	}
@@ -223,7 +231,7 @@ func (s *Session) CancelTransfer(id uint32) {
 
 // clipboardChanged tells the session this end's clipboard now holds c.
 func (s *Session) clipboardChanged(c clipboardContent, initial bool) {
-	if s.clip != nil {
+	if s.clip != nil && !s.ReadOnly() {
 		s.clip.Changed(c, initial)
 	}
 }

@@ -45,9 +45,17 @@ Keys travel as USB HID usage codes, physical keys that are the same on every sys
 
 A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does. Deltas are the client's mouse motion in its physical pixels, one for one, so a game's sensitivity never changes with the window or the picture's scale.
 
+## Read-only
+
+Either end can announce a read-only capability in its hello: from the server it tells the client the session is server-enforced read-only, and from the client it asks for a read-only session. A session is read-only when either end announces it; a read-only server omits pointer deltas and client-to-server file uploads from its capabilities, ignores input, display-size changes and client clipboard writes, and refuses client file drops.
+
+Read-only mode is backward-compatible with older peers, which ignore unknown capability bits: a read-only server still refuses input, display changes, clipboard writes and file uploads from an older client, and a read-only client sends a zero view and suppresses all writes against an older server.
+
 ## Displays
 
-A server with more than one display lists them, with their place in the desktop and the one shown, to a client whose hello asks for it, and again when they change. The client picks one, or all of them as a single picture, mid-session; a server or client from before shows only the primary display. A session starts on the primary, since a display shown in the last may be gone. Pointer positions stay in the picture's pixels whichever is shown, so the server alone maps them onto its desktop.
+A server with more than one display lists them, with their place in the desktop and the one shown, to a client whose hello asks for it, and again when they change. A sole session, the controlling session, or the host itself can pick a display or all of them as a single picture mid-session and broadcast the updated list; when multiple read-only viewers are connected without a controller, none overrides the others' choice.
+
+A server or client from before shows only the primary display. A session starts on the primary when no other session is already active, since a display shown in the last may be gone. Pointer positions stay in the picture's pixels whichever is shown, so the server alone maps them onto its desktop.
 
 ## Locked screens
 

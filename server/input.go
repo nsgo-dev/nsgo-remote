@@ -123,17 +123,25 @@ func (q *inputQueue) run(inj Injector, sendSAS func()) {
 
 		switch ev.kind {
 		case inputPointer:
-			inj.Pointer(ev.x, ev.y, ev.buttons)
+			if inj != nil {
+				inj.Pointer(ev.x, ev.y, ev.buttons)
+			}
 		case inputPointerDelta:
 			if deltaInj != nil {
 				deltaInj.PointerDelta(ev.x, ev.y, ev.buttons)
 			}
 		case inputKey:
-			inj.Key(ev.usage, ev.down)
+			if inj != nil {
+				inj.Key(ev.usage, ev.down)
+			}
 		case inputText:
-			inj.Text(ev.text)
+			if inj != nil {
+				inj.Text(ev.text)
+			}
 		case inputWheel:
-			inj.Wheel(ev.x, ev.y)
+			if inj != nil {
+				inj.Wheel(ev.x, ev.y)
+			}
 		case inputSAS:
 			if sendSAS != nil {
 				sendSAS()

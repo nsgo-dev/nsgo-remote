@@ -533,7 +533,7 @@ func (s *stream) deliver(b *wayland.Buffer, at time.Time, yInvert bool) {
 	}
 	if old := s.newest; old != nil {
 		s.newest = nil
-		if old.released.CompareAndSwap(false, true) {
+		if old.claim() {
 			s.held--
 			s.reuse(s.newestBuf)
 		}
@@ -572,7 +572,7 @@ func (s *stream) close() {
 	}
 	if f := s.newest; f != nil {
 		s.newest = nil
-		if f.released.CompareAndSwap(false, true) {
+		if f.claim() {
 			s.held--
 			s.newestBuf.Destroy()
 		}

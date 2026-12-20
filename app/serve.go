@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net"
 	"runtime"
 	"strconv"
 
@@ -19,6 +18,10 @@ type serverSettings struct {
 	Address string `json:"address"`
 	// NoVirtualDisplay keeps the display on its own modes.
 	NoVirtualDisplay bool `json:"noVirtualDisplay,omitempty"`
+	// ReadOnly enforces read-only mode on all sessions.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// AllowMultiple lets multiple clients connect concurrently (at most one controlling).
+	AllowMultiple bool `json:"allowMultiple,omitempty"`
 }
 
 // platform replaces the system's backends for the server when set. Tests
@@ -32,6 +35,7 @@ type hostServer struct {
 	app      *core.Scope
 	settings *core.Persisted[serverSettings]
 	state    *core.Signal[host.State]
+	sessions *core.Signal[*[]host.SessionInfo]
 	// failed is why the server could not start, empty once it did.
 	failed *core.Signal[string]
 	// transfers are the session's files sent either way.
@@ -46,6 +50,7 @@ func newHostServer(app *core.Scope) *hostServer {
 		app:       app,
 		settings:  core.NewPersisted(app, "server", serverSettings{Address: host.DefaultAddress}, core.PersistOptions{}),
 		state:     core.NewSignal(app, host.State{}),
+		sessions:  core.NewSignal[*[]host.SessionInfo](app, nil),
 		failed:    core.NewSignal(app, ""),
 		transfers: newTransfers(app),
 		h:         &host.Host{Platform: platform},
@@ -53,11 +58,13 @@ func newHostServer(app *core.Scope) *hostServer {
 	}
 	s.h.OnChange = func() {
 		st := s.h.State()
+		list := s.h.Sessions()
 		app.Post(func() {
 			if st.Session != s.state.GetUntracked().Session {
 				s.transfers.clear()
 			}
 			s.state.Set(st)
+			s.sessions.Set(&list)
 		})
 	}
 	s.h.OnTransfer = func(t server.Transfer) { app.Post(func() { s.transfers.server(t) }) }
@@ -84,11 +91,11 @@ func (s *hostServer) address() string {
 }
 
 // setOn turns the server on or off, asking on macOS for what it needs to
-// capture the screen and inject input as it turns on.
+// capture the screen and, unless read-only, inject input as it turns on.
 func (s *hostServer) setOn(on bool) {
 	s.settings.Update(func(v serverSettings) serverSettings { v.On = on; return v })
 	if on {
-		askPermissions(s.app)
+		askPermissions(s.app, core.Untracked(s.app, s.readOnly))
 	}
 	s.apply()
 }
@@ -116,15 +123,55 @@ func (s *hostServer) setVirtualDisplay(on bool) {
 	s.apply()
 }
 
+// readOnly reports whether the server enforces read-only mode, tracked.
+func (s *hostServer) readOnly() bool { return s.settings.Get().ReadOnly }
+
+// setReadOnly toggles server read-only mode, requesting Accessibility
+// permission on macOS when switching back to controllable while serving.
+func (s *hostServer) setReadOnly(ro bool) {
+	if ro == core.Untracked(s.app, s.readOnly) {
+		return
+	}
+	s.settings.Update(func(v serverSettings) serverSettings { v.ReadOnly = ro; return v })
+	if !ro && core.Untracked(s.app, s.on) {
+		askPermissions(s.app, false)
+	}
+	s.apply()
+}
+
+// allowMultiple reports whether the server allows multiple concurrent clients, tracked.
+func (s *hostServer) allowMultiple() bool { return s.settings.Get().AllowMultiple }
+
+// setAllowMultiple toggles multi-client support, restarting the server if on.
+func (s *hostServer) setAllowMultiple(allow bool) {
+	if allow == core.Untracked(s.app, s.allowMultiple) {
+		return
+	}
+	s.settings.Update(func(v serverSettings) serverSettings { v.AllowMultiple = allow; return v })
+	s.apply()
+}
+
 // apply stops the server, and starts it again where the settings say when
 // they turn it on.
 func (s *hostServer) apply() {
 	on := core.Untracked(s.app, s.on)
 	address := core.Untracked(s.app, s.address)
 	noVirtual := !core.Untracked(s.app, s.virtualDisplay)
+	readOnly := core.Untracked(s.app, s.readOnly)
+	allowMultiple := core.Untracked(s.app, s.allowMultiple)
 	s.jobs <- func() {
 		s.h.Stop()
 		s.h.NoVirtualDisplay = noVirtual
+		s.h.ReadOnly = readOnly
+		// App-level default for read-only screen sharing: keep clipboard and
+		// file drops off while read-only, restoring both when leaving read-only.
+		s.h.NoClipboard = readOnly
+		s.h.NoFiles = readOnly
+		if allowMultiple {
+			s.h.MaxSessions = -1
+		} else {
+			s.h.MaxSessions = 1
+		}
 		why := ""
 		if on {
 			if err := s.h.Start(address); err != nil {
@@ -135,8 +182,20 @@ func (s *hostServer) apply() {
 	}
 }
 
-// endSession ends the running session, which restores the display.
+// endSession ends all active sessions, which restores the display.
 func (s *hostServer) endSession() { s.h.EndSession() }
+
+// endSessionByID ends one active session by its host ID.
+func (s *hostServer) endSessionByID(id string) { s.h.EndSessionByID(id) }
+
+// sessionList returns the active sessions snapshot without tracking.
+func (s *hostServer) sessionList() []host.SessionInfo {
+	p := s.sessions.GetUntracked()
+	if p == nil {
+		return nil
+	}
+	return *p
+}
 
 // sendFiles asks the user for files and sends them to the session's
 // client, into its downloads.
@@ -190,23 +249,15 @@ func (s *hostServer) stopOnQuit(app *core.Scope) {
 	})
 }
 
-// sessionText names the client of the running session, empty without one.
-func (s *hostServer) sessionText(cx *core.Scope) string {
-	from := s.state.Get().Session
-	if from == "" {
-		return ""
-	}
-	if h, _, err := net.SplitHostPort(from); err == nil {
-		from = h
-	}
-	return locales.ConnectedFrom(cx, from)
-}
-
-// askPermissions asks on macOS for Screen Recording, then Accessibility,
-// guiding the user to each the app lacks in System Settings.
-func askPermissions(cx *core.Scope) {
+// askPermissions asks on macOS for Screen Recording and, unless readOnly,
+// Accessibility, guiding the user to each the app lacks in System Settings.
+func askPermissions(cx *core.Scope, readOnly bool) {
 	if runtime.GOOS != "darwin" {
 		return
+	}
+	perms := []core.Permission{core.PermissionScreenRecording}
+	if !readOnly {
+		perms = append(perms, core.PermissionAccessibility)
 	}
 	var ask func(ps []core.Permission)
 	ask = func(ps []core.Permission) {
@@ -222,5 +273,5 @@ func askPermissions(cx *core.Scope) {
 			desktop.GuidePermission(cx, p, desktop.GuideOptions{}, func(core.PermissionStatus) { ask(rest) })
 		})
 	}
-	ask([]core.Permission{core.PermissionScreenRecording, core.PermissionAccessibility})
+	ask(perms)
 }

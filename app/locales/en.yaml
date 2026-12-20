@@ -98,3 +98,18 @@ droppedFrames: Dropped frames
 sound:
   message: Sound
   description: A connection's setting to play the server's sound, and a session's menu item turning the sound on or off.
+readOnly:
+  message: Read-only
+  description: Read-only mode where no keyboard, mouse, clipboard or file writes reach the server.
+allowMultiple:
+  message: Allow multiple connections
+  description: A server setting allowing multiple clients to view concurrently, with at most one controlling.
+connectedReadOnly:
+  message: "Connected: {address} (read-only)"
+  description: A tray menu item showing a connected read-only client's address.
+clientReadOnly:
+  message: "{address} (read-only)"
+  description: A client's address with a read-only indicator in a multi-client tray menu.
+disconnectAll:
+  message: Disconnect all
+  description: A tray menu item ending every active client session.

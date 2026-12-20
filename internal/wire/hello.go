@@ -60,6 +60,11 @@ const (
 // the server's primary display.
 const CapDisplays Capabilities = 1 << 12
 
+// CapReadOnly tells the peer that this end runs read-only: from a server, the
+// session is server-enforced read-only; from a client, the client connects
+// read-only. Bit 1<<13 is CapAudio in audio.go.
+const CapReadOnly Capabilities = 1 << 14
+
 // Has reports whether c holds every feature of f.
 func (c Capabilities) Has(f Capabilities) bool { return c&f == f }
 

@@ -1,14 +1,14 @@
 # Display
 
-The server's display follows the client's view while a session lasts, and returns to its old mode when it ends. Read this before changing how displays are shown, or how modes are chosen, set or restored.
+The server's display follows the controlling client's view while a session lasts, and returns to its old mode when it ends. Read this before changing how displays are shown, or how modes are chosen, set or restored.
 
 ## Choosing a display
 
-The client shows one display at a time, the primary one first, or all of them in one picture. Capture, the cursor and input share the choice, so each places what it handles on the display shown; switching reopens capture and the cursor without ending the session.
+The server shows one display at a time, the primary one first, or all of them in one picture. Capture, the cursor and input share the choice, so each places what it handles on the display shown; switching reopens capture and the cursor without ending active sessions. A sole session, the controlling session, or the host itself can switch displays; when multiple read-only viewers are attached without a controller, they share the active display without overriding one another.
 
 All displays are drawn into one picture at their places in the desktop, at the finest display's pixel density, scaled down to what hardware encoders take, at most 4096 pixels a side. A pointer position maps to the display under it, so the cursor and input cross from one display to the next as at the machine. Composing copies each display's frame on the CPU, so this mode costs more than a single display.
 
-Only the display shown follows the client's view; all displays at once follow nothing, since one view cannot fit several displays' modes.
+Only a single display shown to a controlling session follows the client's view; read-only sessions and all displays at once follow nothing, since viewers should not alter the host's display and one view cannot fit several displays' modes.
 
 ## Choosing a mode
 
@@ -39,7 +39,7 @@ Where no mode has the view's exact pixels, the server adds a virtual display of 
 
 ## Restoring
 
-Before it first changes a display, the server writes that display's mode to a journal file, and a virtual display before it adds one. Switching to another display, or the session ending normally or not, removes the virtual display, sets every journaled display back and deletes the journal; a crash removes a macOS virtual display with the process, while a Hyprland headless output waits for the journal.
+Before it first changes a display, the server writes that display's mode to a journal file, and a virtual display before it adds one. Switching to another display, or the controlling session ending normally or not, removes the virtual display, sets every journaled display back and deletes the journal; disconnecting a read-only viewer never restores or disturbs an active controlling session's display. A crash removes a macOS virtual display with the process, while a Hyprland headless output waits for the journal.
 
 A server starting with a journal left behind, after a crash or a killed process, restores it before serving. A mode it cannot set back, as on an unplugged display, keeps the journal for the next try.
 

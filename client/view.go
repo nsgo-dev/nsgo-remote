@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
 
 // resizeSettleDelay is how long the view's physical size and scale stay
@@ -48,6 +49,12 @@ type View struct {
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
+	// ReadOnly, when set and returning true, puts the view in read-only mode,
+	// suppressing input, file drops, pointer lock, local cursor hiding, and
+	// Resize sends while keeping remote rendering and touch pinch-to-zoom.
+	// When the session is controllable, changes are synced with
+	// Session.SetReadOnly.
+	ReadOnly func() bool
 	// Shortcuts are keys in OnKey's form, such as "ctrl+alt+shift+s", that
 	// the view leaves to the app's key bindings and menu rather than send
 	// to the server.
@@ -119,6 +126,27 @@ func (v View) Render(cx *core.Scope) core.Node {
 		}
 	}
 
+	isReadOnly := func(tracked bool) bool {
+		if s == nil {
+			return false
+		}
+		if !s.CanControl() {
+			return true
+		}
+		if v.ReadOnly != nil {
+			var ro bool
+			if tracked {
+				ro = v.ReadOnly()
+			} else {
+				ro = core.Untracked(cx, v.ReadOnly)
+			}
+			if ro {
+				return true
+			}
+		}
+		return s.ReadOnly()
+	}
+
 	endRelative := func() {
 		if !rel.locked {
 			return
@@ -134,6 +162,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 	// followRelative starts and ends relative mode as the server's cursor
 	// hides and shows.
 	followRelative := func(c cursorSnapshot) {
+		if isReadOnly(false) {
+			endRelative()
+			return
+		}
 		select {
 		case <-s.Done():
 			endRelative()
@@ -165,123 +197,6 @@ func (v View) Render(cx *core.Scope) core.Node {
 		p := size.GetUntracked()
 		return p.X, p.Y
 	}
-
-	tick := func() {
-		if s == nil {
-			return
-		}
-		if !onGPU.GetUntracked() {
-			if img, changed := s.frames.present(); changed {
-				frame.Set(frameRef{img: img, version: frame.GetUntracked().version + 1})
-				if drawnHook != nil {
-					drawnHook(s)
-				}
-				if p := img.Rect.Size(); p != size.GetUntracked() {
-					size.Set(p)
-				}
-			}
-		}
-		curCursor := cursor.GetUntracked()
-		if c := s.frames.cursor(); c.seq != lastCursorSq {
-			lastCursorSq = c.seq
-			if !localCursor.GetUntracked().active || !sameCursorAppearance(curCursor, c) {
-				cursor.Set(c)
-			}
-			curCursor = c
-		}
-		pw, ph := picSize(false)
-		wantHide := curCursor.visible && curCursor.img != nil && pw > 0 && ph > 0
-		if hideLocalCursor.GetUntracked() != wantHide {
-			hideLocalCursor.Set(wantHide)
-		}
-		followRelative(curCursor)
-	}
-
-	if s != nil {
-		syncClipboard(cx, s)
-		if isDesktopOS(cx.Env().OS()) {
-			cx.Post(func() {
-				if !stopped {
-					ref.Focus()
-				}
-			})
-		}
-
-		var loop func(time.Time)
-		loop = func(t time.Time) {
-			if stopped {
-				return
-			}
-			frameTime = t
-			tick()
-			stopFrame = cx.RequestAnimationFrame(loop)
-		}
-		stopFrame = cx.RequestAnimationFrame(loop)
-
-		var (
-			lastBox      core.Size
-			hasBox       bool
-			lastPicScale float64
-		)
-		cx.Effect(func() {
-			sz := box.Get()
-			pixelRatio := float64(cx.Env().PixelRatio())
-			picScale := effectivePictureScale(v.PictureScale)
-			w, h, scale := requestedViewSize(sz, pixelRatio, picScale)
-			if w <= 0 || h <= 0 {
-				return
-			}
-			boxChanged := !hasBox || sz != lastBox
-			picScaleChanged := hasBox && picScale != lastPicScale
-			lastBox, hasBox, lastPicScale = sz, true, picScale
-
-			zoom.Set(zoomed{scale: 1})
-			if stopResize != nil {
-				stopResize()
-				stopResize = nil
-			}
-			if w == lastW && h == lastH && scale == lastScale {
-				return
-			}
-			if picScaleChanged && !boxChanged {
-				if stopped {
-					return
-				}
-				lastW, lastH, lastScale = w, h, scale
-				_ = s.Resize(w, h, scale)
-				return
-			}
-			targetW, targetH, targetScale := w, h, scale
-			stopResize = cx.AfterFunc(resizeSettleDelay, func() {
-				stopResize = nil
-				if stopped {
-					return
-				}
-				if targetW == lastW && targetH == lastH && targetScale == lastScale {
-					return
-				}
-				lastW, lastH, lastScale = targetW, targetH, targetScale
-				_ = s.Resize(targetW, targetH, targetScale)
-			})
-		})
-	}
-
-	cx.Cleanup(func() {
-		stopped = true
-		endRelative()
-		if stopFrame != nil {
-			stopFrame()
-			stopFrame = nil
-		}
-		if stopResize != nil {
-			stopResize()
-			stopResize = nil
-		}
-		if s != nil {
-			s.frames.detach()
-		}
-		frame.Set(frameRef{})
-	})
 
 	// placed is where the picture is in the view.
 	placed := func(tracked bool) core.Bounds {
@@ -372,12 +287,168 @@ func (v View) Render(cx *core.Scope) core.Node {
 		endRelative()
 	}
 
+	tick := func() {
+		if s == nil {
+			return
+		}
+		if !onGPU.GetUntracked() {
+			if img, changed := s.frames.present(); changed {
+				frame.Set(frameRef{img: img, version: frame.GetUntracked().version + 1})
+				if drawnHook != nil {
+					drawnHook(s)
+				}
+				if p := img.Rect.Size(); p != size.GetUntracked() {
+					size.Set(p)
+				}
+			}
+		}
+		ro := isReadOnly(false)
+		curCursor := cursor.GetUntracked()
+		if c := s.frames.cursor(); c.seq != lastCursorSq {
+			lastCursorSq = c.seq
+			if ro || !localCursor.GetUntracked().active || !sameCursorAppearance(curCursor, c) {
+				cursor.Set(c)
+			}
+			curCursor = c
+		}
+		if ro && localCursor.GetUntracked().active {
+			cursor.Set(curCursor)
+			localCursor.Set(localCursorState{})
+		}
+		pw, ph := picSize(false)
+		wantHide := !ro && curCursor.visible && curCursor.img != nil && pw > 0 && ph > 0
+		if hideLocalCursor.GetUntracked() != wantHide {
+			hideLocalCursor.Set(wantHide)
+		}
+		followRelative(curCursor)
+	}
+
+	if s != nil {
+		syncClipboard(cx, s)
+		if isDesktopOS(cx.Env().OS()) {
+			cx.Post(func() {
+				if !stopped {
+					ref.Focus()
+				}
+			})
+		}
+
+		var loop func(time.Time)
+		loop = func(t time.Time) {
+			if stopped {
+				return
+			}
+			frameTime = t
+			tick()
+			stopFrame = cx.RequestAnimationFrame(loop)
+		}
+		stopFrame = cx.RequestAnimationFrame(loop)
+
+		var (
+			lastBox      core.Size
+			lastZoomBox  core.Size
+			hasBox       bool
+			hasZoomBox   bool
+			lastPicScale float64
+		)
+		cx.Effect(func() {
+			sz := box.Get()
+			if s.CanControl() && v.ReadOnly != nil {
+				wantRO := v.ReadOnly()
+				if wantRO && !s.ReadOnly() {
+					releaseAll()
+					if localCursor.GetUntracked().active {
+						cursor.Set(s.frames.cursor())
+						localCursor.Set(localCursorState{})
+					}
+					hideLocalCursor.Set(false)
+					_ = s.SetReadOnly(true)
+				} else if !wantRO && s.ReadOnly() {
+					_ = s.SetReadOnly(false)
+				}
+			}
+			ro := isReadOnly(false)
+			if sz.Width > 0 && sz.Height > 0 && (!hasZoomBox || sz != lastZoomBox) {
+				lastZoomBox, hasZoomBox = sz, true
+				zoom.Set(zoomed{scale: 1})
+			}
+			if ro {
+				if stopResize != nil {
+					stopResize()
+					stopResize = nil
+				}
+				return
+			}
+			pixelRatio := float64(cx.Env().PixelRatio())
+			picScale := effectivePictureScale(v.PictureScale)
+			w, h, scale := requestedViewSize(sz, pixelRatio, picScale)
+			if w <= 0 || h <= 0 {
+				return
+			}
+			boxChanged := !hasBox || sz != lastBox
+			picScaleChanged := hasBox && picScale != lastPicScale
+			lastBox, hasBox, lastPicScale = sz, true, picScale
+
+			zoom.Set(zoomed{scale: 1})
+			if stopResize != nil {
+				stopResize()
+				stopResize = nil
+			}
+			if w == lastW && h == lastH && scale == lastScale {
+				return
+			}
+			if picScaleChanged && !boxChanged {
+				if stopped || isReadOnly(false) {
+					return
+				}
+				lastW, lastH, lastScale = w, h, scale
+				_ = s.Resize(w, h, scale)
+				return
+			}
+			targetW, targetH, targetScale := w, h, scale
+			stopResize = cx.AfterFunc(resizeSettleDelay, func() {
+				stopResize = nil
+				if stopped || isReadOnly(false) {
+					return
+				}
+				if targetW == lastW && targetH == lastH && targetScale == lastScale {
+					return
+				}
+				lastW, lastH, lastScale = targetW, targetH, targetScale
+				_ = s.Resize(targetW, targetH, targetScale)
+			})
+		})
+	}
+
+	cx.Cleanup(func() {
+		stopped = true
+		endRelative()
+		if stopFrame != nil {
+			stopFrame()
+			stopFrame = nil
+		}
+		if stopResize != nil {
+			stopResize()
+			stopResize = nil
+		}
+		if s != nil {
+			s.frames.detach()
+		}
+		frame.Set(frameRef{})
+	})
+
 	touches := newTouchGestures(touchActions{
 		pointer: func(at core.Point, b Buttons) {
+			if isReadOnly(false) {
+				return
+			}
 			buttons = b
 			sendPointer(at)
 		},
 		wheel: func(dx, dy int) {
+			if isReadOnly(false) {
+				return
+			}
 			if s != nil {
 				_ = s.Wheel(dx, dy)
 			}
@@ -521,10 +592,19 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			// iPhones and iPads give views no keys, so a touch leaves the
 			// focus, and the software keyboard, where they are.
-			if e.Phase == core.TouchStart && os != core.OSIOS {
+			if !isReadOnly(false) && e.Phase == core.TouchStart && os != core.OSIOS {
 				ref.Focus()
 			}
 			touches.handle(e)
+		}
+	}
+
+	var onFileDrop func(uris []string)
+	if s != nil && s.CanControl() && s.files != nil && s.caps.Has(wire.CapFiles) {
+		onFileDrop = func(uris []string) {
+			if !isReadOnly(false) {
+				dropFiles(s, uris)
+			}
 		}
 	}
 
@@ -545,6 +625,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			box.Set(b.Size)
 		},
 		OnMouseDown: func(e core.MouseButtonEvent) {
+			if isReadOnly(false) {
+				return
+			}
 			ref.Focus()
 			syncModifiers(e.Modifiers, 0)
 			if s != nil {
@@ -557,6 +640,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			sendPointer(e.Position)
 		},
 		OnMouseUp: func(e core.MouseButtonEvent) {
+			if isReadOnly(false) {
+				return
+			}
 			syncModifiers(e.Modifiers, 0)
 			if !rel.locked {
 				localCursor.Set(localCursorState{active: true, pos: e.Position})
@@ -565,6 +651,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 			sendPointer(e.Position)
 		},
 		OnMouseMove: func(e core.MouseEvent) {
+			if isReadOnly(false) {
+				return
+			}
 			syncModifiers(e.Modifiers, 0)
 			if !rel.locked {
 				localCursor.Set(localCursorState{active: true, pos: e.Position})
@@ -580,7 +669,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 		},
 		OnPointerDelta: func(dx, dy float64) {
-			if s == nil || !rel.locked {
+			if s == nil || !rel.locked || isReadOnly(false) {
 				return
 			}
 			unit := motionPixelsPerUnit(cx.Env().OS(), float64(cx.Env().PixelRatio()))
@@ -594,7 +683,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			rel.unlock()
 		},
 		OnWheel: func(e core.WheelEvent) bool {
-			if s == nil {
+			if s == nil || isReadOnly(false) {
 				return false
 			}
 			syncModifiers(e.Modifiers, 0)
@@ -609,7 +698,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		OnTouch: onTouch,
 		OnKeyDown: func(e core.KeyEvent) bool {
-			if s == nil || isShortcut(e, v.Shortcuts, cx.Env().AppleKeys()) {
+			if s == nil || isReadOnly(false) || isShortcut(e, v.Shortcuts, cx.Env().AppleKeys()) {
 				return false
 			}
 			if usage := hidUsage(e); usage != 0 {
@@ -625,7 +714,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			return false
 		},
 		OnKeyUp: func(e core.KeyEvent) {
-			if s == nil {
+			if s == nil || isReadOnly(false) {
 				return
 			}
 			// A key left to the app or released already never went down there.
@@ -638,7 +727,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			syncModifiers(e.Modifiers, 0)
 		},
 		OnBlur:     releaseAll,
-		OnFileDrop: fileDrop(s),
+		OnFileDrop: onFileDrop,
 	}
 }
 

@@ -70,3 +70,8 @@ codecUnencodable: 服务端无法编码 {codec}。
 noCommonCodec: 服务端和本设备没有共同支持的视频编码。
 droppedFrames: 丢帧
 sound: 声音
+readOnly: 只读
+allowMultiple: 允许多个连接
+connectedReadOnly: 已连接：{address}（只读）
+clientReadOnly: "{address}（只读）"
+disconnectAll: 全部断开

@@ -17,8 +17,8 @@ const defaultPort = "47100"
 
 // Connection is a saved connection: a name, the IP address and port it
 // dials as one address, which way its clipboard goes, the codec it forces,
-// empty for the best both ends have, and whether it plays the server's
-// sound.
+// empty for the best both ends have, whether it plays the server's sound,
+// and whether it connects read-only.
 type Connection struct {
 	ID        string               `json:"id"`
 	Name      string               `json:"name"`
@@ -26,6 +26,7 @@ type Connection struct {
 	Clipboard client.ClipboardMode `json:"clipboard,omitempty"`
 	Codec     string               `json:"codec,omitempty"`
 	NoSound   bool                 `json:"noSound,omitempty"`
+	ReadOnly  bool                 `json:"readOnly,omitempty"`
 }
 
 // Host and Port are the address's parts.

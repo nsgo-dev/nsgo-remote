@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -62,20 +64,38 @@ type Host struct {
 	// the view's size where none fits, as macOS and Hyprland can. Sessions
 	// read it as they start.
 	NoVirtualDisplay bool
+	// ReadOnly enforces read-only mode on all sessions served by this host.
+	ReadOnly bool
+	// MaxSessions bounds how many sessions may run concurrently: 0 defaults
+	// to 1, positive values allow up to MaxSessions concurrent sessions, and
+	// negative values allow unlimited concurrent sessions.
+	MaxSessions int
 
-	initMu   sync.Mutex
-	srv      *server.Server
-	journal  *display.Journal
-	restored bool
+	initMu      sync.Mutex
+	baseReady   bool
+	baseCfg     server.Config
+	srvSettings hostSettings
+	srv         *server.Server
+	journal     *display.Journal
+	restored    bool
 
 	mu       sync.Mutex
 	listener net.Listener
-	session  *session
+	all      []*session
+	nextID   uint64
 	starting bool
 	stoppers int
 	stopCh   chan struct{}
 	active   int
 	drained  chan struct{}
+}
+
+type hostSettings struct {
+	readOnly    bool
+	maxSessions int
+	noClipboard bool
+	noFiles     bool
+	noAudio     bool
 }
 
 const (
@@ -87,14 +107,16 @@ const (
 	endingWait = 10 * time.Second
 )
 
-// session is the running session: its client's address, how to end it,
-// whether it is ending and whether it has ended.
+// session is one running or handshaking session on the host.
 type session struct {
-	from   string
-	end    context.CancelFunc
-	once   sync.Once
-	ending chan struct{} // closed once the client or the host ends it
-	done   chan struct{} // closed once the display is restored
+	id       string
+	from     string
+	readOnly bool
+	admitted bool
+	end      context.CancelFunc
+	once     sync.Once
+	ending   chan struct{} // closed once the client or the host ends it
+	done     chan struct{} // closed once the session finishes and restores
 }
 
 func (s *session) ended() { s.once.Do(func() { close(s.ending) }) }
@@ -119,12 +141,21 @@ func (c sessionStream) Close() error {
 	return c.ReadWriteCloser.Close()
 }
 
-// State is whether the host listens, where, and the address of the client
-// it serves.
+// SessionInfo describes one active session on a Host.
+type SessionInfo struct {
+	ID       string
+	Address  string
+	ReadOnly bool
+}
+
+// State is whether the host listens, where, the first active client address,
+// and how many sessions are active. State is comparable; call Sessions for the
+// full per-session list.
 type State struct {
-	Listening bool
-	Address   string
-	Session   string
+	Listening    bool
+	Address      string
+	Session      string
+	SessionCount int
 }
 
 // State returns the host's state.
@@ -132,13 +163,54 @@ func (h *Host) State() State {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var s State
-	if h.session != nil {
-		s.Session = h.session.from
+	for _, sess := range h.all {
+		if !sess.admitted {
+			continue
+		}
+		if s.Session == "" {
+			s.Session = sess.from
+		}
+		s.SessionCount++
 	}
 	if h.listener != nil {
 		s.Listening, s.Address = true, h.listener.Addr().String()
 	}
 	return s
+}
+
+// Sessions returns a snapshot of the host's currently active sessions.
+func (h *Host) Sessions() []SessionInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []SessionInfo
+	for _, sess := range h.all {
+		if !sess.admitted {
+			continue
+		}
+		out = append(out, SessionInfo{
+			ID:       sess.id,
+			Address:  sess.from,
+			ReadOnly: sess.readOnly,
+		})
+	}
+	return out
+}
+
+func (h *Host) maxSessions() int {
+	if h.MaxSessions == 0 {
+		return 1
+	}
+	return h.MaxSessions
+}
+
+func (h *Host) settings() hostSettings {
+	return hostSettings{
+		readOnly:    h.ReadOnly,
+		maxSessions: h.MaxSessions,
+		noClipboard: h.NoClipboard,
+		noFiles:     h.NoFiles,
+		noAudio:     h.NoAudio,
+	}
 }
 
 func (h *Host) enter() (<-chan struct{}, bool) {
@@ -165,11 +237,14 @@ func (h *Host) leave() {
 }
 
 // ensureInit lazily creates the platform backends and display journal and
-// restores any leftover journal before the first session runs.
+// restores any leftover journal before the first session runs. When no
+// sessions are active and host settings changed (for example after Stop and
+// Start), it rebuilds the server wrapper without reinitializing the platform
+// backends.
 func (h *Host) ensureInit() (*server.Server, error) {
 	h.initMu.Lock()
 	defer h.initMu.Unlock()
-	if h.srv == nil {
+	if !h.baseReady {
 		p := h.Platform
 		if p == nil {
 			p = platform
@@ -195,11 +270,23 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		} else if cfg.Display == nil {
 			cfg.Display = noopDisplay{}
 		}
+		h.baseCfg = cfg
+		h.baseReady = true
+	}
+	cur := h.settings()
+	h.mu.Lock()
+	idle := len(h.all) == 0
+	h.mu.Unlock()
+	if h.srv == nil || (idle && cur != h.srvSettings) {
+		cfg := h.baseCfg
 		if h.SendSAS != nil {
 			cfg.SendSAS = h.SendSAS
 		}
 		h.configureFiles(&cfg)
+		cfg.ReadOnly = cur.readOnly
+		cfg.MaxSessions = cur.maxSessions
 		h.srv = server.New(cfg)
+		h.srvSettings = cur
 	}
 	if !h.restored {
 		if h.journal != nil {
@@ -265,7 +352,7 @@ func (h *Host) start(address string) (net.Listener, *server.Server, error) {
 	}
 	if h.journal != nil {
 		h.mu.Lock()
-		busy := h.session != nil
+		busy := len(h.all) > 0
 		h.mu.Unlock()
 		if !busy {
 			if err := h.journal.Restore(); err != nil {
@@ -342,50 +429,58 @@ func (h *Host) accept(l net.Listener, srv *server.Server, stopCh <-chan struct{}
 	}
 }
 
-// serveSession runs a session on stream. It refuses stream while another
-// session runs, unless that one ends within endingGrace and restores the
-// display within endingWait.
+// serveSession runs a session on stream. When MaxSessions is 0 or 1, it
+// preserves the single-session graceful handoff (waiting up to endingGrace for
+// an ending session and endingWait for display restore). When concurrent
+// sessions are allowed and capacity remains, it admits connections immediately.
 func (h *Host) serveSession(ctx context.Context, srv *server.Server, stream io.ReadWriteCloser, remoteAddr string, l net.Listener, stopCh <-chan struct{}) error {
+	limit := h.maxSessions()
 	h.mu.Lock()
-	for h.session != nil && h.stoppers == 0 && (l == nil || h.listener == l) {
-		cur := h.session
+	if limit == 1 {
+		for len(h.all) >= 1 && h.stoppers == 0 && (l == nil || h.listener == l) {
+			cur := h.all[0]
+			h.mu.Unlock()
+
+			grace := time.NewTimer(endingGrace)
+			select {
+			case <-cur.ending:
+				grace.Stop()
+			case <-ctx.Done():
+				grace.Stop()
+				stream.Close()
+				return ctx.Err()
+			case <-stopCh:
+				grace.Stop()
+				stream.Close()
+				return context.Canceled
+			case <-grace.C:
+				wire.Refuse(stream, server.ErrBusy.Error())
+				return server.ErrBusy
+			}
+
+			wait := time.NewTimer(endingWait)
+			select {
+			case <-cur.done:
+				wait.Stop()
+			case <-ctx.Done():
+				wait.Stop()
+				stream.Close()
+				return ctx.Err()
+			case <-stopCh:
+				wait.Stop()
+				stream.Close()
+				return context.Canceled
+			case <-wait.C:
+				wire.Refuse(stream, server.ErrBusy.Error())
+				return server.ErrBusy
+			}
+
+			h.mu.Lock()
+		}
+	} else if limit > 0 && len(h.all) >= limit {
 		h.mu.Unlock()
-
-		grace := time.NewTimer(endingGrace)
-		select {
-		case <-cur.ending:
-			grace.Stop()
-		case <-ctx.Done():
-			grace.Stop()
-			stream.Close()
-			return ctx.Err()
-		case <-stopCh:
-			grace.Stop()
-			stream.Close()
-			return context.Canceled
-		case <-grace.C:
-			wire.Refuse(stream, server.ErrBusy.Error())
-			return server.ErrBusy
-		}
-
-		wait := time.NewTimer(endingWait)
-		select {
-		case <-cur.done:
-			wait.Stop()
-		case <-ctx.Done():
-			wait.Stop()
-			stream.Close()
-			return ctx.Err()
-		case <-stopCh:
-			wait.Stop()
-			stream.Close()
-			return context.Canceled
-		case <-wait.C:
-			wire.Refuse(stream, server.ErrBusy.Error())
-			return server.ErrBusy
-		}
-
-		h.mu.Lock()
+		wire.Refuse(stream, server.ErrBusy.Error())
+		return server.ErrBusy
 	}
 	if h.stoppers > 0 || (l != nil && h.listener != l) {
 		h.mu.Unlock()
@@ -397,47 +492,107 @@ func (h *Host) serveSession(ctx context.Context, srv *server.Server, stream io.R
 		stream.Close()
 		return err
 	}
+	h.nextID++
 	sctx, end := context.WithCancel(ctx)
-	s := &session{from: remoteAddr, ending: make(chan struct{}), done: make(chan struct{})}
+	ro := h.ReadOnly
+	s := &session{
+		id:       strconv.FormatUint(h.nextID, 10),
+		from:     remoteAddr,
+		readOnly: ro,
+		ending:   make(chan struct{}),
+		done:     make(chan struct{}),
+	}
 	s.end = func() { s.ended(); end() }
-	h.session = s
+	h.all = append(h.all, s)
 	h.mu.Unlock()
 
 	stopCancel := context.AfterFunc(ctx, s.ended)
 	defer stopCancel()
 
-	h.changed()
 	if h.journal != nil {
 		h.journal.SetNoVirtual(h.NoVirtualDisplay)
 	}
-	err := srv.Serve(sctx, sessionStream{stream, s})
+	err := srv.ServeWith(sctx, sessionStream{stream, s}, server.SessionOptions{
+		ReadOnly: ro,
+		OnStart: func(effectiveRO bool) {
+			h.mu.Lock()
+			s.admitted = true
+			s.readOnly = effectiveRO
+			h.mu.Unlock()
+			h.changed()
+		},
+	})
 	s.end()
 	h.mu.Lock()
-	h.session = nil
+	wasAdmitted := s.admitted
+	if i := slices.Index(h.all, s); i >= 0 {
+		h.all = slices.Delete(h.all, i, i+1)
+	}
 	h.mu.Unlock()
 	close(s.done)
-	if err != nil && !errors.Is(err, context.Canceled) && h.OnError != nil {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, server.ErrBusy) && h.OnError != nil {
 		h.OnError(err)
 	}
-	h.changed()
+	if wasAdmitted {
+		h.changed()
+	}
 	return err
 }
 
-// EndSession ends the running session, which restores the display.
+// EndSession ends all active sessions, restoring the display if a controlling
+// session was running.
 func (h *Host) EndSession() {
 	h.mu.Lock()
-	s := h.session
+	all := slices.Clone(h.all)
 	h.mu.Unlock()
-	if s != nil {
+	for _, s := range all {
 		s.end()
 	}
 }
 
-// Stop stops listening and ends the session, returning once every active
-// Serve call has finished and its display is restored.
+// EndSessionByID ends the active session with the given ID, if any.
+func (h *Host) EndSessionByID(id string) {
+	h.mu.Lock()
+	var target *session
+	for _, s := range h.all {
+		if s.id == id {
+			target = s
+			break
+		}
+	}
+	h.mu.Unlock()
+	if target != nil {
+		target.end()
+	}
+}
+
+// Displays returns the host's displays, or errors.ErrUnsupported when the
+// platform has no Displays backend.
+func (h *Host) Displays() ([]server.DisplayInfo, error) {
+	srv, err := h.ensureInit()
+	if err != nil {
+		return nil, err
+	}
+	return srv.Displays()
+}
+
+// SelectDisplay switches the display shown by the host (an ID from Displays,
+// "" for the primary display, or server.AllDisplays), broadcasting the updated
+// list and forcing a keyframe for all active sessions.
+func (h *Host) SelectDisplay(id string) error {
+	srv, err := h.ensureInit()
+	if err != nil {
+		return err
+	}
+	return srv.SelectDisplay(id)
+}
+
+// Stop stops listening and ends all active sessions, returning once every
+// active Serve call has finished and any modified display is restored.
 func (h *Host) Stop() {
 	h.mu.Lock()
-	l, s := h.listener, h.session
+	l := h.listener
+	all := slices.Clone(h.all)
 	h.listener = nil
 	h.stoppers++
 	if h.stopCh != nil {
@@ -456,7 +611,7 @@ func (h *Host) Stop() {
 	if l != nil {
 		l.Close()
 	}
-	if s != nil {
+	for _, s := range all {
 		s.end()
 	}
 	if wait != nil {

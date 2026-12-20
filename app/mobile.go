@@ -35,20 +35,42 @@ func mobileMain(cx *core.Scope, cs Connections) core.Node {
 func MobileSession(cx *core.Scope, c Connection, leave func()) core.Node {
 	mobile.Immersive(cx, true)
 	cx.Cleanup(func() { mobile.Immersive(cx, false) })
-	return sessionView(cx, c, leave, func(cx *core.Scope, s *client.Session) core.Node {
-		return sessionControls(cx, s, leave)
+	readOnly := core.NewSignal(cx, c.ReadOnly)
+	v := sessionView(cx, c, leave, func(cx *core.Scope, s *client.Session) core.Node {
+		return sessionControls(cx, s, readOnly, leave)
 	})
+	v.ReadOnly = readOnly.Get
+	v.OnState = func(_ client.SessionState, s *client.Session) {
+		if s == nil {
+			readOnly.Set(c.ReadOnly)
+		} else if !s.CanControl() {
+			readOnly.Set(true)
+		}
+	}
+	return v
 }
 
 // sessionControls are the buttons over a session, and the field that takes
 // the software keyboard's text with the bar of the keys it lacks.
-func sessionControls(cx *core.Scope, s *client.Session, leave func()) core.Node {
+func sessionControls(cx *core.Scope, s *client.Session, readOnly *core.Signal[bool], leave func()) core.Node {
 	var field core.Ref
 	typing := core.NewSignal(cx, false)
 	k := &keys{s: s, held: core.NewSignal(cx, modifiers(0))}
 	// composed is the text an input method last committed while composing.
 	var composing bool
 	var composed string
+
+	isReadOnly := func() bool { return !s.CanControl() || readOnly.Get() }
+	toggleReadOnly := func() {
+		if s.CanControl() {
+			ro := !readOnly.GetUntracked()
+			if ro && typing.GetUntracked() {
+				field.Blur()
+				cx.DismissKeyboard()
+			}
+			readOnly.Set(ro)
+		}
+	}
 
 	input := core.Input{
 		Ref:                  &field,
@@ -86,11 +108,11 @@ func sessionControls(cx *core.Scope, s *client.Session, leave func()) core.Node 
 		OnBlur:   func() { typing.Set(false) },
 	}
 
-	buttons := core.View{
-		Style: core.Style{Position: core.Absolute, Top: core.Pt(8), Right: core.Pt(8), Direction: core.Row, Gap: 8,
-			MarginEnv: core.EnvEdges{Top: core.EnvSafeArea, Right: core.EnvSafeArea}},
-		Children: []core.Node{
-			ui.IconButton{Icon: lucide.Keyboard, Label: locales.Keyboard(cx), Variant: ui.IconButtonFilled, TestID: "keyboard",
+	var barButtons []core.Node
+	barButtons = append(barButtons, core.Show{
+		When: func() bool { return !isReadOnly() },
+		Then: func(cx *core.Scope) core.Node {
+			return ui.IconButton{Icon: lucide.Keyboard, Label: locales.Keyboard(cx), Variant: ui.IconButtonFilled, TestID: "keyboard",
 				Selected: typing.Get,
 				OnPress: func() {
 					if typing.GetUntracked() {
@@ -99,11 +121,38 @@ func sessionControls(cx *core.Scope, s *client.Session, leave func()) core.Node 
 					} else {
 						field.Focus()
 					}
-				}},
-			ui.IconButton{Icon: lucide.Unplug, Label: locales.Disconnect(cx), Variant: ui.IconButtonFilled, OnPress: leave},
+				}}
 		},
+	})
+	if s.CanControl() {
+		barButtons = append(barButtons, ui.IconButton{
+			Icon: func() *core.SVG {
+				if isReadOnly() {
+					return lucide.Eye()
+				}
+				return lucide.EyeOff()
+			},
+			Label:    locales.ReadOnly(cx),
+			Variant:  ui.IconButtonFilled,
+			TestID:   "read-only",
+			Selected: isReadOnly,
+			OnPress:  toggleReadOnly,
+		})
 	}
-	return core.Group{input, buttons, keyBar(cx, k)}
+	barButtons = append(barButtons, ui.IconButton{Icon: lucide.Unplug, Label: locales.Disconnect(cx), Variant: ui.IconButtonFilled, OnPress: leave})
+
+	buttons := core.View{
+		Style: core.Style{Position: core.Absolute, Top: core.Pt(8), Right: core.Pt(8), Direction: core.Row, Gap: 8,
+			MarginEnv: core.EnvEdges{Top: core.EnvSafeArea, Right: core.EnvSafeArea}},
+		Children: barButtons,
+	}
+	return core.Group{
+		core.Show{
+			When: func() bool { return !isReadOnly() },
+			Then: func(cx *core.Scope) core.Node { return core.Group{input, keyBar(cx, k)} },
+		},
+		buttons,
+	}
 }
 
 // keyBar is the row of keys the software keyboard lacks, over it: Esc,
