@@ -75,7 +75,7 @@ NSGo Media's codec package owns the FFmpeg binding, the libraries' builds and th
 
 ## Data and state
 
-The server keeps only the display journal, of modes and virtual displays, and, on GNOME and KDE, the portal's restore token, in the user's state directory; a killed server spends the token, so the portal asks again. Each end keeps clipboard files from the other in a temporary folder of the session. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
+The server keeps only the display journal, of modes and virtual displays, and, on GNOME and KDE, the portal's restore token, in the user's state directory; a killed server spends the token, and one that restores no monitor is dropped, so the portal asks again. Each end keeps clipboard files from the other in a temporary folder of the session. The app stores its saved connections and its settings, the server's among them, in NSGo's storage. The protocol carries no state between sessions.
 
 ## Verification
 

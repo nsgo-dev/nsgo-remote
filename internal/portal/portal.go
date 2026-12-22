@@ -51,6 +51,9 @@ const probeTimeout = 30 * time.Second
 // ErrDeclined reports a user who declined to share the desktop.
 var ErrDeclined = errors.New("portal: the user declined to share the desktop")
 
+// errNoMonitor reports a portal session started without a monitor's stream.
+var errNoMonitor = errors.New("portal: the user shared no monitor")
+
 // stream is a PipeWire stream a session receives.
 type stream interface{ Close() }
 
@@ -311,11 +314,29 @@ func (d *Desktop) release(s *session) {
 	s.close()
 }
 
-// start opens a session: it asks for the keyboard and pointer, keeping the
-// choice with the saved restore token, and for one monitor, then starts it,
-// which shows the user the portal's dialog unless the token restores their
-// choice, and receives its PipeWire stream.
-func (d *Desktop) start(ctx context.Context) (_ *session, err error) {
+// start opens a session with the saved restore token. GNOME restores a
+// choice without a monitor, or whose monitor is gone, as a session without a
+// stream, and never asks the user; start then drops the token and opens
+// another session without it, once, so the portal shows its dialog.
+func (d *Desktop) start(ctx context.Context) (*session, error) {
+	restore := ""
+	if d.rdVersion >= 2 {
+		restore = d.restoreToken()
+	}
+	s, err := d.startSession(ctx, restore)
+	if restore != "" && errors.Is(err, errNoMonitor) {
+		os.Remove(d.tokenPath)
+		s, err = d.startSession(ctx, "")
+	}
+	return s, err
+}
+
+// startSession opens a session: it asks for the keyboard and pointer,
+// keeping the choice with the restore token, if any, and for one monitor,
+// then starts it, which shows the user the portal's dialog unless the token
+// restores their choice, and receives its PipeWire stream. A session that
+// fails is closed.
+func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session, err error) {
 	conn, err := d.dial()
 	if err != nil {
 		return nil, err
@@ -348,8 +369,8 @@ func (d *Desktop) start(ctx context.Context) (_ *session, err error) {
 	devices := map[string]any{"types": uint32(devicesKeyboard | devicesPointer)}
 	if d.rdVersion >= 2 {
 		devices["persist_mode"] = uint32(persistUntilRevoked)
-		if t := d.restoreToken(); t != "" {
-			devices["restore_token"] = t
+		if restore != "" {
+			devices["restore_token"] = restore
 		}
 	}
 	if _, err := s.request(ctx, remoteDesktop, "SelectDevices", "oa{sv}", s.handle, devices); err != nil {
@@ -371,12 +392,13 @@ func (d *Desktop) start(ctx context.Context) (_ *session, err error) {
 	} else if clipRequested {
 		s.stopClipboard()
 	}
-	if t, ok := value(res, "restore_token").(string); ok && t != "" {
-		d.saveRestoreToken(t)
-	}
 	streams, _ := value(res, "streams").([]any)
 	if len(streams) == 0 {
-		return nil, errors.New("portal: the user shared no monitor")
+		return nil, errNoMonitor
+	}
+	// A token saved without a monitor would restore none each time.
+	if t, ok := value(res, "restore_token").(string); ok && t != "" {
+		d.saveRestoreToken(t)
 	}
 	first, _ := streams[0].([]any)
 	if len(first) != 2 {

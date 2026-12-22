@@ -32,11 +32,15 @@ type fakePortal struct {
 	// restore tokens Start hands out in turn.
 	response uint32
 	tokens   []string
-	calls    []*dbus.Message
-	buses    []*dbustest.Bus
-	streams  []*fakeStream
-	opened   chan *fakeStream
-	size     []any
+	// noStreams is how many Starts succeed with a restore token but no
+	// stream, whatever response is, before Start answers as usual.
+	noStreams int
+	calls     []*dbus.Message
+	buses     []*dbustest.Bus
+	conns     []*dbus.Conn
+	streams   []*fakeStream
+	opened    chan *fakeStream
+	size      []any
 
 	owners           map[string]bool
 	clipboardVersion uint32
@@ -131,6 +135,7 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 	bus, conn := dbustest.New(p.t)
 	p.mu.Lock()
 	p.buses = append(p.buses, bus)
+	p.conns = append(p.conns, conn)
 	p.mu.Unlock()
 	sender := "1_42"
 	props := map[string]any{
@@ -189,6 +194,11 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 		size := p.size
 		clipEnabled := p.clipboardEnabled
 		mappingID := p.mappingID
+		noStream := p.noStreams > 0
+		if noStream {
+			p.noStreams--
+			code = 0
+		}
 		p.mu.Unlock()
 		streamProps := map[string]any{"source_type": dbus.MakeVariant(uint32(1))}
 		if size != nil {
@@ -203,6 +213,9 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 			"streams": dbus.Variant{Sig: "a(ua{sv})", Value: []any{
 				[]any{uint32(44), streamProps},
 			}},
+		}
+		if noStream {
+			delete(results, "streams")
 		}
 		if clipEnabled {
 			results["clipboard_enabled"] = dbus.MakeVariant(true)
@@ -403,6 +416,133 @@ func TestSessionAndRestoreToken(t *testing.T) {
 	}
 	if info, err := os.Stat(tokenPath); err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("the restore token's file is %v, %v", info.Mode(), err)
+	}
+}
+
+// checkClosed waits for the first n portal sessions to close, and checks
+// that their connections did.
+func (p *fakePortal) checkClosed(t *testing.T, n int) {
+	t.Helper()
+	eventually(t, "the sessions to close", func() bool { return len(p.called("Close")) >= n })
+	starts, closes := p.called("Start"), p.called("Close")
+	for i := range n {
+		if closes[i].Path != starts[i].Body[0] {
+			t.Errorf("close %d closed %v, not the session %v", i, closes[i].Path, starts[i].Body[0])
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The first connection is the probe's.
+	for i, conn := range p.conns[1 : n+1] {
+		select {
+		case <-conn.Done():
+		default:
+			t.Errorf("session %d left its connection open", i)
+		}
+	}
+}
+
+func TestRestoreWithoutMonitorAsksAgain(t *testing.T) {
+	p := newFakePortal(t)
+	p.noStreams = 1
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := p.desktop(tokenPath)
+	d.canEIS = func() bool { return true }
+	eis := &fakeEIS{}
+	d.openEIS = func(fd int, _ string) (eisInput, error) {
+		os.NewFile(uintptr(fd), "eis").Close()
+		return eis, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := d.acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.checkClosed(t, 1)
+	if n := len(p.called("Close")); n != 1 {
+		t.Errorf("closed %d sessions, want only the first", n)
+	}
+	devices := p.called("SelectDevices")
+	if len(devices) != 2 || option(devices[0], "restore_token") != "stale" || option(devices[1], "restore_token") != nil {
+		t.Errorf("selected devices with %v", devices)
+	}
+	if starts := p.called("Start"); len(starts) != 2 || starts[1].Body[0] != s.handle {
+		t.Errorf("started %v, want the open session %v second", starts, s.handle)
+	}
+	if n := len(p.called("ConnectToEIS")); n != 1 {
+		t.Errorf("connected to EIS %d times, want once", n)
+	}
+	if st := <-p.opened; st.node != 44 {
+		t.Errorf("opened node %d", st.node)
+	}
+	if saved, _ := os.ReadFile(tokenPath); string(saved) != "token-2" {
+		t.Errorf("saved the restore token %q, want the second session's", saved)
+	}
+}
+
+func TestNoMonitorShared(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		saved     string
+		noStreams int
+		response  uint32
+		// want is the error's text, and wantTokens the restore token each
+		// session selected devices with.
+		want       string
+		wantTokens []any
+	}{
+		{"without a token", "", 1, 0, "portal: the user shared no monitor", []any{nil}},
+		{"again after a token", "stale", 2, 0, "portal: the user shared no monitor", []any{"stale", nil}},
+		{"declined after a token", "stale", 1, 1, ErrDeclined.Error(), []any{"stale", nil}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newFakePortal(t)
+			p.noStreams, p.response = c.noStreams, c.response
+			tokenPath := filepath.Join(t.TempDir(), "token")
+			if c.saved != "" {
+				if err := os.WriteFile(tokenPath, []byte(c.saved), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := p.desktop(tokenPath)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := d.Capturer().Next(ctx); err == nil || err.Error() != c.want {
+				t.Errorf("Next returned %v, want %s", err, c.want)
+			}
+			n := len(c.wantTokens)
+			if got := len(p.called("Start")); got != n {
+				t.Fatalf("started %d sessions, want %d", got, n)
+			}
+			p.checkClosed(t, n)
+			if _, err := os.Stat(tokenPath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("left the restore token's file, %v", err)
+			}
+			if got := len(p.called("OpenPipeWireRemote")); got != 0 {
+				t.Errorf("opened PipeWire %d times", got)
+			}
+
+			// The next connection asks the user again.
+			p.mu.Lock()
+			p.response = 0
+			p.mu.Unlock()
+			if _, err := d.acquire(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for i, m := range p.called("SelectDevices") {
+				want := any(nil)
+				if i < n {
+					want = c.wantTokens[i]
+				}
+				if got := option(m, "restore_token"); got != want {
+					t.Errorf("session %d restored with %v, want %v", i, got, want)
+				}
+			}
+		})
 	}
 }
 
