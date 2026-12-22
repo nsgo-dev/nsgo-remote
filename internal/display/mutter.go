@@ -219,8 +219,8 @@ func (st *mutterState) primary() (*mutterLogical, *mutterMonitor) {
 	return pick, mon
 }
 
-// Follow sets monitor id's mode and scale, the primary monitor's for "", at
-// its own scale or the one the mode supports closest to the view's.
+// Follow sets monitor id's mode and scale, the primary monitor's for "", to
+// those closest to the view's logical size.
 func (m mutterDisplays) Follow(id string, width, height int, scale float64) error {
 	st, err := m.state()
 	if err != nil {
@@ -235,24 +235,21 @@ func (m mutterDisplays) Follow(id string, width, height int, scale float64) erro
 	}
 	current := mon.current.mode(lm.scale)
 	modes, refs := mutterCandidates(mon.modes, lm.scale, scale)
-	i := Closest(modes, current, width, height, scale)
+	i := ClosestLogical(modes, current, width, height, scale)
 	if i < 0 || modes[i] == current {
 		return nil
 	}
 	return m.apply(st, lm, refs[i], modes[i].Scale)
 }
 
-// mutterCandidates returns each mode at the supported scale closest to the
-// monitor's own, and to the view's.
+// mutterCandidates returns each mode at the supported scales closest to
+// followScales'.
 func mutterCandidates(list []mutterMode, current, scale float64) ([]Mode, []*mutterMode) {
 	var modes []Mode
 	var refs []*mutterMode
 	for i := range list {
 		md := &list[i]
-		for _, want := range []float64{current, scale} {
-			if want <= 0 {
-				continue
-			}
+		for _, want := range followScales(current, scale) {
 			mode := md.mode(nearestScale(md.scales, want))
 			if !slices.Contains(modes, mode) {
 				modes = append(modes, mode)

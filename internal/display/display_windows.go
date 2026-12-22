@@ -210,27 +210,14 @@ func (winDisplays) Follow(id string, width, height int, clientScale float64) err
 		if !ok {
 			return fmt.Errorf("display: %s has no mode", a.id)
 		}
-		targetW, targetH := scaledTarget(width, height, clientScale, scale(cur))
 		modes, dms := a.modes(cur)
-		i := Closest(modes, modeOf(cur), targetW, targetH, 0)
+		i := ClosestAt(modes, modeOf(cur), width, height, clientScale, scale(cur))
 		if i < 0 || modes[i] == modeOf(cur) {
 			return nil
 		}
 		return set(a, dms[i])
 	}
 	return fmt.Errorf("display: no display %q", id)
-}
-
-// scaledTarget adjusts a client's requested physical pixel size (at
-// clientScale) to the resolution that preserves logical UI size on a Windows
-// monitor whose own DPI scale is winScale.
-func scaledTarget(width, height int, clientScale, winScale float64) (int, int) {
-	if width <= 0 || height <= 0 || clientScale <= 0 || winScale <= 0 {
-		return width, height
-	}
-	targetW := max(1, int(math.Round(float64(width)*winScale/clientScale)))
-	targetH := max(1, int(math.Round(float64(height)*winScale/clientScale)))
-	return targetW, targetH
 }
 
 // Set sets display id's size and refresh rate, leaving its scale to

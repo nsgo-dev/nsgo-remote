@@ -19,8 +19,9 @@ import (
 // fakeMutter is Mutter's DisplayConfig with one monitor, or two side by
 // side, taking the configurations applied to it.
 type fakeMutter struct {
-	t  *testing.T
-	mu sync.Mutex
+	t     *testing.T
+	mu    sync.Mutex
+	modes []fakeMode
 	// current is each connector's current mode index; scale, x and y each
 	// logical monitor's, by its first connector.
 	current map[string]int
@@ -47,7 +48,7 @@ var mutterModes = []fakeMode{
 func (f *fakeMode) id() string { return fmt.Sprintf("%dx%d@%.3f", f.w, f.h, f.refresh) }
 
 func newFakeMutter(t *testing.T, connectors ...string) *fakeMutter {
-	f := &fakeMutter{t: t, current: map[string]int{}, scale: map[string]float64{}, x: map[string]int{}, order: connectors, serial: 1}
+	f := &fakeMutter{t: t, modes: mutterModes, current: map[string]int{}, scale: map[string]float64{}, x: map[string]int{}, order: connectors, serial: 1}
 	x := 0
 	for _, c := range connectors {
 		f.current[c] = 2 // 1280x800
@@ -74,7 +75,7 @@ func (f *fakeMutter) getState(*dbus.Message) (string, []any, error) {
 	for _, c := range f.order {
 		spec := []any{c, "RHT", "QEMU Monitor", "0"}
 		var modes []any
-		for i, m := range mutterModes {
+		for i, m := range f.modes {
 			props := map[string]any{}
 			if i == f.current[c] {
 				props["is-current"] = dbus.MakeVariant(true)
@@ -108,12 +109,12 @@ func (f *fakeMutter) apply(m *dbus.Message) (string, []any, error) {
 		l := lv.([]any)
 		mon := l[5].([]any)[0].([]any)
 		c, id := mon[0].(string), mon[1].(string)
-		i := slices.IndexFunc(mutterModes, func(m fakeMode) bool { return m.id() == id })
+		i := slices.IndexFunc(f.modes, func(m fakeMode) bool { return m.id() == id })
 		if i < 0 {
 			return "", nil, fmt.Errorf("no mode %s", id)
 		}
 		scale := l[2].(float64)
-		if !slices.Contains(mutterModes[i].scales, scale) {
+		if !slices.Contains(f.modes[i].scales, scale) {
 			return "", nil, fmt.Errorf("scale %g is not supported by %s", scale, id)
 		}
 		f.current[c], f.scale[c], f.x[c] = i, scale, int(l[0].(int32))
@@ -182,6 +183,54 @@ func TestMutterFollowAndRestore(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.x["Virtual-2"] != 1280 {
 		t.Errorf("restoring left the second monitor at %d", f.x["Virtual-2"])
+	}
+}
+
+// A Retina client's windows on QEMU's display, whose largest mode has fewer
+// pixels than they do, change its mode as their logical size changes, in
+// whatever order they come.
+func TestMutterFollowsLogicalSize(t *testing.T) {
+	f := newFakeMutter(t, "Virtual-1")
+	f.modes = nil
+	for _, m := range qemuModes {
+		f.modes = append(f.modes, fakeMode{m.width, m.height, m.refresh, m.scales})
+	}
+	f.current["Virtual-1"] = 1 // 2048x1152
+	b := f.backend()
+	views := []struct {
+		width, height int
+		scale         float64
+		want          Mode
+	}{
+		{2000, 1300, 2, Mode{1920, 1200, 2, 59.885}},
+		{2400, 1500, 2, Mode{1280, 800, 1, 74.994}},
+		{3000, 1880, 2, Mode{1440, 900, 1, 59.887}},
+		{3400, 2120, 2, Mode{1680, 1050, 1, 59.954}},
+		{1280, 800, 1, Mode{1280, 800, 1, 74.994}},
+		{1920, 1080, 1, Mode{1920, 1080, 1, 60}},
+	}
+	for _, order := range [][]int{{0, 1, 2, 3, 4, 5}, {3, 0, 2, 0, 1, 0, 4, 0, 5}} {
+		for _, i := range order {
+			v := views[i]
+			if err := b.Follow("", v.width, v.height, v.scale); err != nil {
+				t.Fatal(err)
+			}
+			if modes, _ := b.Modes(); modes["Virtual-1"] != v.want {
+				t.Errorf("a %dx%d@%g view set %+v, want %+v", v.width, v.height, v.scale, modes["Virtual-1"], v.want)
+			}
+		}
+	}
+}
+
+// A view at scale 1 has the pixels of its mode whatever the monitor's scale.
+func TestMutterClientScaleOne(t *testing.T) {
+	list := []mutterMode{
+		{id: "a", width: 3840, height: 2160, scales: []float64{1, 2}},
+		{id: "b", width: 1024, height: 768, scales: []float64{1}},
+	}
+	modes, _ := mutterCandidates(list, 2, 1)
+	if i := ClosestLogical(modes, Mode{3840, 2160, 2, 0}, 1920, 1080, 1); modes[i].Scale != 1 {
+		t.Errorf("a 1920x1080@1 view follows %+v", modes[i])
 	}
 }
 
@@ -277,12 +326,21 @@ func TestKScreenFollowAndRestore(t *testing.T) {
 		t.Fatalf("Modes() = %v", modes)
 	}
 	j := NewJournal(filepath.Join(t.TempDir(), "journal.json"), b)
-	if err := j.Follow(1920, 1080, 2); err != nil {
+	if err := j.Follow(2560, 1440, 2); err != nil {
 		t.Fatal(err)
 	}
 	k.mu.Lock()
 	if k.current["Virtual-1"] != "1" || k.scale["Virtual-1"] != 1.5 || k.current["Virtual-2"] != "2" {
-		t.Errorf("following 1920x1080 set %v at %v", k.current, k.scale)
+		t.Errorf("following 2560x1440@2 at 1.5 set %v at %v", k.current, k.scale)
+	}
+	k.mu.Unlock()
+	// The same pixels at the client's scale of 1 are a larger window.
+	if err := j.Follow(1280, 800, 1); err != nil {
+		t.Fatal(err)
+	}
+	k.mu.Lock()
+	if k.current["Virtual-1"] != "1" {
+		t.Errorf("following 1280x800@1 at 1.5 set %v", k.current)
 	}
 	k.scale["Virtual-1"] = 2 // the user changes the scale meanwhile
 	k.mu.Unlock()

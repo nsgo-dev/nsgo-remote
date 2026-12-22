@@ -38,6 +38,9 @@ type hostServer struct {
 	sessions *core.Signal[*[]host.SessionInfo]
 	// failed is why the server could not start, empty once it did.
 	failed *core.Signal[string]
+	// unfollowed is why the display cannot follow the client's window, empty
+	// while it does.
+	unfollowed *core.Signal[string]
 	// transfers are the session's files sent either way.
 	transfers *transfers
 	h         *host.Host
@@ -47,14 +50,15 @@ type hostServer struct {
 // newHostServer makes the app's server, starting it if its settings are on.
 func newHostServer(app *core.Scope) *hostServer {
 	s := &hostServer{
-		app:       app,
-		settings:  core.NewPersisted(app, "server", serverSettings{Address: host.DefaultAddress}, core.PersistOptions{}),
-		state:     core.NewSignal(app, host.State{}),
-		sessions:  core.NewSignal[*[]host.SessionInfo](app, nil),
-		failed:    core.NewSignal(app, ""),
-		transfers: newTransfers(app),
-		h:         &host.Host{Platform: platform},
-		jobs:      make(chan func(), 8),
+		app:        app,
+		settings:   core.NewPersisted(app, "server", serverSettings{Address: host.DefaultAddress}, core.PersistOptions{}),
+		state:      core.NewSignal(app, host.State{}),
+		sessions:   core.NewSignal[*[]host.SessionInfo](app, nil),
+		failed:     core.NewSignal(app, ""),
+		unfollowed: core.NewSignal(app, ""),
+		transfers:  newTransfers(app),
+		h:          &host.Host{Platform: platform},
+		jobs:       make(chan func(), 8),
 	}
 	s.h.OnChange = func() {
 		st := s.h.State()
@@ -67,6 +71,13 @@ func newHostServer(app *core.Scope) *hostServer {
 			s.sessions.Set(&list)
 		})
 	}
+	s.h.OnDisplayError = func(err error) {
+		why := ""
+		if err != nil {
+			why = err.Error()
+		}
+		app.Post(func() { s.unfollowed.Set(why) })
+	}
 	s.h.OnTransfer = func(t server.Transfer) { app.Post(func() { s.transfers.server(t) }) }
 	go func() {
 		for job := range s.jobs {
@@ -77,6 +88,18 @@ func newHostServer(app *core.Scope) *hostServer {
 		s.apply()
 	}
 	return s
+}
+
+// problem says why the server could not start, or why its display does not
+// follow the client's window, tracked; empty without either.
+func (s *hostServer) problem() string {
+	if why := s.failed.Get(); why != "" {
+		return why
+	}
+	if why := s.unfollowed.Get(); why != "" {
+		return locales.DisplayUnfollowed(s.app, why)
+	}
+	return ""
 }
 
 // on reports whether the settings turn the server on, tracked.

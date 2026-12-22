@@ -35,6 +35,11 @@ type Host struct {
 	OnChange func()
 	// OnError, when set, hears a session that ended with an error.
 	OnError func(err error)
+	// OnDisplayError, when set, hears why the display could not follow the
+	// controlling client's view while its session goes on, once until the
+	// reason changes, and nil once the display follows again or the session
+	// ends. It must not block or select a display.
+	OnDisplayError func(err error)
 	// SendSAS, when set, handles a client's Secure Attention Sequence
 	// (Ctrl+Alt+Del) request instead of the platform injector.
 	SendSAS func()
@@ -281,6 +286,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		cfg := h.baseCfg
 		if h.SendSAS != nil {
 			cfg.SendSAS = h.SendSAS
+		}
+		if h.OnDisplayError != nil {
+			cfg.OnDisplayError = h.OnDisplayError
 		}
 		h.configureFiles(&cfg)
 		cfg.ReadOnly = cur.readOnly
