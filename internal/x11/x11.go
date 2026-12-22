@@ -55,13 +55,14 @@ const (
 
 // Predefined atoms.
 const (
-	AtomNone     = 0
-	AtomPrimary  = 1
-	AtomAtom     = 4
-	AtomCardinal = 6
-	AtomInteger  = 19
-	AtomString   = 31
-	AtomWindow   = 33
+	AtomNone            = 0
+	AtomPrimary         = 1
+	AtomAtom            = 4
+	AtomCardinal        = 6
+	AtomInteger         = 19
+	AtomResourceManager = 23
+	AtomString          = 31
+	AtomWindow          = 33
 )
 
 // Event masks and window attributes.

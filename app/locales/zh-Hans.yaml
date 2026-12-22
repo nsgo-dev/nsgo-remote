@@ -29,6 +29,7 @@ serverSilent: 服务端没有响应了。
 noSession: 无法开始会话：{error}
 connectionLost: 连接断开了。
 sessionFailed: 会话已结束：{error}
+displayUnfollowed: 显示器无法跟随客户端的窗口大小：{error}
 keyboard: 键盘
 left: 左
 up: 上

@@ -35,6 +35,7 @@ serverSilent: The server stopped answering.
 noSession: "Couldn't start a session: {error}"
 connectionLost: The connection was lost.
 sessionFailed: "The session ended: {error}"
+displayUnfollowed: "The display can't follow the client's window: {error}"
 keyboard: Keyboard
 left: Left
 up: Up

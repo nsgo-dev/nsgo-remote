@@ -24,6 +24,7 @@ type desk struct {
 	journal map[string]string // the modes before a session changed them
 	shows   []string
 	follows chan string
+	fail    error // FollowDisplay fails with it
 }
 
 func newDesk() *desk {
@@ -60,6 +61,11 @@ func (d *desk) Follow(w, h int, scale float64) error {
 
 func (d *desk) FollowDisplay(id string, w, h int, scale float64) error {
 	d.mu.Lock()
+	if d.fail != nil {
+		defer d.mu.Unlock()
+		d.follows <- "failed"
+		return d.fail
+	}
 	if _, ok := d.journal[id]; !ok {
 		d.journal[id] = d.modes[id]
 	}
@@ -339,5 +345,65 @@ func TestDisplaysWithoutFollower(t *testing.T) {
 	}
 	if n := f.display.restores.Load(); n != 1 {
 		t.Errorf("%d restores, want one as the primary display stopped showing", n)
+	}
+}
+
+// A display that cannot follow is told of once until the reason changes, and
+// again once it follows or the session ends, which the error never does.
+func TestDisplayError(t *testing.T) {
+	f := newFixture()
+	d := newDesk()
+	heard := make(chan string, 16)
+	f.server = server.New(server.Config{
+		Capturer: f.capture, Encoders: f.encoders, Injector: f.injector,
+		Display: d, Displays: d,
+		OnDisplayError: func(err error) { heard <- fmt.Sprint(err) },
+	})
+	fail := func(err error) {
+		d.mu.Lock()
+		d.fail = err
+		d.mu.Unlock()
+	}
+	for range 2 { // each session hears for itself
+		fail(errors.New("no mode"))
+		s := f.connect(t, f.serve())
+		receive(t, d.follows)
+		if got := receive(t, heard); got != "no mode" {
+			t.Errorf("heard %q", got)
+		}
+		s.Resize(1000, 700, 2)
+		receive(t, d.follows)
+		s.Resize(1100, 700, 2)
+		receive(t, d.follows)
+		fail(errors.New("no monitor"))
+		s.Resize(1200, 700, 2)
+		receive(t, d.follows)
+		if got := receive(t, heard); got != "no monitor" {
+			t.Errorf("heard %q, want the new reason once the old repeated", got)
+		}
+		fail(nil)
+		s.Resize(1300, 700, 2)
+		if got := receive(t, d.follows); got != "a 1300x700@2" {
+			t.Errorf("followed %s", got)
+		}
+		if got := receive(t, heard); got != "<nil>" {
+			t.Errorf("heard %q as the display follows again", got)
+		}
+		fail(errors.New("no mode"))
+		s.Resize(1400, 700, 2)
+		receive(t, d.follows)
+		if got := receive(t, heard); got != "no mode" {
+			t.Errorf("heard %q", got)
+		}
+		s.Close()
+		if err := receive(t, f.served); err != nil {
+			t.Errorf("the session ended with %v", err)
+		}
+		if got := receive(t, heard); got != "<nil>" {
+			t.Errorf("heard %q as the session ended", got)
+		}
+	}
+	if len(heard) != 0 {
+		t.Errorf("heard %q too", <-heard)
 	}
 }

@@ -200,6 +200,11 @@ type Config struct {
 	Injector Injector
 	Display  Display
 	Cursor   Cursor
+	// OnDisplayError, when set, hears why the display could not follow the
+	// controlling client's view, once until the reason changes, and nil once
+	// the display follows again or that session ends. The session goes on
+	// either way. It must not block or select a display.
+	OnDisplayError func(err error)
 	// SendSAS, when set, handles a client's Secure Attention Sequence
 	// (Ctrl+Alt+Del) request instead of Injector's SASInjector method.
 	SendSAS func()
@@ -279,6 +284,7 @@ type Server struct {
 	shown        string
 	hostSelected bool
 	ctrlView     wire.View
+	followErr    error // what OnDisplayError last heard
 	dispActive   int
 	dispSubs     map[*session]*wire.DisplayList
 	dispRunning  bool
@@ -409,6 +415,7 @@ func (s *Server) ServeWith(ctx context.Context, stream io.ReadWriteCloser, opts 
 		if !ss.readOnly {
 			s.dispMu.Lock()
 			s.ctrlView = wire.View{}
+			s.reportFollowLocked(nil)
 			var rerr error
 			if s.cfg.Display != nil {
 				rerr = s.cfg.Display.Restore()
@@ -673,7 +680,7 @@ func (s *session) receive(view wire.View) {
 
 // follow sets the display shown for the controlling session's view. A mode it
 // cannot set leaves the picture at the display's mode, which the client fits
-// to its view.
+// to its view, and OnDisplayError hears why.
 func (s *session) follow(v *wire.View) {
 	if s.readOnly {
 		return
@@ -689,34 +696,50 @@ func (s *session) follow(v *wire.View) {
 // display shown, and only it: every display keeps its mode while all are
 // shown, so their layout stays the system's. Without Displays, the Display
 // follows with the primary one. The caller holds dispMu.
-func (s *Server) followShownLocked() {
-	if s.cfg.Display == nil {
+func (s *Server) followShownLocked() { s.reportFollowLocked(s.setShownLocked()) }
+
+// reportFollowLocked tells OnDisplayError of err, unless it last heard the
+// same. The caller holds dispMu.
+func (s *Server) reportFollowLocked(err error) {
+	last := s.followErr
+	s.followErr = err
+	if s.cfg.OnDisplayError == nil || err == nil && last == nil ||
+		err != nil && last != nil && err.Error() == last.Error() {
 		return
+	}
+	s.cfg.OnDisplayError(err)
+}
+
+func (s *Server) setShownLocked() error {
+	if s.cfg.Display == nil {
+		return nil
 	}
 	v := s.ctrlView
 	if v.Width == 0 || v.Height == 0 || s.shown == AllDisplays {
-		return
+		return nil
 	}
 	w, h, scale := int(v.Width), int(v.Height), float64(v.Scale)
 	f, ok := s.cfg.Display.(DisplayFollower)
 	if !ok || s.cfg.Displays == nil {
 		if s.shown == "" {
-			s.cfg.Display.Follow(w, h, scale)
+			return s.cfg.Display.Follow(w, h, scale)
 		}
-		return
+		return nil
 	}
 	id := s.shown
 	if id == "" {
 		list, err := s.cfg.Displays.Displays()
 		if err != nil {
-			return
+			return err
 		}
 		if id = primaryOf(list); id == "" {
-			return
+			return errNoDisplay
 		}
 	}
-	f.FollowDisplay(id, w, h, scale)
+	return f.FollowDisplay(id, w, h, scale)
 }
+
+var errNoDisplay = errors.New("server: no display to follow the view with")
 
 // primaryOf returns the ID of list's primary display, or its first.
 func primaryOf(list []DisplayInfo) string {

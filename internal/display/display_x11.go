@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/oneo-me/nsgo-remote/internal/x11"
 )
@@ -64,8 +66,8 @@ func (d xDisplays) Modes() (map[string]Mode, error) {
 func xMode(m x11.ModeInfo) Mode { return Mode{Width: m.Width, Height: m.Height, Refresh: m.Refresh} }
 
 // Follow sets the named output's mode, or the primary's for "", closest to
-// the view's size.
-func (d xDisplays) Follow(name string, width, height int, _ float64) error {
+// the view's logical size at the desktop's scale.
+func (d xDisplays) Follow(name string, width, height int, scale float64) error {
 	return d.retry(func(conn *x11.Conn, res *x11.Resources, heads []x11.Head) error {
 		i := x11.PrimaryHead(heads)
 		if name != "" {
@@ -84,12 +86,41 @@ func (d xDisplays) Follow(name string, width, height int, _ float64) error {
 			}
 		}
 		current := xMode(res.Modes[h.Crtc.Mode])
-		j := Closest(modes, current, width, height, 0)
+		j := ClosestAt(modes, current, width, height, scale, xScale(conn))
 		if j < 0 || ids[j] == h.Crtc.Mode {
 			return nil
 		}
 		return apply(conn, res, heads, i, res.Modes[ids[j]])
 	})
+}
+
+// maxResources bounds the resource database read for the desktop's scale.
+const maxResources = 1 << 20
+
+// xScale returns the scale the desktop draws at: Xft.dpi of the X resources
+// over 96, which desktops set for a HiDPI screen and toolkits read, or 1
+// without a plausible one. The screen's own size in millimeters is no
+// source, as servers make it up.
+func xScale(conn *x11.Conn) float64 {
+	p, err := conn.GetProperty(conn.Screen.Root, x11.AtomResourceManager, false, maxResources)
+	if err != nil || p.Format != 8 {
+		return 1
+	}
+	return resourceScale(string(p.Value))
+}
+
+func resourceScale(resources string) float64 {
+	for line := range strings.Lines(resources) {
+		name, value, _ := strings.Cut(line, ":")
+		if strings.TrimSpace(name) != "Xft.dpi" {
+			continue
+		}
+		if dpi, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && dpi >= 96 && dpi <= 8*96 {
+			return dpi / 96
+		}
+		break
+	}
+	return 1
 }
 
 func (d xDisplays) Set(name string, mode Mode) error {

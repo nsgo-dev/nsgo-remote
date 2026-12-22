@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oneo-me/nsgo-remote/internal/x11"
 	"github.com/oneo-me/nsgo-remote/internal/x11/x11test"
 )
 
@@ -63,5 +64,57 @@ func TestX11FollowAndRestore(t *testing.T) {
 	}
 	if err := d.Set("DP-1", Mode{Width: 800, Height: 600}); err == nil {
 		t.Error("a mode the output lacks was set")
+	}
+}
+
+// A HiDPI client's view follows by its logical size at the desktop's DPI.
+func TestX11FollowsLogicalSize(t *testing.T) {
+	s := x11test.New(t)
+	d := xDisplays{connect: s.Connect}
+	conn, err := s.Connect()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, c := range []struct {
+		resources string
+		want      uint32
+	}{
+		{"", 0x51}, // 1280x720
+		{"*customization:\t-color\nXft.dpi:\t192\n", 0x52}, // 2560x1440
+		{"Xft.dpi:\t144\n", 0x50},                          // 1920x1080
+	} {
+		if err := conn.ChangeProperty(conn.Screen.Root, x11.AtomResourceManager, x11.AtomString, 8, []byte(c.resources), false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Geometry(conn.Screen.Root); err != nil { // the server took the change
+			t.Fatal(err)
+		}
+		if err := d.Follow("", 2560, 1440, 2); err != nil {
+			t.Fatal(err)
+		}
+		s.Lock()
+		mode := s.Outputs[0].Mode
+		s.Unlock()
+		if mode != c.want {
+			t.Errorf("with resources %q a 2560x1440@2 view set mode %#x, want %#x", c.resources, mode, c.want)
+		}
+	}
+}
+
+func TestResourceScale(t *testing.T) {
+	for resources, want := range map[string]float64{
+		"":                                   1,
+		"Xft.dpi: 192":                       2,
+		"Xft.antialias:\t1\nXft.dpi:\t120\n": 1.25,
+		"Xft.dpi:\t0\n":                      1,
+		"Xft.dpi:\t75\n":                     1,
+		"Xft.dpi:\tNaN\n":                    1,
+		"Xft.dpi:\tlarge\n":                  1,
+		"Xft.dpi.other:\t192\n":              1,
+	} {
+		if got := resourceScale(resources); got != want {
+			t.Errorf("resources %q give scale %g, want %g", resources, got, want)
+		}
 	}
 }

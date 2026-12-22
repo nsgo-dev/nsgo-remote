@@ -150,8 +150,7 @@ func (k kscreenDisplays) Follow(name string, width, height int, scale float64) e
 		modes = append(modes, m.mode(o.Scale))
 		ids = append(ids, m.ID)
 	}
-	// The scale stays, so it plays no part in choosing.
-	i := Closest(modes, current, width, height, 0)
+	i := ClosestAt(modes, current, width, height, scale, o.Scale)
 	if i < 0 || modes[i] == current {
 		return nil
 	}

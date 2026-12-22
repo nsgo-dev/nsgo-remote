@@ -265,20 +265,36 @@ func (wlrDisplays) Follow(name string, width, height int, scale float64) error {
 		if h == nil {
 			return fmt.Errorf("display: no output %q is enabled", name)
 		}
-		current := h.current.mode(h.scale)
-		modes, refs := candidates(h.modes, h.scale, scale)
-		i := Closest(modes, current, width, height, scale)
-		if i < 0 || modes[i] == current {
+		mode, ref := wlrFollow(h, width, height, scale)
+		if ref == nil {
 			return nil
 		}
-		return s.apply(h, refs[i], modes[i])
+		return s.apply(h, ref, mode)
 	})
 }
 
-// candidates returns the modes an output can follow a view at scale with:
-// each of its modes at its own scale, and at the view's where that divides
-// the mode into whole logical pixels, which Hyprland requires.
-func candidates(list []*outputMode, current, scale float64) ([]Mode, []*outputMode) {
+// wlrFollow returns the mode h follows the view with, or no outputMode to
+// stay as it is. A mode of exactly the view's pixels, which Fits promises in
+// place of a virtual display, comes first, then the closest logical size.
+func wlrFollow(h *head, width, height int, scale float64) (Mode, *outputMode) {
+	current := h.current.mode(h.scale)
+	modes, refs := candidates(h.modes, h.scale, scale)
+	i := Closest(modes, current, width, height, scale)
+	if i >= 0 && (modes[i].Width != width || modes[i].Height != height) {
+		scales := followScales(h.scale, scale)
+		modes, refs = candidates(h.modes, scales[0], scales[1:]...)
+		i = ClosestLogical(modes, current, width, height, scale)
+	}
+	if i < 0 || modes[i] == current {
+		return Mode{}, nil
+	}
+	return modes[i], refs[i]
+}
+
+// candidates returns each of an output's modes at the first of scales, and
+// at each other one that divides the mode into whole logical pixels, which
+// Hyprland requires.
+func candidates(list []*outputMode, first float64, others ...float64) ([]Mode, []*outputMode) {
 	var modes []Mode
 	var refs []*outputMode
 	add := func(m *outputMode, s float64) {
@@ -289,9 +305,11 @@ func candidates(list []*outputMode, current, scale float64) ([]Mode, []*outputMo
 		}
 	}
 	for _, m := range list {
-		add(m, current)
-		if scale > 0 && scale != current && whole(m.width, scale) && whole(m.height, scale) {
-			add(m, scale)
+		add(m, first)
+		for _, s := range others {
+			if s > 0 && whole(m.width, s) && whole(m.height, s) {
+				add(m, s)
+			}
 		}
 	}
 	return modes, refs

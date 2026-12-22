@@ -16,6 +16,54 @@ const scaleWeight = 0.25
 // as close, it keeps current, then takes the highest refresh rate, so a
 // view that already fits changes nothing.
 func Closest(modes []Mode, current Mode, width, height int, scale float64) int {
+	return closest(modes, current, width, height, func(m Mode) float64 { return cost(m, width, height, scale) })
+}
+
+// ClosestLogical is Closest for systems that may set a mode at a scale other
+// than the client's: it compares each mode with the pixels the view has at
+// that mode's scale, so the desktop keeps the view's logical size where no
+// mode has its pixels, and the client's scale wins only among sizes about as
+// close. Without a scale of the client's, it is Closest.
+func ClosestLogical(modes []Mode, current Mode, width, height int, scale float64) int {
+	return closest(modes, current, width, height, func(m Mode) float64 {
+		w, h := scaledTarget(width, height, scale, orOne(m.Scale))
+		return cost(m, w, h, scale)
+	})
+}
+
+// ClosestAt is ClosestLogical for a display whose own scale stays whatever
+// its mode, so scales play no part beyond the view's size.
+func ClosestAt(modes []Mode, current Mode, width, height int, clientScale, displayScale float64) int {
+	width, height = scaledTarget(width, height, clientScale, displayScale)
+	return Closest(modes, current, width, height, 0)
+}
+
+// scaledTarget converts a view's physical pixels at clientScale to those of
+// the same logical size at displayScale.
+func scaledTarget(width, height int, clientScale, displayScale float64) (int, int) {
+	if width <= 0 || height <= 0 || clientScale <= 0 || displayScale <= 0 {
+		return width, height
+	}
+	targetW := max(1, int(math.Round(float64(width)*displayScale/clientScale)))
+	targetH := max(1, int(math.Round(float64(height)*displayScale/clientScale)))
+	return targetW, targetH
+}
+
+// followScales returns the scales to try each mode at for a view at scale on
+// a display at current: the view's, for sharpness, the display's own, and 1,
+// without which a display that went to the view's scale would lose the modes
+// that only fit at 1. A view at 1 has no pixels for a finer desktop.
+func followScales(current, scale float64) []float64 {
+	switch {
+	case scale <= 0:
+		return []float64{current}
+	case scale <= 1:
+		return []float64{1, scale}
+	}
+	return []float64{current, scale, 1}
+}
+
+func closest(modes []Mode, current Mode, width, height int, cost func(Mode) float64) int {
 	if width <= 0 || height <= 0 {
 		return -1
 	}
@@ -24,7 +72,7 @@ func Closest(modes []Mode, current Mode, width, height int, scale float64) int {
 		if m.Width <= 0 || m.Height <= 0 {
 			continue
 		}
-		c := cost(m, width, height, scale)
+		c := cost(m)
 		switch {
 		case best < 0 || c < bestCost-1e-9:
 		case c > bestCost+1e-9, modes[best] == current:

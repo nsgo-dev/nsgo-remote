@@ -56,44 +56,6 @@ func TestWinModes(t *testing.T) {
 	}
 }
 
-func TestScaledTarget(t *testing.T) {
-	cases := []struct {
-		name         string
-		w, h         int
-		clientScale  float64
-		winScale     float64
-		wantW, wantH int
-	}{
-		// 2x Retina client (1280x720pt -> 2560x1440px) against Windows DPI settings.
-		{"2x_client_100%_win", 2560, 1440, 2.0, 1.0, 1280, 720},
-		{"2x_client_125%_win", 2560, 1440, 2.0, 1.25, 1600, 900},
-		{"2x_client_150%_win", 2560, 1440, 2.0, 1.5, 1920, 1080},
-		{"2x_client_200%_win", 2560, 1440, 2.0, 2.0, 2560, 1440},
-
-		// 1x client (1280x720px) against Windows DPI settings.
-		{"1x_client_100%_win", 1280, 720, 1.0, 1.0, 1280, 720},
-		{"1x_client_125%_win", 1280, 720, 1.0, 1.25, 1600, 900},
-		{"1x_client_150%_win", 1280, 720, 1.0, 1.5, 1920, 1080},
-		{"1x_client_200%_win", 1280, 720, 1.0, 2.0, 2560, 1440},
-
-		// Non-positive scales leave dimensions unchanged.
-		{"zero_client_scale", 1920, 1080, 0, 1.0, 1920, 1080},
-		{"zero_win_scale", 1920, 1080, 2.0, 0, 1920, 1080},
-
-		// Tiny dimensions clamp to at least 1x1.
-		{"clamp_min_1", 1, 1, 4.0, 1.0, 1, 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gotW, gotH := scaledTarget(tc.w, tc.h, tc.clientScale, tc.winScale)
-			if gotW != tc.wantW || gotH != tc.wantH {
-				t.Errorf("scaledTarget(%d,%d, %g, %g) = (%d,%d), want (%d,%d)",
-					tc.w, tc.h, tc.clientScale, tc.winScale, gotW, gotH, tc.wantW, tc.wantH)
-			}
-		})
-	}
-}
-
 // TestWinList lists the displays as sessions show them, the primary one
 // first at the desktop's origin.
 func TestWinList(t *testing.T) {

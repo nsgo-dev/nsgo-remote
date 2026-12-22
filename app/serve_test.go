@@ -32,8 +32,9 @@ var (
 
 // fakeDisplay is one display's mode in memory.
 type fakeDisplay struct {
-	mu sync.Mutex
-	m  host.DisplayMode
+	mu   sync.Mutex
+	m    host.DisplayMode
+	fail error // Follow fails with it
 }
 
 func (d *fakeDisplay) Modes() (map[string]host.DisplayMode, error) {
@@ -43,6 +44,12 @@ func (d *fakeDisplay) Modes() (map[string]host.DisplayMode, error) {
 }
 
 func (d *fakeDisplay) Follow(w, h int, scale float64) error {
+	d.mu.Lock()
+	err := d.fail
+	d.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	return d.Set("main", host.DisplayMode{Width: w, Height: h, Scale: scale, Refresh: 60})
 }
 
@@ -283,6 +290,22 @@ func TestSettings(t *testing.T) {
 	if v, _ := app.Storage().GetItem("server"); !strings.Contains(v, moved) {
 		t.Fatalf("stored %s", v)
 	}
+}
+
+// The settings say why the display does not follow the client, while its
+// session lasts.
+func TestDisplayErrorInSettings(t *testing.T) {
+	stateDir(t)
+	address := freeAddress(t)
+	app := serverAppOn(t, &fakeDisplay{m: original, fail: errors.New("no mode")}, serverOn(address))
+	app.Press("id:settings")
+	app.Settle()
+	settings := app.Surface("title:Settings")
+	const why = "text:The display can't follow the client's window: no mode"
+	s := connectClient(t, app, address)
+	until(t, app, "the reason", func() bool { return settings.Exists(why) })
+	s.Close()
+	until(t, app, "the reason to go", func() bool { return !settings.Exists(why) })
 }
 
 // The settings turn virtual displays off and back on, keeping the choice.

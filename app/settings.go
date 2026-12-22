@@ -73,7 +73,7 @@ func SettingsView(cx *core.Scope, s *hostServer) core.Node {
 		StyleFunc: func() core.Style { return core.Style{Background: colors.Background()} },
 		Children: []core.Node{
 			ui.FormSection{
-				FooterFunc: func() string { return s.failed.Get() },
+				FooterFunc: s.problem,
 				Children:   server,
 			},
 			ui.FormSection{Children: []core.Node{

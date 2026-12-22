@@ -67,6 +67,7 @@ var Parameters = map[string][]string{
 	"ServerEnded":       {"reason"},
 	"NoSession":         {"error_"},
 	"SessionFailed":     {"error_"},
+	"DisplayUnfollowed": {"error_"},
 	"ConnectedFrom":     {"address"},
 	"SendFilesTo":       {"name"},
 	"TransferProgress":  {"done", "total"},
@@ -92,6 +93,7 @@ type Translation struct {
 	ServerEnded       func(reason string) string
 	NoSession         func(error_ string) string
 	SessionFailed     func(error_ string) string
+	DisplayUnfollowed func(error_ string) string
 	ConnectedFrom     func(address string) string
 	SendFilesTo       func(name string) string
 	TransferProgress  func(done string, total string) string
@@ -333,6 +335,7 @@ func init() {
 		i18n.MessageSpec{Key: "serverEnded", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "noSession", Params: []i18n.Param{{Name: "error", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "sessionFailed", Params: []i18n.Param{{Name: "error", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "displayUnfollowed", Params: []i18n.Param{{Name: "error", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "connectedFrom", Params: []i18n.Param{{Name: "address", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "sendFilesTo", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "transferProgress", Params: []i18n.Param{{Name: "done", Kind: i18n.ParamString}, {Name: "total", Kind: i18n.ParamString}}},
@@ -398,6 +401,9 @@ func Supply(lang string, t Translation) {
 	}
 	if t.SessionFailed != nil {
 		s.SessionFailed = t.SessionFailed
+	}
+	if t.DisplayUnfollowed != nil {
+		s.DisplayUnfollowed = t.DisplayUnfollowed
 	}
 	if t.ConnectedFrom != nil {
 		s.ConnectedFrom = t.ConnectedFrom
@@ -949,6 +955,51 @@ func (msgs Messages) SessionFailed(error_ string) string {
 			return "The session ended: " + msgs.arg(error_)
 		case "zh-Hans":
 			return "会话已结束：" + error_
+		}
+	}
+}
+
+// DisplayUnfollowed says "The display can't follow the client's window: {error}"
+// in the language the app shows under cx.
+func DisplayUnfollowed(cx *core.Scope, error_ string) string {
+	return For(cx).DisplayUnfollowed(error_)
+}
+
+// DisplayUnfollowed is the package's DisplayUnfollowed in the language of msgs.
+func (msgs Messages) DisplayUnfollowed(error_ string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.DisplayUnfollowed(error_))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "displayUnfollowed", error_); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].DisplayUnfollowed; f != nil {
+					return f(error_)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "displayUnfollowed", error_); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].DisplayUnfollowed; f != nil {
+					return f(error_)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "The display can't follow the client's window: " + msgs.arg(error_)
+		case "zh-Hans":
+			return "显示器无法跟随客户端的窗口大小：" + error_
 		}
 	}
 }
