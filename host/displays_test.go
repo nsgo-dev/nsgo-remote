@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-remote/client"
@@ -178,6 +179,49 @@ func TestServeFollowsShownDisplayOnly(t *testing.T) {
 	}
 	if modes, _ := d.Modes(); !maps.Equal(modes, deskModes) || exists(journal) {
 		t.Errorf("after the session: %v, journal left %v", modes, exists(journal))
+	}
+}
+
+// changeCounter counts the display changes a host asks for.
+type changeCounter struct {
+	DisplayBackend
+	n *atomic.Int32
+}
+
+func (c changeCounter) Follow(int, int, float64) error { c.n.Add(1); return nil }
+func (c changeCounter) FollowDisplay(string, int, int, float64) error {
+	c.n.Add(1)
+	return nil
+}
+func (c changeCounter) Set(string, DisplayMode) error { c.n.Add(1); return nil }
+
+// With KeepDisplay no display changes, whichever one the client shows.
+func TestServeKeepsDisplay(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		d, _ := setupDesk(t)
+		var changes atomic.Int32
+		h := &Host{KeepDisplay: keep, Platform: func() (server.Config, DisplayBackend, error) {
+			cfg, modes, err := deskPlatform(d)()
+			return cfg, changeCounter{modes, &changes}, err
+		}}
+		t.Cleanup(h.Stop)
+		cli, srv := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- h.Serve(context.Background(), srv, "peer") }()
+		s, lists := connectDesk(t, cli)
+		s.SelectDisplay("b")
+		for l := <-lists; l.Shown != "b"; l = <-lists {
+		}
+		if !keep {
+			waitFor(t, "a display to follow", func() bool { return changes.Load() > 0 })
+		}
+		s.Close()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if n := changes.Load(); keep && n != 0 {
+			t.Errorf("%d display changes with KeepDisplay", n)
+		}
 	}
 }
 

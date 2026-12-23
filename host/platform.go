@@ -110,8 +110,8 @@ func (d displayToInternal) Set(id string, mode display.Mode) error {
 	return d.b.Set(id, DisplayMode{Width: mode.Width, Height: mode.Height, Scale: mode.Scale, Refresh: mode.Refresh})
 }
 
-// noopDisplay is used when a custom Platform provides neither a DisplayBackend
-// nor a server.Display.
+// noopDisplay leaves the displays alone: for KeepDisplay, and for a custom
+// Platform with neither a DisplayBackend nor a server.Display.
 type noopDisplay struct{}
 
 func (noopDisplay) Follow(int, int, float64) error { return nil }
