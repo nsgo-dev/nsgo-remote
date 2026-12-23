@@ -36,7 +36,8 @@ var (
 // clipboard follows the server's while the session syncs it.
 // Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
 // drag holds the left button, two fingers scroll and a pinch zooms the
-// picture, which a pinch back out and a new view size restore. When the
+// picture, which a pinch back out and a new view size restore;
+// OneFingerScrolls changes what one finger does. When the
 // server hides its cursor after a press, as a game turning its camera does,
 // the view locks the pointer and sends its motion until the cursor shows
 // again, Escape is pressed or the view loses the focus.
@@ -49,6 +50,10 @@ type View struct {
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
+	// OneFingerScrolls, when set and returning true, makes a one-finger drag
+	// scroll, or move a zoomed picture, rather than hold the left button,
+	// and a finger held still right-click.
+	OneFingerScrolls func() bool
 	// ReadOnly, when set and returning true, puts the view in read-only mode,
 	// suppressing input, file drops, pointer lock, local cursor hiding, and
 	// Resize sends while keeping remote rendering and touch pinch-to-zoom.
@@ -466,6 +471,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 				zoom.Set(zoomed{scale: z.scale, origin: placed(false).Origin})
 			}
 		},
+		oneScrolls: func() bool { return v.OneFingerScrolls != nil && core.Untracked(cx, v.OneFingerScrolls) },
+		zoomedIn:   func() bool { return zoom.GetUntracked().scale > 1 },
+		after:      cx.AfterFunc,
 	})
 
 	baseStyle := v.Style

@@ -429,6 +429,58 @@ func TestSessionViewInvertScroll(t *testing.T) {
 	expectWheel(t, received, 60, -120)
 }
 
+func TestSessionViewOneFingerScrolls(t *testing.T) {
+	received := make(chan wire.Message, 16)
+	var session *Session
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return SessionView{
+			Decoders:         &fakeDecoders{codecs: []string{"h264"}},
+			OneFingerScrolls: func() bool { return true },
+			OnState:          func(_ SessionState, s *Session) { session = s },
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				cli, srv := net.Pipe()
+				go func() {
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+					for {
+						m, err := conn.Receive()
+						if err != nil {
+							return
+						}
+						received <- m
+					}
+				}()
+				return cli, nil
+			},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
+	app.WaitFor("id:session", sessionWait)
+	app.WaitUntil(sessionWait, func() bool {
+		app.Advance(16 * time.Millisecond)
+		session.frames.mu.Lock()
+		defer session.frames.mu.Unlock()
+		return session.frames.shown != nil
+	})
+
+	f := app.Touch("id:session", core.Point{X: 200, Y: 100})
+	f.Move(core.Point{X: 200, Y: 50})
+	f.Lift()
+	expectPointer(t, received, 80, 50, 0)
+	expectWheel(t, received, 0, -120)
+
+	// Held still, a finger right-clicks before it lifts.
+	f = app.Touch("id:session", core.Point{X: 200, Y: 100})
+	app.Advance(holdTime)
+	expectPointer(t, received, 80, 50, 0)
+	expectPointer(t, received, 80, 50, wire.ButtonRight)
+	expectPointer(t, received, 80, 50, 0)
+	f.Lift()
+	expectNoInput(t, received, 50*time.Millisecond)
+}
+
 func TestSessionViewAuth(t *testing.T) {
 	dec := &fakeDecoders{codecs: []string{"h264"}}
 

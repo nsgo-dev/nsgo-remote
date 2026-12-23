@@ -70,6 +70,7 @@ Runtime methods include `State()`, `Sessions()`, `EndSession()`, `EndSessionByID
 | `Clipboard`, `NoClipboard` | Controls clipboard direction (`ClipboardBoth`, `ClipboardClientToServer`, `ClipboardServerToClient`, `ClipboardOff`). |
 | `NoAudio`, `Muted` | Disables audio negotiation or mutes playback reactively. |
 | `ReceiveDir`, `NoReceiveFiles` | Sets where server-sent files are saved (defaults to Downloads on desktop). |
+| `OneFingerScrolls` | On a touch screen, makes a one-finger drag scroll, or move a zoomed picture, instead of holding the left button, and a finger held still right-click. |
 | `PictureScale`, `InvertScroll` | Scales requested server resolution relative to the view, or inverts wheel direction. |
 | `ShowStats`, `Overlay`, `Shortcuts` | Toggles the statistics overlay, renders custom nodes above the picture, and reserves keyboard shortcuts for the host app. |
 | `Labels`, `Describe` | Overrides default English UI strings and error descriptions. |

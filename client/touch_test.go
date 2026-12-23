@@ -13,7 +13,11 @@ import (
 type touchLog struct {
 	g   *touchGestures
 	out []string
-	at  time.Duration
+	// oneScrolls and zoomedIn are what the view answers; hold is the wait it
+	// was asked for, nil once stopped.
+	oneScrolls, zoomedIn bool
+	hold                 func()
+	at                   time.Duration
 }
 
 func newTouchLog() *touchLog {
@@ -24,7 +28,13 @@ func newTouchLog() *touchLog {
 		zoom: func(scale float64, from, to core.Point) {
 			l.add("zoom %.2f %v,%v→%v,%v", scale, from.X, from.Y, to.X, to.Y)
 		},
-		zoomEnd: func() { l.add("zoomEnd") },
+		zoomEnd:    func() { l.add("zoomEnd") },
+		oneScrolls: func() bool { return l.oneScrolls },
+		zoomedIn:   func() bool { return l.zoomedIn },
+		after: func(_ time.Duration, f func()) func() bool {
+			l.hold = f
+			return func() bool { l.hold = nil; return true }
+		},
 	})
 	return l
 }
@@ -121,6 +131,62 @@ func TestTouchPinchZooms(t *testing.T) {
 	l.send(core.TouchMove, [3]float64{-1, 60, 120}, [3]float64{-2, 260, 120})
 	l.send(core.TouchCancel, [3]float64{-1, 60, 120}, [3]float64{-2, 260, 120})
 	l.take(t, "zoom 2.00 150,100→150,100", "zoom 2.00 150,100→160,120", "zoomEnd")
+}
+
+func TestTouchOneFingerScrolls(t *testing.T) {
+	l := newTouchLog()
+	l.oneScrolls = true
+	// Up scrolls down, where the finger went down.
+	l.send(core.TouchStart, [3]float64{-1, 100, 100})
+	l.send(core.TouchMove, [3]float64{-1, 100, 75})
+	if l.hold != nil {
+		t.Error("a moving finger still waits to right-click")
+	}
+	l.send(core.TouchMove, [3]float64{-1, 100, 50})
+	l.send(core.TouchEnd, [3]float64{-1, 100, 50})
+	l.take(t, "pointer 100,100 0", "wheel 0,-60", "wheel 0,-60")
+
+	// A zoomed picture moves under the finger instead.
+	l.zoomedIn = true
+	l.send(core.TouchStart, [3]float64{-1, 100, 100})
+	l.send(core.TouchMove, [3]float64{-1, 120, 100})
+	l.send(core.TouchEnd, [3]float64{-1, 120, 100})
+	l.take(t, "zoom 1.00 100,100→120,100", "zoomEnd")
+
+	// A tap still clicks.
+	l.send(core.TouchStart, [3]float64{-1, 10, 20})
+	l.send(core.TouchEnd, [3]float64{-1, 10, 20})
+	l.take(t, "pointer 10,20 0", "pointer 10,20 1", "pointer 10,20 0")
+	if l.hold != nil {
+		t.Error("a tap still waits to right-click")
+	}
+}
+
+func TestTouchHoldRightClicks(t *testing.T) {
+	l := newTouchLog()
+	l.oneScrolls = true
+	l.send(core.TouchStart, [3]float64{-1, 10, 20})
+	l.hold()
+	// Moving and lifting after it do nothing more.
+	l.send(core.TouchMove, [3]float64{-1, 60, 20})
+	l.send(core.TouchEnd, [3]float64{-1, 60, 20})
+	l.take(t, "pointer 10,20 0", "pointer 10,20 2", "pointer 10,20 0")
+
+	// A second finger ends the wait.
+	l.send(core.TouchStart, [3]float64{-1, 10, 10})
+	l.send(core.TouchStart, [3]float64{1, 10, 10}, [3]float64{-2, 30, 10})
+	if l.hold != nil {
+		t.Error("two fingers still wait to right-click")
+	}
+	l.send(core.TouchCancel, [3]float64{-1, 10, 10}, [3]float64{-2, 30, 10})
+	l.take(t)
+
+	// Where one finger drags, holding it waits for nothing.
+	l.oneScrolls = false
+	l.send(core.TouchStart, [3]float64{-1, 10, 10})
+	if l.hold != nil {
+		t.Error("a held finger right-clicks where one finger drags")
+	}
 }
 
 func TestPlaceRectZoom(t *testing.T) {

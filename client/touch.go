@@ -21,19 +21,24 @@ const (
 	doubleTapDistance = 24.0
 	// touchNotchPoints is how far two fingers move to scroll a wheel notch.
 	touchNotchPoints = 50.0
+	// holdTime is how long a still finger right-clicks after, where one
+	// finger scrolls.
+	holdTime = 500 * time.Millisecond
 )
 
 // touchState is what the fingers on the view are doing.
 type touchState int
 
 const (
-	touchIdle   touchState = iota
-	touchTap               // one finger down that has not moved
-	touchDrag              // one finger holding the left button
-	touchTwo               // two fingers down that have not moved
-	touchScroll            // two fingers scrolling
-	touchPinch             // two fingers zooming the view
-	touchDone              // a gesture ended; waiting for every finger to lift
+	touchIdle      touchState = iota
+	touchTap                  // one finger down that has not moved
+	touchDrag                 // one finger holding the left button
+	touchOneScroll            // one finger scrolling
+	touchPan                  // one finger moving the zoomed picture
+	touchTwo                  // two fingers down that have not moved
+	touchScroll               // two fingers scrolling
+	touchPinch                // two fingers zooming the view
+	touchDone                 // a gesture ended; waiting for every finger to lift
 )
 
 // touchActions are what touches do to the session and the view.
@@ -48,11 +53,17 @@ type touchActions struct {
 	zoom func(scale float64, from, to core.Point)
 	// zoomEnd ends a pinch.
 	zoomEnd func()
+	// oneScrolls reports whether one finger scrolls rather than drags, and
+	// zoomedIn whether a pinch zoomed the picture in.
+	oneScrolls, zoomedIn func() bool
+	// after runs f once d passes, unless stopped first.
+	after func(d time.Duration, f func()) (stop func() bool)
 }
 
 // touchGestures turns the fingers on a view into mouse actions: a tap
 // clicks, a two-finger tap right-clicks, a drag holds the left button, two
-// fingers scroll and a pinch zooms the view.
+// fingers scroll and a pinch zooms the view. Where one finger scrolls, it
+// moves a zoomed picture instead, and holding it still right-clicks.
 type touchGestures struct {
 	do      touchActions
 	state   touchState
@@ -70,6 +81,8 @@ type touchGestures struct {
 	lastTap      core.Point
 	lastTapAt    time.Duration
 	tapped       bool
+	// stopHold stops the wait for the first finger to have held still.
+	stopHold func() bool
 }
 
 func newTouchGestures(do touchActions) *touchGestures {
@@ -109,7 +122,11 @@ func (g *touchGestures) down(e core.TouchEvent) {
 		switch g.state {
 		case touchIdle:
 			g.state, g.first, g.start = touchTap, t.ID, t.Position
+			if g.do.oneScrolls() {
+				g.stopHold = g.do.after(holdTime, g.held)
+			}
 		case touchTap:
+			g.endHold()
 			g.state, g.second = touchTwo, t.ID
 			g.from = g.centroid()
 			g.last, g.spread = g.from, g.distance()
@@ -120,12 +137,30 @@ func (g *touchGestures) down(e core.TouchEvent) {
 func (g *touchGestures) move() {
 	switch g.state {
 	case touchTap:
-		if dist(g.fingers[g.first], g.start) > touchSlop {
+		at := g.fingers[g.first]
+		if dist(at, g.start) <= touchSlop {
+			return
+		}
+		g.endHold()
+		switch {
+		case !g.do.oneScrolls():
 			g.state = touchDrag
 			g.do.pointer(g.start, 0)
 			g.do.pointer(g.start, ButtonLeft)
-			g.do.pointer(g.fingers[g.first], ButtonLeft)
+			g.do.pointer(at, ButtonLeft)
+		case g.do.zoomedIn():
+			g.state = touchPan
+			g.do.zoom(1, g.start, at)
+		default:
+			// The wheel turns where the pointer is.
+			g.state, g.last = touchOneScroll, g.start
+			g.do.pointer(g.start, 0)
+			g.scroll(at)
 		}
+	case touchOneScroll:
+		g.scroll(g.fingers[g.first])
+	case touchPan:
+		g.do.zoom(1, g.start, g.fingers[g.first])
 	case touchDrag:
 		g.do.pointer(g.fingers[g.first], ButtonLeft)
 	case touchTwo:
@@ -148,6 +183,7 @@ func (g *touchGestures) up(id int, cancel bool, at time.Duration) {
 	if id != g.first && id != g.second {
 		return
 	}
+	g.endHold()
 	switch g.state {
 	case touchTap:
 		if !cancel {
@@ -159,10 +195,27 @@ func (g *touchGestures) up(id int, cancel bool, at time.Duration) {
 		if !cancel {
 			g.click(g.from, ButtonRight)
 		}
-	case touchPinch:
+	case touchPinch, touchPan:
 		g.do.zoomEnd()
 	}
 	g.state = touchDone
+}
+
+// held right-clicks under a finger that has stayed still.
+func (g *touchGestures) held() {
+	g.stopHold = nil
+	if g.state != touchTap {
+		return
+	}
+	g.click(g.start, ButtonRight)
+	g.state = touchDone
+}
+
+func (g *touchGestures) endHold() {
+	if g.stopHold != nil {
+		g.stopHold()
+		g.stopHold = nil
+	}
 }
 
 // tap clicks where the finger went down, or where the last tap did when
@@ -182,8 +235,8 @@ func (g *touchGestures) click(at core.Point, b Buttons) {
 	g.do.pointer(at, 0)
 }
 
-// scroll sends the centroid's move to c as the wheel, the content
-// following the fingers as it does on a touch screen.
+// scroll sends the fingers' move to c as the wheel, the content following
+// them as it does on a touch screen.
 func (g *touchGestures) scroll(c core.Point) {
 	g.restX += float64(c.X-g.last.X) * 120 / touchNotchPoints
 	g.restY += float64(c.Y-g.last.Y) * 120 / touchNotchPoints
