@@ -106,6 +106,10 @@ type SessionView struct {
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
+	// OneFingerScrolls, when set and returning true, makes a one-finger drag
+	// scroll, or move a zoomed picture, rather than hold the left button,
+	// and a finger held still right-click, as View.OneFingerScrolls.
+	OneFingerScrolls func() bool
 	// Clipboard says which way the session keeps this end's clipboard and
 	// the server's in step; both ways by default.
 	Clipboard ClipboardMode
@@ -392,13 +396,14 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						cx.Effect(func() { s.SetMuted(v.Muted()) })
 					}
 					view := View{
-						Session:      s,
-						PictureScale: v.PictureScale,
-						InvertScroll: v.InvertScroll,
-						ReadOnly:     v.ReadOnly,
-						Shortcuts:    v.Shortcuts,
-						TestID:       "session",
-						Style:        core.Style{FlexGrow: 1},
+						Session:          s,
+						PictureScale:     v.PictureScale,
+						InvertScroll:     v.InvertScroll,
+						OneFingerScrolls: v.OneFingerScrolls,
+						ReadOnly:         v.ReadOnly,
+						Shortcuts:        v.Shortcuts,
+						TestID:           "session",
+						Style:            core.Style{FlexGrow: 1},
 					}
 					nodes := core.Group{view}
 					if v.Overlay != nil {

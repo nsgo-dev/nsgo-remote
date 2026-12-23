@@ -70,6 +70,7 @@ func remoteView() client.SessionView {
 | `Clipboard`、`NoClipboard` | 控制剪贴板同步方向（`ClipboardBoth`、`ClipboardClientToServer`、`ClipboardServerToClient`、`ClipboardOff`）。 |
 | `NoAudio`、`Muted` | 禁用音频协商，或响应式控制静音。 |
 | `ReceiveDir`、`NoReceiveFiles` | 指定服务端发来文件的保存目录（桌面端默认为下载目录）。 |
+| `OneFingerScrolls` | 在触摸屏上，让单指拖动改为滚动（画面放大时改为移动画面），而不是按住左键；按住不动则右键单击。 |
 | `PictureScale`、`InvertScroll` | 相对于视图大小缩放请求的分辨率，或反转滚轮方向。 |
 | `ShowStats`、`Overlay`、`Shortcuts` | 控制统计浮层显隐、在画面上方渲染自定义节点，以及保留给宿主应用的快捷键。 |
 | `Labels`、`Describe` | 覆盖默认英文界面文案和错误说明。 |
