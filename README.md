@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://nsgo.dev"><img alt="Website" src="https://img.shields.io/badge/Website-nsgo.dev-0969da"></a>
+  <a href="https://nsgo.dev/remote/"><img alt="Website" src="https://img.shields.io/badge/Website-nsgo.dev%2Fremote-0969da"></a>
+  <a href="https://nsgo.dev/remote/docs/"><img alt="Docs" src="https://img.shields.io/badge/docs-nsgo.dev%2Fremote-0969da"></a>
   <a href="https://nsgo.dev/sponsors/"><img alt="Sponsors" src="https://img.shields.io/badge/Sponsors-nsgo.dev-ea4aaa?logo=githubsponsors&logoColor=white"></a>
 </p>
 
