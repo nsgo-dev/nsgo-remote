@@ -137,7 +137,8 @@ func newPictureRenderer(cx *core.Scope, dev *gpu.Device) (*pictureRenderer, erro
 	return r, nil
 }
 
-// upload writes f's planes into the textures, made anew for a new size.
+// upload hands f's planes, never written again, to the device for the
+// textures, made anew for a new size.
 func (r *pictureRenderer) upload(cx *core.Scope, f *codec.Frame) error {
 	if r.group == nil || f.Width != r.width || f.Height != r.height {
 		if r.group != nil {
@@ -211,6 +212,7 @@ func (p gpuPicture) Render(cx *core.Scope) core.Node {
 		r             *pictureRenderer
 		seen          uint64
 		drawn         [pictureUniformSize]byte
+		background    core.Color
 		dirty, failed bool
 	)
 	fail := func() {
@@ -269,12 +271,14 @@ func (p gpuPicture) Render(cx *core.Scope) core.Node {
 			}
 			fw, fh := f.Size()
 			u := pictureUniforms(p.placed(), p.box(), fw, fh, streamMatrix, r.dev.SurfaceFormat().IsSRGB())
-			if !dirty && u == drawn {
+			// A render pass clears to a literal color, not a theme's token.
+			bg := core.Untracked(cx, func() core.Color { return cx.ResolveColor(p.background) })
+			if !dirty && u == drawn && bg == background {
 				// The surface keeps the last picture drawn.
 				return
 			}
-			dirty, drawn = false, u
-			r.draw(f, u, p.background)
+			dirty, drawn, background = false, u, bg
+			r.draw(f, u, bg)
 			if fresh && drawnHook != nil {
 				drawnHook(p.session)
 			}

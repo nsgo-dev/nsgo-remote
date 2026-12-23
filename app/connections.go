@@ -28,8 +28,8 @@ func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection), sett
 	}
 
 	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(12, 16), Gap: 8}, Children: []core.Node{
-		ui.Text(locales.Connections(cx), 17, ui.Semibold, colors.Text),
-		ui.Spacer{},
+		core.Text{Content: locales.Connections(cx), Style: core.Style{FontSize: 17, FontWeight: ui.Semibold, Color: core.ColorText}},
+		core.Spacer(),
 		settingsButton,
 		ui.Button{Variant: ui.ButtonPrimary, Icon: lucide.Plus, Text: locales.AddConnection(cx), TestID: "add",
 			OnPress: func() { edit(Connection{}) }},
@@ -39,7 +39,7 @@ func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection), sett
 			When: func() bool { return len(shown()) == 0 },
 			Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: core.Style{AlignItems: core.AlignCenter, Padding: core.All(48)}, Children: []core.Node{
-					ui.Text(locales.NoConnections(cx), 13, ui.Regular, colors.Muted),
+					core.Text{Content: locales.NoConnections(cx), Style: core.Style{FontSize: 13, FontWeight: ui.Regular, Color: core.ColorTextMuted}},
 				}}
 			},
 		},
@@ -69,8 +69,8 @@ func ConnectionsView(cx *core.Scope, cs Connections, open func(Connection), sett
 // connectionRow is a saved connection, its name over its address.
 func connectionRow(cx *core.Scope, item func() Connection, connect, edit, remove func()) core.Node {
 	colors := ui.ColorsOf(cx)
-	name := ui.Textf(func() string { return item().Name }, 14, ui.Medium, colors.Text)
-	target := ui.Textf(func() string { return item().Address }, 12, ui.Regular, colors.Muted)
+	name := core.Text{ContentFunc: func() string { return item().Name }, Style: core.Style{FontSize: 14, FontWeight: ui.Medium, Color: core.ColorText}}
+	target := core.Text{ContentFunc: func() string { return item().Address }, Style: core.Style{FontSize: 12, FontWeight: ui.Regular, Color: core.ColorTextMuted}}
 	target.MaxLines, target.EllipsizeMode = 1, core.EllipsizeTail
 	return core.View{
 		TestID: "connection:" + item().ID,
@@ -130,8 +130,7 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 		title = locales.EditConnection(cx)
 	}
 	labeled := func(label string, control core.Node) core.Node {
-		colors := ui.ColorsOf(cx)
-		return core.View{Style: core.Style{Gap: 6, FlexGrow: 1}, Children: []core.Node{ui.Text(label, 12, ui.Medium, colors.Muted), control}}
+		return core.View{Style: core.Style{Gap: 6, FlexGrow: 1}, Children: []core.Node{core.Text{Content: label, Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}}, control}}
 	}
 	field := func(label string, input ui.Input) core.Node {
 		input.Label = label
@@ -185,13 +184,13 @@ func editDialog(cx *core.Scope, c Connection, save func(Connection), cancel func
 					{Value: codec.AV1, Label: "AV1"},
 				}}),
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
-				ui.Text(locales.Sound(cx), 12, ui.Medium, ui.ColorsOf(cx).Muted),
+				core.Text{Content: locales.Sound(cx), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 				ui.Switch{TestID: "sound", Label: locales.Sound(cx),
 					Checked:  func() bool { return !d.Get().NoSound },
 					OnChange: func(on bool) { set(func(v *draft) { v.NoSound = !on }) }},
 			}},
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
-				ui.Text(locales.ReadOnly(cx), 12, ui.Medium, ui.ColorsOf(cx).Muted),
+				core.Text{Content: locales.ReadOnly(cx), Style: core.Style{FontSize: 12, FontWeight: ui.Medium, Color: core.ColorTextMuted}},
 				ui.Switch{TestID: "readOnly", Label: locales.ReadOnly(cx),
 					Checked:  func() bool { return d.Get().ReadOnly },
 					OnChange: func(ro bool) { set(func(v *draft) { v.ReadOnly = ro }) }},

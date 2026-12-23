@@ -190,7 +190,7 @@ func keyBar(cx *core.Scope, k *keys) core.Node {
 			modifier("Ctrl", modCtrl),
 			modifier("Alt", modAlt),
 			modifier("Cmd/Win", modMeta),
-			ui.Spacer{},
+			core.Spacer(),
 			arrow(lucide.ArrowLeft, locales.Left(cx), "left"),
 			arrow(lucide.ArrowUp, locales.Up(cx), "up"),
 			arrow(lucide.ArrowDown, locales.Down(cx), "down"),

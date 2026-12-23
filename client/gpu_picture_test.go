@@ -365,6 +365,30 @@ func TestViewDrawsOnGPU(t *testing.T) {
 	})
 }
 
+// TestViewBackgroundTokenOnGPU checks a theme's color around the GPU
+// picture, which a render pass cannot clear to unresolved.
+func TestViewBackgroundTokenOnGPU(t *testing.T) {
+	s, peer := connectPipe(t, &fakeNV12Decoders{fakeDecoders{codecs: []string{"h264"}}}, Config{Width: 400, Height: 200, Scale: 1})
+	var want color.RGBA
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		r, g, b, _ := cx.ResolveColor(core.ColorDanger).Components()
+		want = color.RGBA{uint8(math.Round(r * 255)), uint8(math.Round(g * 255)), uint8(math.Round(b * 255)), 255}
+		return View{
+			Session: s,
+			TestID:  "remote",
+			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200), Background: core.ColorDanger},
+		}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.WaitUntil(gpuWait, func() bool {
+		app.Advance(16 * time.Millisecond)
+		return s.frames.wantsNV12()
+	})
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	waitGPU(t, app, "id:remote-gpu", func(img *image.RGBA) bool {
+		return near(atPoint(img, 200, 100), color.RGBA{0x20, 0x80, 0xe0, 0xff}, 3) && near(atPoint(img, 20, 100), want, 1)
+	})
+}
+
 func TestViewFallsBackFromGPU(t *testing.T) {
 	wait := func(app *nsgotest.App, s *Session) {
 		app.WaitUntil(gpuWait, func() bool {

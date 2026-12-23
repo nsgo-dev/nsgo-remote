@@ -234,7 +234,6 @@ func (v SessionView) Render(cx *core.Scope) core.Node {
 }
 
 func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) core.Node {
-	colors := ui.ColorsOf(cx)
 	labels := v.Labels.withDefaults()
 	describe := v.Describe
 	if describe == nil {
@@ -429,7 +428,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				Then: func(cx *core.Scope) core.Node {
 					return sessionCentered(
 						ui.Spinner{Size: 24},
-						ui.Text(labels.Connecting, 13, ui.Regular, colors.Muted),
+						core.Text{Content: labels.Connecting, Style: core.Style{FontSize: 13, FontWeight: ui.Regular, Color: core.ColorTextMuted}},
 					)
 				},
 			},
@@ -523,7 +522,7 @@ func sessionAuthOverlay(cx *core.Scope, s *Session, req AuthRequest, dismiss fun
 	}
 
 	var fields []core.Node
-	fields = append(fields, ui.Text("Unlock Remote Screen", 15, ui.Semibold, colors.Text))
+	fields = append(fields, core.Text{Content: "Unlock Remote Screen", Style: core.Style{FontSize: 15, FontWeight: ui.Semibold, Color: core.ColorText}})
 	if req.Message != "" {
 		fields = append(fields, core.Text{
 			Content: req.Message,

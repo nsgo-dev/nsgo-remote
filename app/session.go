@@ -89,8 +89,8 @@ func SessionWindow(cx *core.Scope, c Connection) core.Node {
 			return core.Style{Background: colors.Surface(), Borders: core.Edges{Bottom: 1}, BorderColors: core.EdgeColors{Bottom: colors.Line()}}
 		},
 		Children: []core.Node{
-			ui.Text(c.Name, 13, ui.Semibold, colors.Text),
-			ui.Spacer{},
+			core.Text{Content: c.Name, Style: core.Style{FontSize: 13, FontWeight: ui.Semibold, Color: core.ColorText}},
+			core.Spacer(),
 			core.Show{
 				When: func() bool { return len(listOf(displays.Get()).Displays) > 1 },
 				Then: func(cx *core.Scope) core.Node { return displayMenu(cx, displays, show) },

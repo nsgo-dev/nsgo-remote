@@ -159,7 +159,7 @@ func transferList(cx *core.Scope, ts *transfers, cancel func(id uint32)) core.No
 									}
 								},
 							},
-							ui.Tabular(core.Text{
+							core.Text{
 								ContentFunc: func() string {
 									r := row()
 									if r.Failed != "" {
@@ -167,9 +167,9 @@ func transferList(cx *core.Scope, ts *transfers, cancel func(id uint32)) core.No
 									}
 									return locales.TransferProgress(cx, formatSize(r.Bytes), formatSize(r.Total))
 								},
-								Style:     core.Style{FontSize: 11, NumberOfLines: 2},
+								Style:     core.Style{FontSize: 11, FontVariant: core.FontTabularNums, NumberOfLines: 2},
 								StyleFunc: func() core.Style { return core.Style{Color: colors.Muted()} },
-							}),
+							},
 						}},
 						ui.IconButton{
 							Icon:    lucide.X,

@@ -25,7 +25,8 @@ type Decoders interface {
 // Decoder turns access units of one picture size into pictures. A decoder
 // that also has a DecodeNV12 method of codec.Decoder's form, as
 // MediaDecoders' do, lets View draw the picture on the GPU without
-// converting it to RGBA first.
+// converting it to RGBA first; the planes of each frame must be its own,
+// never written again.
 type Decoder interface {
 	// Decode returns the picture of unit, or nil when it has none to show
 	// yet.
