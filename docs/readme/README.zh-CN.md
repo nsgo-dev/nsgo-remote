@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="../../assets/icon.png" alt="NSGo Remote" width="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../.github/banner/zh-dark.webp">
+    <img src="../../.github/banner/zh-light.webp" alt="NSGo Remote：低延迟远程桌面，跑在你自己的 VPN 或隧道上" width="100%">
+  </picture>
 </p>
-
-<h1 align="center">NSGo Remote</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> |

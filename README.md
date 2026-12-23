@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="assets/icon.png" alt="NSGo Remote" width="128">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/banner/en-dark.webp">
+    <img src=".github/banner/en-light.webp" alt="NSGo Remote: Low-latency remote desktop over your own tunnel" width="100%">
+  </picture>
 </p>
-
-<h1 align="center">NSGo Remote</h1>
 
 <p align="center">
   <strong>English</strong> |
