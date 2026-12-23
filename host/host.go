@@ -1,8 +1,8 @@
 // Package host runs an NSGo Remote server on this system's platform backends,
 // either listening on a TCP address (Start) or serving caller-provided byte
-// streams directly (Serve). It enforces one session at a time, supports
-// graceful handoff between reconnecting clients, and journals and restores
-// display modes across sessions and restarts.
+// streams directly (Serve). It runs one session at a time unless MaxSessions
+// allows more, supports graceful handoff between reconnecting clients, and
+// journals and restores display modes across sessions and restarts.
 package host
 
 import (

@@ -1,3 +1,3 @@
-// Package server is the server session: it serves one client at a time on a
-// byte stream, and restores the display as the session ends.
+// Package server serves client sessions on byte streams, at most one of them
+// controlling, and restores the display as the controlling session ends.
 package server

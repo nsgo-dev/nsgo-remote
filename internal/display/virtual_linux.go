@@ -14,8 +14,8 @@ import (
 )
 
 // VirtualName is the name of the headless output that stands in for an
-// output on Hyprland. Only one session runs at a time, and only the display
-// it shows follows the view, so one name serves.
+// output on Hyprland. Only one session controls at a time, and only the
+// display it shows follows the view, so one name serves.
 const VirtualName = "NSGO-REMOTE"
 
 // virtualRefresh is the headless output's refresh rate in hertz.

@@ -1,72 +1,68 @@
 # Protocol
 
-The protocol runs over one reliable, ordered byte stream the user provides: a pipe to `ssh`, a TCP connection through a VPN, anything an `io.ReadWriteCloser` wraps. It assumes nothing else of the stream, so it carries its own versioning, framing and liveness. Read this before changing messages, the handshake or how sends are ordered.
+The protocol runs over one reliable, ordered byte stream the user provides. It assumes nothing else of the stream, so it carries its own versioning, framing and liveness.
 
-## Shape
+## Compatibility
 
-Each message is a frame with its type and length, so a reader can skip types it does not know. The first frames are the handshake: each end sends its protocol version, codecs and capabilities, and the session uses what both support: the first of the server's codecs the client offers, so both ends choose it without another message. A version neither end can speak to ends the session with a message saying why.
+The first frames are a handshake, in which each end says which versions, codecs and capabilities it has. Both ends derive the codec from the two lists, the server's preference first, so no further message settles it. Ends without a common version part with a message saying why.
 
-Optional features are capabilities rather than versions: an end sends a feature's messages only to a peer whose hello lists it, so a peer from before the feature keeps working without it. Capabilities come last in the hello, so an end that predates them reads none.
+These rules keep old and new ends talking:
 
-| Direction | Messages |
-| --- | --- |
-| Client to server | View size and scale, input events, Secure Attention Sequence (`TypeSAS`), unlock credentials (`TypeAuthResponse`), keyframe requests, heartbeats |
-| Server to client | Encoded access units with their picture size and capture time, cursor shape and position, unlock credential requests (`TypeAuthRequest`), heartbeats, the reason a session ends |
-| Server to client, by capability | The server's sound as Opus packets with their capture time |
-| Both ways, by capability | Clipboard content, file transfers and their results; the server's displays and the client's choice of one |
-
-Each access unit carries its picture's size rather than a message of its own announcing it, because control goes ahead of picture data: a size sent apart could overtake the last units of the old size.
+- Add an optional feature as a capability, never as a version, and send its messages only to a peer that announced it.
+- Never renumber a message type, and add fields only at a message's end. Readers skip types and trailing bytes they do not know.
+- Keep a peer that lacks a feature working without it: one that predates displays sees the primary one, and one that predates sound hears none.
 
 ## Why one stream
 
-A user's channel usually gives one stream, so the protocol never needs a second connection. The cost is head-of-line blocking: bytes of a large frame already written delay what follows. The send queue limits that cost instead of hiding it.
+A user's channel usually gives one stream, so the protocol never needs a second. The cost is head-of-line blocking: bytes of a large frame already written delay what follows. The send queue limits that cost.
 
 ## Send queue
 
-- Input, cursor and control messages go first, ahead of any picture data not yet written.
-- A newer view, display list, cursor shape or position, or heartbeat replaces the one still waiting, so state never piles up; input that piles up past a bound means the stream has stopped, and the session ends.
-- A pointer position replaces the one just before it with the same buttons, and a delta adds to it; neither merges across a button change, so clicks keep their place among the moves.
-- At most one picture frame waits; a newer one replaces it, and the encoder learns that it was dropped.
-- A dropped frame breaks the decoder's references, so the units after a drop are dropped too until a keyframe, which the encoder is asked for. Refreshing only the lost references instead is a goal.
-- Sound goes after control and before picture data, in a short lane that drops its oldest packet when full, so a stalled stream costs a gap rather than a growing delay.
-- Large frames are written in chunks, so a click waits at most for one chunk, and sound waits at most for one chunk too.
-- Clipboard and file messages go last, in a lane of a few messages whose senders wait for room, so a transfer never piles up in memory. After each picture one of their chunks gets a turn, so a busy picture never starves a transfer either.
-- A receiver writes files behind its receive loop, through a queue of a few dozen chunks, so a disk that pauses delays neither the picture nor input; only one that stays stalled stops reading the stream.
+Messages go in this order:
+
+| Lane | When the stream falls behind |
+| --- | --- |
+| Input, cursor and control | State replaces its older self; input that still piles up means the stream has stopped, and the session ends |
+| Sound | The oldest packets are dropped, which costs a gap rather than a growing delay |
+| Picture | One waits, and a newer one replaces it |
+| Clipboard and files | Senders wait for room, so a transfer never piles up in memory |
+
+- Pointer moves merge only while the buttons stay the same, so a click keeps its place among them.
+- A dropped picture breaks the references of those after it, so they are dropped too until the keyframe the encoder is asked for. Refreshing only the lost references is a goal.
+- Pictures and files are written in chunks, so a click or a sound packet waits for one chunk at most.
+- After each picture one chunk of a transfer gets a turn, so a busy picture never starves it.
+- The receiver writes files behind its receive loop, so a disk that pauses delays neither the picture nor input.
+
+A picture carries its own size instead of a message announcing it. Control goes ahead of pictures, so a size sent apart would overtake the last pictures of the old size.
 
 ## Liveness and latency
 
-Both ends send heartbeats that carry the sender's clock and echo the other end's with how long it was held, which gives each end the round trip without synchronized clocks. A missed run of heartbeats ends the session, so the server restores its display even when the stream never reports an error.
+Both ends send heartbeats that echo the other's clock, which gives each the round trip without synchronized clocks. Missed heartbeats end the session, so the server restores its display even when the stream never reports an error.
 
-The server adapts its bit rate and frame rate to the round trip, the frames its send queue dropped and how long pictures waited to be written, since a stream whose buffers fill shows it there first; the round trip and each frame's capture time also feed the client's statistics overlay.
+The server judges the link by the round trip, the pictures dropped and how long they waited to be written. A stream whose buffers fill shows it in that wait first.
 
 ## Input
 
-Keys travel as USB HID usage codes, physical keys that are the same on every system and layout. Typed text travels apart, as Unicode, for input methods and the iOS keyboard. Pointer positions are in the picture's pixels, so they stay right however the client scales the view.
+Keys travel as USB HID usages, the physical keys that are the same on every system and layout. Typed text travels apart, for input methods and touch keyboards. Pointer positions are in the picture's pixels, so they hold however the client scales the view and whichever display is shown.
 
-A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so to it a placed pointer is a jump. While the cursor a press hid stays hidden, a client locks its pointer and sends deltas instead, to a server that announced it injects them as a mouse does. Deltas are the client's mouse motion in its physical pixels, one for one, so a game's sensitivity never changes with the window or the picture's scale.
+A game turning its camera hides the cursor, warps it back after every move and reads raw motion, so a placed pointer is a jump to it. While a press keeps the cursor hidden, the client locks its pointer and sends motion instead. That motion is in the mouse's own pixels, one for one, so a game's sensitivity never changes with the window.
 
 ## Read-only
 
-Either end can announce a read-only capability in its hello: from the server it tells the client the session is server-enforced read-only, and from the client it asks for a read-only session. A session is read-only when either end announces it; a read-only server omits pointer deltas and client-to-server file uploads from its capabilities, ignores input, display-size changes and client clipboard writes, and refuses client file drops.
-
-Read-only mode is backward-compatible with older peers, which ignore unknown capability bits: a read-only server still refuses input, display changes, clipboard writes and file uploads from an older client, and a read-only client sends a zero view and suppresses all writes against an older server.
+Either end can make a session read-only by announcing it. The server never relies on the client to hold back: it ignores input, view sizes and clipboard writes, and refuses uploads. A read-only client in turn sends none of these, so it is safe against a server that predates the feature.
 
 ## Displays
 
-A server with more than one display lists them, with their place in the desktop and the one shown, to a client whose hello asks for it, and again when they change. A sole session, the controlling session, or the host itself can pick a display or all of them as a single picture mid-session and broadcast the updated list; when multiple read-only viewers are connected without a controller, none overrides the others' choice.
-
-A server or client from before shows only the primary display. A session starts on the primary when no other session is already active, since a display shown in the last may be gone. Pointer positions stay in the picture's pixels whichever is shown, so the server alone maps them onto its desktop.
+A server sends its display list to clients that ask for it, and again when it changes. The controlling session, a sole viewer or the host may switch the one shown. Several viewers without a controller cannot, so none overrides another. Sessions start on the primary display, since the one shown last may be gone.
 
 ## Locked screens
 
-On Windows, a `TypeSAS` request triggers Ctrl+Alt+Del so the client can reach the secure desktop. On macOS, when the screen is locked, the server requests credentials via `TypeAuthRequest`, receives `TypeAuthResponse`, and bridges local Screen Sharing (`127.0.0.1:5900`) over the same stream until unlock.
+On Windows, the client can ask for Ctrl+Alt+Del, which no injected key can press. On macOS, the server asks the controlling client for the Mac's credentials and shows its Screen Sharing over the same stream until the screen unlocks.
 
 ## Clipboard and files
 
-Each end watches its clipboard and sends what it takes after a change: text and a PNG image as one message, or files and folders as a transfer whose files the receiver puts on its own clipboard once all have arrived. Files go eagerly rather than when pasted, since a paste on one end cannot wait on the stream; a copy over 256 MB sends its text and the size it left behind instead. Content an end applied from the other is never sent back, and a newer copy cancels the transfer of an older one.
+Copied files travel at once rather than when pasted, since a paste cannot wait on the stream. A copy too large for that sends its text and says what it left behind. An end never sends back what it applied from the other, and a newer copy cancels the transfer of an older one.
 
-A client that sends its clipboard but takes none says so in its hello, so the server never reads its own; a server from before that sends anyway, and the client drops it and refuses its files. Because the clipboard's messages and transfers share the ordered bulk lane, the other end applies them in the order they were copied.
+Files a user sends go to the receiver's desktop or downloads folder instead of its clipboard, with no limit on size. The receiver answers each transfer with a result, which also stops a sender when it refuses or fails.
 
-Files a user sends, dropped on or picked in the client or sent by the server, go as a transfer to the receiver's drop folder. A client takes the server's only when its hello announces it, so a server never sends files to a client from before them.
-
-A transfer is a start announcing its kind and size, then each entry by relative path with its data, then an end. The receiver answers with a result, which also stops a sender still sending when it refuses or fails. Received names never replace a file: a dropped entry that collides takes the next free name such as `name (2).ext`, and paths that climb out of the destination are refused. Canceling on either end, or the session ending, removes what was written.
+Received names are untrusted. A path that climbs out of its folder is refused, and a name already taken gets a free one beside it.
