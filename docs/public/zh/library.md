@@ -49,6 +49,7 @@ func remoteView() client.SessionView {
 | `MaxSessions` | 并发会话上限：`0` 默认为 `1`；正数限制最大并发数；负数允许不限数量的观看者与最多一个控制者同时在线。 |
 | `ReadOnly` | 对所有会话强制启用只读模式。 |
 | `NoVirtualDisplay` | 保持物理显示器原有模式并选择最接近分辨率，不添加虚拟显示器（macOS / Hyprland）。 |
+| `KeepDisplay` | 保持显示器当前模式，不跟随客户端窗口大小。 |
 | `NoAudio`、`NoClipboard`、`NoFiles` | 禁用声音采集、剪贴板同步或客户端文件拖放。 |
 | `DropDir`、`TempDir`、`AdjustFile` | 自定义接收文件目录、剪贴板临时目录，以及文件写入后的权限/属主调整回调。 |
 | `SendSAS` | 自定义处理客户端的 Ctrl+Alt+Del（`SendSAS`）请求，替代平台默认注入器。 |

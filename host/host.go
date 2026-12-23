@@ -69,6 +69,10 @@ type Host struct {
 	// the view's size where none fits, as macOS and Hyprland can. Sessions
 	// read it as they start.
 	NoVirtualDisplay bool
+	// KeepDisplay leaves the displays in the modes they have instead of
+	// following the controlling client's view, which then scales the
+	// picture. A change takes effect once no session runs.
+	KeepDisplay bool
 	// ReadOnly enforces read-only mode on all sessions served by this host.
 	ReadOnly bool
 	// MaxSessions bounds how many sessions may run concurrently: 0 defaults
@@ -101,6 +105,7 @@ type hostSettings struct {
 	noClipboard bool
 	noFiles     bool
 	noAudio     bool
+	keepDisplay bool
 }
 
 const (
@@ -215,6 +220,7 @@ func (h *Host) settings() hostSettings {
 		noClipboard: h.NoClipboard,
 		noFiles:     h.NoFiles,
 		noAudio:     h.NoAudio,
+		keepDisplay: h.KeepDisplay,
 	}
 }
 
@@ -289,6 +295,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		}
 		if h.OnDisplayError != nil {
 			cfg.OnDisplayError = h.OnDisplayError
+		}
+		if cur.keepDisplay {
+			cfg.Display = noopDisplay{}
 		}
 		h.configureFiles(&cfg)
 		cfg.ReadOnly = cur.readOnly

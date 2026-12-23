@@ -49,6 +49,7 @@ A zero `host.Host` is ready to use. Call `Start(address)` to listen on TCP (defa
 | `MaxSessions` | Concurrent session limit: `0` defaults to `1`, positive values cap sessions, negative values allow unlimited viewers alongside at most one controller. |
 | `ReadOnly` | Enforces read-only mode on every session. |
 | `NoVirtualDisplay` | Uses the closest physical display mode instead of adding a virtual display (macOS/Hyprland). |
+| `KeepDisplay` | Leaves the displays in their current modes instead of following the client's view. |
 | `NoAudio`, `NoClipboard`, `NoFiles` | Disables sound capture, clipboard sync, or client file drops. |
 | `DropDir`, `TempDir`, `AdjustFile` | Customizes where dropped files and clipboard temp files are written, and adjusts ownership/permissions on received files. |
 | `SendSAS` | Handles a client's Ctrl+Alt+Del (`SendSAS`) request instead of the platform injector. |
