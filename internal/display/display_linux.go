@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
 )
 
 // Requests and events of wlr-output-management, by opcode.

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/inject"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/inject"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // portalTest runs the tests that serve this GNOME or KDE session through

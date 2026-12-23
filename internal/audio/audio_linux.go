@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/pipewire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/pipewire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // source captures the default output's monitor through PipeWire, which

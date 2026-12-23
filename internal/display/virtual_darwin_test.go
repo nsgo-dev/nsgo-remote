@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
 )
 
 // TestMacVirtual adds a virtual display of a size no mode has in the main

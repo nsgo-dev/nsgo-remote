@@ -12,8 +12,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // syntheticFrame is an uncompressed BGRA frame produced by the test server.

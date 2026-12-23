@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
 )
 
 // The main goroutine keeps the main thread, which runs AppKit's event loop

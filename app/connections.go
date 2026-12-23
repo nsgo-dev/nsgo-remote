@@ -4,12 +4,12 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
+	"github.com/nsgo-dev/nsgo-remote/client"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/client"
 )
 
 // ConnectionsView lists the saved connections, adds, edits and deletes

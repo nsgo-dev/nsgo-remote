@@ -12,10 +12,10 @@ import (
 
 	"github.com/nsgo-dev/nsgo-media/codec"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	"github.com/oneo-me/nsgo-remote/internal/encode"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	"github.com/nsgo-dev/nsgo-remote/internal/encode"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // nv12Capturer captures solid green NV12 frames, as the server's capture

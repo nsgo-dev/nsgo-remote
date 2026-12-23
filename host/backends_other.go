@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // backends returns this system's backends built so far: none yet.

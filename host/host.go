@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // DefaultAddress is where the server listens unless the user changes it.

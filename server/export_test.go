@@ -3,7 +3,7 @@ package server
 import (
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/adapt"
+	"github.com/nsgo-dev/nsgo-remote/internal/adapt"
 )
 
 // SetAdapt tunes how sessions follow the link until the returned function

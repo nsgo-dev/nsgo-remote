@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // fakeDesk keeps two displays' modes in a file, so they outlive the server

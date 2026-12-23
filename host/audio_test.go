@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // silentAudio is a sound capture that never starts.

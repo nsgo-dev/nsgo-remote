@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // The real machines' stream tests decode with NSGo Media's decoder and time

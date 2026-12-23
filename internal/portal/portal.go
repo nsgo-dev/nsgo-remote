@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
-	"github.com/oneo-me/nsgo-remote/internal/inject"
-	"github.com/oneo-me/nsgo-remote/internal/pipewire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/inject"
+	"github.com/nsgo-dev/nsgo-remote/internal/pipewire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 const (

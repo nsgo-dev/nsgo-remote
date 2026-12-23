@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 var (

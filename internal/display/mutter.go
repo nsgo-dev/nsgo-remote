@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
 )
 
 const (

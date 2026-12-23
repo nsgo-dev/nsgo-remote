@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/x11"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // maxAreaRetries is how many times in a row a frame is taken again after

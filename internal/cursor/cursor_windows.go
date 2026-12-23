@@ -6,9 +6,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/windows"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 var (

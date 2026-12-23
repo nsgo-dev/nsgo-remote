@@ -12,8 +12,8 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"github.com/oneo-me/nsgo-remote/internal/windows"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 var (

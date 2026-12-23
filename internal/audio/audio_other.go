@@ -2,7 +2,7 @@
 
 package audio
 
-import "github.com/oneo-me/nsgo-remote/server"
+import "github.com/nsgo-dev/nsgo-remote/server"
 
 // New fails: this system has no sound capture.
 func New() (server.AudioSource, error) { return nil, ErrUnsupported }

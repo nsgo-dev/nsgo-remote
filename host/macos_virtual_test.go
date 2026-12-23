@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
 )
 
 // The views have sizes no Mac display's mode has: one at a scale of 1, one

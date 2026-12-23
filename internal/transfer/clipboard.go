@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // Content is what a clipboard holds that the session carries: text, a PNG

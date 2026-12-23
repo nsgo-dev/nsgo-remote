@@ -1,11 +1,11 @@
-module github.com/oneo-me/nsgo-remote/app
+module github.com/nsgo-dev/nsgo-remote/app
 
 go 1.27.5
 
 require (
 	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261222.0.20261223032243-0d43b84ea3bb
 	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261218093524-6fbcbbb8a670
-	github.com/oneo-me/nsgo-remote v0.0.0
+	github.com/nsgo-dev/nsgo-remote v0.0.0
 )
 
 require (
@@ -44,4 +44,4 @@ require (
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
-replace github.com/oneo-me/nsgo-remote => ../
+replace github.com/nsgo-dev/nsgo-remote => ../

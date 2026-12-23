@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 func connectPipeInspect(t *testing.T, dec Decoders, cfg Config, srvCaps wire.Capabilities) (*Session, *wirePeer, *wire.Hello) {

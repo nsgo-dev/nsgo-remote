@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // shownCursor reports the states a test sends it, and records that a done

@@ -3,7 +3,7 @@ package display
 import (
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
 )
 
 func TestCandidates(t *testing.T) {

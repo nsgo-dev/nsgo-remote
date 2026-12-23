@@ -4,18 +4,18 @@ package host
 
 import (
 	"errors"
-	"github.com/oneo-me/nsgo-remote/internal/audio"
+	"github.com/nsgo-dev/nsgo-remote/internal/audio"
 	"os"
 	"path/filepath"
 
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	sysclip "github.com/oneo-me/nsgo-remote/internal/clipboard"
-	"github.com/oneo-me/nsgo-remote/internal/cursor"
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/encode"
-	"github.com/oneo-me/nsgo-remote/internal/inject"
-	"github.com/oneo-me/nsgo-remote/internal/portal"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	sysclip "github.com/nsgo-dev/nsgo-remote/internal/clipboard"
+	"github.com/nsgo-dev/nsgo-remote/internal/cursor"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/encode"
+	"github.com/nsgo-dev/nsgo-remote/internal/inject"
+	"github.com/nsgo-dev/nsgo-remote/internal/portal"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // backends returns the backends of the Linux desktop the server runs on:

@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-remote/client"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/oneo-me/nsgo-remote/client"
 )
 
 // defaultPort is the port a server listens on unless its user changes it.

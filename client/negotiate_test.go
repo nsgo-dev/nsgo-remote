@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func TestHardwareCodecs(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // Requests and events of wl_seat, wl_keyboard, wl_output and wlroots'

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func TestHostMultiSessionStateAndEndByID(t *testing.T) {

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/audio"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/audio"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // TestMacOSSound plays a sound on this Mac and hears it from a client

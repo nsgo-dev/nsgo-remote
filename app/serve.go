@@ -5,11 +5,11 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
+	"github.com/nsgo-dev/nsgo-remote/host"
+	"github.com/nsgo-dev/nsgo-remote/server"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/host"
-	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // serverSettings are the settings of the server built into desktop builds.

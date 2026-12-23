@@ -3,7 +3,7 @@ package inject
 import (
 	"sync"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // RemoteDesktop takes input for a desktop portal's remote desktop session,

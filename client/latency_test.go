@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // TestLatency connects to the server at the address NSGO_REMOTE_LATENCY

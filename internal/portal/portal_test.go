@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
-	"github.com/oneo-me/nsgo-remote/internal/dbus/dbustest"
-	"github.com/oneo-me/nsgo-remote/internal/inject"
-	"github.com/oneo-me/nsgo-remote/internal/pipewire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus/dbustest"
+	"github.com/nsgo-dev/nsgo-remote/internal/inject"
+	"github.com/nsgo-dev/nsgo-remote/internal/pipewire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // fakePortal answers a desktop portal's methods on a fake bus per

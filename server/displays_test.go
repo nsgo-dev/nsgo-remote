@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // desk is a fake server with several displays: it lists them, shows one or

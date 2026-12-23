@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	"github.com/oneo-me/nsgo-remote/internal/cursor"
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/inject"
-	"github.com/oneo-me/nsgo-remote/internal/x11"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	"github.com/nsgo-dev/nsgo-remote/internal/cursor"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/inject"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // x11Test runs the tests that drive the X11 display DISPLAY names: they

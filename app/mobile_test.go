@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
 
 var phone = nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone})

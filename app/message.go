@@ -6,9 +6,9 @@ import (
 	"net"
 	"os"
 
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
+	"github.com/nsgo-dev/nsgo-remote/client"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/client"
 )
 
 // describe says why err ended the connection, before its session started

@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
 
 // The format of the sound a session plays: interleaved float32 samples from

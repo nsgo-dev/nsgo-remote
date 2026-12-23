@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // X11's pointer buttons, in server.Buttons' order: left, right, middle,

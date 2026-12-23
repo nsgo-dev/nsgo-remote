@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
-	"github.com/oneo-me/nsgo-remote/internal/dbus/dbustest"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus/dbustest"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func openPortalClipboard(t *testing.T, p *fakePortal) (*Desktop, server.Clipboard, *dbustest.Bus, dbus.ObjectPath, context.CancelFunc) {

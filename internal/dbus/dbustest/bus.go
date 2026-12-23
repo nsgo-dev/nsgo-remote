@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
 )
 
 // Unique is the client's unique name on the fake bus.

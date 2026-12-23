@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // pointerPoll is how often an X11 cursor reads where the pointer is, which

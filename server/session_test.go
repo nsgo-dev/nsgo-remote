@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // fast heartbeats keep the tests that wait for them short.

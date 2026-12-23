@@ -9,8 +9,8 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 
-	"github.com/oneo-me/nsgo-remote/internal/macos"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // nsBitmapImageFileTypePNG is NSBitmapImageFileTypePNG.

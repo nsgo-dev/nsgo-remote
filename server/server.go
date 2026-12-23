@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/adapt"
-	"github.com/oneo-me/nsgo-remote/internal/transfer"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/adapt"
+	"github.com/nsgo-dev/nsgo-remote/internal/transfer"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // Frame is a captured picture. The session passes it from the Capturer to

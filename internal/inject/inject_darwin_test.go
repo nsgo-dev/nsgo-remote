@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/macos"
-	"github.com/oneo-me/nsgo-remote/internal/rfb"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/internal/rfb"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // TestMacKeys checks that a Mac takes every key of a full PC or Mac

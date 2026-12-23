@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // transfers records a session end's transfer progress.

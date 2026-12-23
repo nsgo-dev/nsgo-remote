@@ -3,7 +3,7 @@ package display
 import (
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
 )
 
 // TestMacModes reads the displays' modes without changing them; following

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // TestWindowsClipboard writes and reads this desktop's clipboard, putting

@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // drawSize reads NSGO_REMOTE_DRAW_SIZE, 3840x2160 when unset.

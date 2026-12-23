@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11"
-	"github.com/oneo-me/nsgo-remote/internal/x11/x11test"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11/x11test"
 )
 
 func TestX11FollowAndRestore(t *testing.T) {

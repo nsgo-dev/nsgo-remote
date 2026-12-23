@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
+	"github.com/nsgo-dev/nsgo-remote/client"
+	"github.com/nsgo-dev/nsgo-remote/server"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/client"
-	"github.com/oneo-me/nsgo-remote/server"
 )
 
 // transferRow is a file transfer a user sent either way, as the app shows

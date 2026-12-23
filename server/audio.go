@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // The sound's format, which every AudioCapture delivers and AudioEncoder

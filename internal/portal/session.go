@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	cur "github.com/oneo-me/nsgo-remote/internal/cursor"
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
-	"github.com/oneo-me/nsgo-remote/internal/pipewire"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	cur "github.com/nsgo-dev/nsgo-remote/internal/cursor"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/pipewire"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // session is one portal session, with its stream's newest frame and the

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // Requests and events of wlr-screencopy, by opcode.

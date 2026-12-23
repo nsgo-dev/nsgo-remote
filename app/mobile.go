@@ -5,12 +5,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
+	"github.com/nsgo-dev/nsgo-remote/client"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/mobile"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/client"
 )
 
 // keysBar is the InputAccessoryView over the software keyboard.

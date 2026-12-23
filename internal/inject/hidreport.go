@@ -3,7 +3,7 @@ package inject
 import (
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // The input reports of NSGo Remote's Windows HID driver

@@ -11,9 +11,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/oneo-me/nsgo-remote/internal/clipboard"
-	"github.com/oneo-me/nsgo-remote/internal/windows"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/clipboard"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 var (

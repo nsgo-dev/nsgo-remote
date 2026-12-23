@@ -6,7 +6,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/oneo-me/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
 )
 
 var (

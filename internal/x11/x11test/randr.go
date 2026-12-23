@@ -3,7 +3,7 @@
 package x11test
 
 import (
-	"github.com/oneo-me/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
 )
 
 func (c *client) randr(minor byte, b []byte) {

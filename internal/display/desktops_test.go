@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
-	"github.com/oneo-me/nsgo-remote/internal/dbus/dbustest"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus/dbustest"
 )
 
 // fakeMutter is Mutter's DisplayConfig with one monitor, or two side by

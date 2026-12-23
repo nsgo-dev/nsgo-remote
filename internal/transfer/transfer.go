@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // MaxClipboard caps the files of one clipboard copy, which go eagerly; a

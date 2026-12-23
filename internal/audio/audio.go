@@ -11,7 +11,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // ErrUnsupported reports a system without a sound backend.

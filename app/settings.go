@@ -4,10 +4,10 @@ import (
 	"net"
 	"runtime"
 
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/nsgo-remote/app/locales"
 )
 
 // openSettings opens the settings window, or shows the one already open.

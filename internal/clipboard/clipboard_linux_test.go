@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // compositor is a fake compositor offering a seat and ext-data-control,

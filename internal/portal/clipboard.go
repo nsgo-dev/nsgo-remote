@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/dbus"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // The MIME types a selection is read as and offered in, most wanted first.

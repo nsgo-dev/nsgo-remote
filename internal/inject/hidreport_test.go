@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // TestHIDKeyboard checks the keyboard report: modifiers in a byte, then a

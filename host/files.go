@@ -1,8 +1,8 @@
 package host
 
 import (
-	"github.com/oneo-me/nsgo-remote/internal/folders"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/folders"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // configureFiles gives cfg the host's clipboard, file and sound settings.

@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
 )
 
 // resizeSettleDelay is how long the view's physical size and scale stay

@@ -15,7 +15,7 @@ package adapt
 import (
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // Config tunes a Controller; zero fields take the defaults.

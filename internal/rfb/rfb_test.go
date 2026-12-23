@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // mockRFBServer simulates a macOS Screen Sharing (RFB 003.889) or standard RFB

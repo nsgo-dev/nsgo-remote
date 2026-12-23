@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11"
-	"github.com/oneo-me/nsgo-remote/internal/x11/x11test"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11/x11test"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func x11Injector(t *testing.T, s *x11test.Server) *xInjector {

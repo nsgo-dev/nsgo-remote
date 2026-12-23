@@ -14,7 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
 )
 
 var (

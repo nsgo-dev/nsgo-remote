@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/oneo-me/nsgo-remote/drivers/winhid"
+	"github.com/nsgo-dev/nsgo-remote/drivers/winhid"
 )
 
 func main() {

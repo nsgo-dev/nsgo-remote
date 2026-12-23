@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // Encoders probes and opens low-latency encoders through NSGo Media's codec

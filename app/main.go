@@ -7,11 +7,11 @@ import (
 	"net"
 
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo-remote/app/locales"
+	"github.com/nsgo-dev/nsgo-remote/host"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
-	"github.com/oneo-me/nsgo-remote/app/locales"
-	"github.com/oneo-me/nsgo-remote/host"
 )
 
 // App shows the saved connections in the main window and opens a session

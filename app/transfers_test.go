@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-remote/server"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/oneo-me/nsgo-remote/server"
 )
 
 type noDisplay struct{}

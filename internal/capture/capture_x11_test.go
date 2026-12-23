@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11/x11test"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11/x11test"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // pixelAt returns frame's BGRA pixel at x, y as ARGB.

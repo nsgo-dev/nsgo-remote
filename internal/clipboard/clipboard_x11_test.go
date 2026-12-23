@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11/x11test"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11/x11test"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func x11Clipboard(t *testing.T, s *x11test.Server) *xClipboard {

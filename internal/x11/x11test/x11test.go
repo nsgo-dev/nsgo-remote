@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
 )
 
 // The screen's root window and visual.

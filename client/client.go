@@ -11,8 +11,8 @@ import (
 
 	"github.com/nsgo-dev/nsgo-media/codec"
 
-	"github.com/oneo-me/nsgo-remote/internal/transfer"
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/transfer"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // Decoders makes decoders for the session's codec and picture size.

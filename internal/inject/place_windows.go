@@ -3,8 +3,8 @@ package inject
 import (
 	"math"
 
-	"github.com/oneo-me/nsgo-remote/internal/display"
-	"github.com/oneo-me/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
 )
 
 // placer maps the picture's pixels onto the desktop for both injectors.

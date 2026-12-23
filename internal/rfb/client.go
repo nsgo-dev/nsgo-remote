@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // Frame is a BGRA snapshot of the remote RFB framebuffer.

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/oneo-me/nsgo-remote/internal/wire"
+	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
 
 // AllDisplays is the ID that shows every display of the server at once, side

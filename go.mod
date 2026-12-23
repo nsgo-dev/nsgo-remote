@@ -1,4 +1,4 @@
-module github.com/oneo-me/nsgo-remote
+module github.com/nsgo-dev/nsgo-remote
 
 go 1.27.5
 

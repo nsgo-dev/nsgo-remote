@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // RFB encodings requested from the server.

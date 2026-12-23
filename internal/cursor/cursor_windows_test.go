@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/windows"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func TestColorToRGBA(t *testing.T) {

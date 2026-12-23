@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/capture"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/capture"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func nv12Frame(w, h int, yVal, uVal, vVal byte, release func()) *capture.Frame {

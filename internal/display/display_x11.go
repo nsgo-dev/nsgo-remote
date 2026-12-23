@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/oneo-me/nsgo-remote/internal/x11"
+	"github.com/nsgo-dev/nsgo-remote/internal/x11"
 )
 
 // xDisplays sets X11 outputs' modes through RANDR, on a connection of its

@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/oneo-me/nsgo-remote/internal/windows"
+	"github.com/nsgo-dev/nsgo-remote/internal/windows"
 )
 
 // toNV12 is the compute shader that turns the desktop into the planes of

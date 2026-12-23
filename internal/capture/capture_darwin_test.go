@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/macos"
-	"github.com/oneo-me/nsgo-remote/internal/rfb"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/macos"
+	"github.com/nsgo-dev/nsgo-remote/internal/rfb"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 func startStubRFB(t *testing.T, w, h int, pixel [4]byte) string {

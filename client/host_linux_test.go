@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/host"
-	sysclip "github.com/oneo-me/nsgo-remote/internal/clipboard"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/host"
+	sysclip "github.com/nsgo-dev/nsgo-remote/internal/clipboard"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // TestLinuxHostClipboard runs a host on this Wayland session's clipboard,

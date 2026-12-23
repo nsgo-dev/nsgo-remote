@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // Requests and events of ext-data-control and wlr-data-control, which share

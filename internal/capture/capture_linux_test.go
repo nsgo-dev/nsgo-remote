@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
-	"github.com/oneo-me/nsgo-remote/internal/wayland"
+	"github.com/nsgo-dev/nsgo-remote/internal/wayland"
 )
 
 // compositor is a fake compositor on the other end of a socket pair,

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/oneo-me/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
 // TestMacOSPasteboard writes and reads the general pasteboard, putting back
