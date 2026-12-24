@@ -481,6 +481,45 @@ func TestSessionViewOneFingerScrolls(t *testing.T) {
 	expectNoInput(t, received, 50*time.Millisecond)
 }
 
+// TestSessionViewBackground checks that the background shows around the picture too, following the theme where it names one of its colors.
+func TestSessionViewBackground(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		th := cx.Theme().Clone()
+		th.Light.Colors["around"], th.Dark.Colors["around"] = core.RGB(0xffffff), core.RGB(0x102030)
+		cx.SetTheme(th)
+		return SessionView{
+			Decoders: &fakeDecoders{codecs: []string{"h264"}},
+			Style:    core.Style{Background: core.ThemeColor("around")},
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				cli, srv := net.Pipe()
+				go func() {
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					for {
+						if _, err := conn.Receive(); err != nil {
+							return
+						}
+					}
+				}()
+				return cli, nil
+			},
+		}
+	}, nsgotest.Size(400, 200))
+	app.WaitFor("id:session", sessionWait)
+	for _, c := range []struct {
+		dark bool
+		want core.Color
+	}{{false, core.RGB(0xffffff)}, {true, core.RGB(0x102030)}} {
+		app.SetEnvironment(core.Environment{Dark: c.dark})
+		app.Settle()
+		if got := app.Find("id:session").Style.Background; got != c.want {
+			t.Errorf("dark %v: the background is %#x, want %#x", c.dark, got, c.want)
+		}
+	}
+}
+
 func TestSessionViewAuth(t *testing.T) {
 	dec := &fakeDecoders{codecs: []string{"h264"}}
 

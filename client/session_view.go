@@ -403,7 +403,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						ReadOnly:         v.ReadOnly,
 						Shortcuts:        v.Shortcuts,
 						TestID:           "session",
-						Style:            core.Style{FlexGrow: 1},
+						Style:            core.Style{FlexGrow: 1, Background: bg},
 					}
 					nodes := core.Group{view}
 					if v.Overlay != nil {
