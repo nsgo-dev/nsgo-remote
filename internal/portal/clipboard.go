@@ -70,7 +70,7 @@ func (c *clipboard) Write(content server.ClipboardContent) error {
 // RemoteDesktop.Start and subscribes to its signals so none emitted right
 // after Start are missed. It degrades gracefully when the portal declines.
 func (s *session) requestClipboard(ctx context.Context) bool {
-	if _, err := s.conn.Call(ctx, busName, objectPath, clipboardIface, "RequestClipboard", "oa{sv}", s.handle, map[string]any{}); err != nil {
+	if _, err := s.call(ctx, objectPath, clipboardIface, "RequestClipboard", "oa{sv}", s.handle, map[string]any{}); err != nil {
 		return false
 	}
 	ownerCh, stopOwner, err := s.conn.Subscribe(ctx, dbus.Match{

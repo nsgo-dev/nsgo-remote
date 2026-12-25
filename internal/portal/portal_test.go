@@ -52,6 +52,13 @@ type fakePortal struct {
 	transfers        map[uint32][]byte
 	eisErr           error
 	mappingID        string
+
+	// hold is a member whose first call waits for answer before it is
+	// answered, telling held; silent is one whose first request gets no
+	// response, telling held once its call is answered.
+	hold, silent string
+	held         chan struct{}
+	answer       chan struct{}
 }
 
 type writeDoneEvent struct {
@@ -101,10 +108,19 @@ func (p *fakePortal) desktop(tokenPath string) *Desktop {
 	return d
 }
 
+// record records m, holding it back if it is the call to hold.
 func (p *fakePortal) record(m *dbus.Message) {
 	p.mu.Lock()
 	p.calls = append(p.calls, m)
+	hold := m.Member == p.hold
+	if hold {
+		p.hold = ""
+	}
 	p.mu.Unlock()
+	if hold {
+		p.held <- struct{}{}
+		<-p.answer
+	}
 }
 
 // called returns the calls of member so far.
@@ -134,6 +150,9 @@ func (p *fakePortal) members() []string {
 func (p *fakePortal) dial() (*dbus.Conn, error) {
 	bus, conn := dbustest.New(p.t)
 	p.mu.Lock()
+	if p.hold != "" {
+		bus.Pool()
+	}
 	p.buses = append(p.buses, bus)
 	p.conns = append(p.conns, conn)
 	p.mu.Unlock()
@@ -174,7 +193,17 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 		if results == nil {
 			results = map[string]any{}
 		}
-		bus.Emit(path, requestIface, "Response", "ua{sv}", code, results)
+		p.mu.Lock()
+		silent := m.Member == p.silent
+		if silent {
+			p.silent = ""
+		}
+		p.mu.Unlock()
+		if silent {
+			defer func() { p.held <- struct{}{} }()
+		} else {
+			bus.Emit(path, requestIface, "Response", "ua{sv}", code, results)
+		}
 		return "o", []any{path}, nil
 	}
 	bus.Handle(remoteDesktop, "CreateSession", func(m *dbus.Message) (string, []any, error) {
@@ -452,7 +481,7 @@ func TestRestoreWithoutMonitorAsksAgain(t *testing.T) {
 	d := p.desktop(tokenPath)
 	d.canEIS = func() bool { return true }
 	eis := &fakeEIS{}
-	d.openEIS = func(fd int, _ string) (eisInput, error) {
+	d.openEIS = func(_ context.Context, fd int, _ string) (eisInput, error) {
 		os.NewFile(uintptr(fd), "eis").Close()
 		return eis, nil
 	}
@@ -724,6 +753,156 @@ func TestDeclinedAndClosed(t *testing.T) {
 	}
 }
 
+// leaving returns a fake portal and its desktop, which offers EIS, for a
+// client that leaves while its session opens.
+func leaving(t *testing.T) (*fakePortal, *Desktop) {
+	p := newFakePortal(t)
+	p.held, p.answer = make(chan struct{}, 1), make(chan struct{})
+	d := p.desktop(filepath.Join(t.TempDir(), "token"))
+	d.canEIS = func() bool { return true }
+	d.openEIS = func(_ context.Context, fd int, _ string) (eisInput, error) {
+		os.NewFile(uintptr(fd), "eis").Close()
+		return &fakeEIS{}, nil
+	}
+	return p, d
+}
+
+// checkLeft checks that the first client's session made no call after the
+// last one but to close what it opened, and that the next client gets one.
+func (p *fakePortal) checkLeft(t *testing.T, d *Desktop, last string) {
+	t.Helper()
+	p.mu.Lock()
+	conn := p.conns[1]
+	p.mu.Unlock()
+	select {
+	case <-conn.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session left its connection open")
+	}
+	if last != "CreateSession" {
+		eventually(t, "the session to close", func() bool {
+			return slices.ContainsFunc(p.called("Close"), func(m *dbus.Message) bool { return m.Interface == sessionIface })
+		})
+	}
+	calls := p.members()
+	i := slices.Index(calls, last)
+	for _, m := range calls[i+1:] {
+		if m != "Close" {
+			t.Errorf("called %v after the client left at %s", calls[i+1:], last)
+			break
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := d.acquire(ctx); err != nil {
+		t.Errorf("the next client's session: %v", err)
+	}
+}
+
+func TestClientLeavesDuringCall(t *testing.T) {
+	for _, member := range []string{"CreateSession", "SelectDevices", "SelectSources", "RequestClipboard", "Start", "ConnectToEIS", "OpenPipeWireRemote"} {
+		t.Run(member, func(t *testing.T) {
+			p, d := leaving(t)
+			p.hold = member
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			left := make(chan error, 1)
+			go func() {
+				_, err := d.Capturer().Next(ctx)
+				left <- err
+			}()
+			<-p.held
+			cancel()
+			// Nothing reaches the portal before it has answered the call.
+			time.Sleep(50 * time.Millisecond)
+			if calls := p.members(); calls[len(calls)-1] != member {
+				t.Errorf("called %v while the portal handled %s", calls, member)
+			}
+			select {
+			case <-p.conns[1].Done():
+				t.Errorf("closed the connection while the portal handled %s", member)
+			default:
+			}
+			close(p.answer)
+			if err := <-left; !errors.Is(err, context.Canceled) {
+				t.Errorf("Next returned %v", err)
+			}
+			p.checkLeft(t, d, member)
+		})
+	}
+}
+
+func TestClientLeavesBeforeResponse(t *testing.T) {
+	for _, member := range []string{"CreateSession", "SelectDevices", "SelectSources", "Start"} {
+		t.Run(member, func(t *testing.T) {
+			p, d := leaving(t)
+			p.silent = member
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			left := make(chan error, 1)
+			go func() {
+				_, err := d.Capturer().Next(ctx)
+				left <- err
+			}()
+			<-p.held
+			// The bus answers in order, so the call's answer has come too.
+			p.conns[1].Property(ctx, busName, objectPath, remoteDesktop, "version")
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+			if err := <-left; !errors.Is(err, context.Canceled) {
+				t.Errorf("Next returned %v", err)
+			}
+			if closed := p.called("Close"); len(closed) == 0 || closed[0].Interface != requestIface {
+				t.Errorf("closed %v, want the request first", closed)
+			}
+			p.checkLeft(t, d, member)
+		})
+	}
+}
+
+func TestClientLeavesWaitingForInput(t *testing.T) {
+	p, d := leaving(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	open := d.openEIS
+	d.openEIS = func(ctx context.Context, fd int, id string) (eisInput, error) {
+		eis, _ := open(ctx, fd, id)
+		cancel()
+		d.openEIS = open
+		return eis, nil
+	}
+	if _, err := d.Capturer().Next(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Next returned %v", err)
+	}
+	p.checkLeft(t, d, "ConnectToEIS")
+}
+
+// TestClientLeavesSlowPortal has a portal take longer to answer than a
+// client that left waits: the session closes only once it answered.
+func TestClientLeavesSlowPortal(t *testing.T) {
+	defer func(old time.Duration) { answerWait = old }(answerWait)
+	answerWait = 20 * time.Millisecond
+	p, d := leaving(t)
+	p.hold = "OpenPipeWireRemote"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	left := make(chan error, 1)
+	go func() {
+		_, err := d.Capturer().Next(ctx)
+		left <- err
+	}()
+	<-p.held
+	cancel()
+	if err := <-left; !errors.Is(err, context.Canceled) {
+		t.Errorf("Next returned %v", err)
+	}
+	if n := len(p.called("Close")); n != 0 {
+		t.Errorf("closed the session before the portal answered")
+	}
+	close(p.answer)
+	p.checkLeft(t, d, "OpenPipeWireRemote")
+}
+
 func TestLogicalInputDetection(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -925,7 +1104,7 @@ func TestPortalConnectToEISAndFallback(t *testing.T) {
 		d := p.desktop(filepath.Join(t.TempDir(), "token"))
 		fe := &fakeEIS{}
 		d.canEIS = func() bool { return true }
-		d.openEIS = func(fd int, mappingID string) (eisInput, error) {
+		d.openEIS = func(_ context.Context, fd int, mappingID string) (eisInput, error) {
 			os.NewFile(uintptr(fd), "eis").Close()
 			fe.mappingID = mappingID
 			return fe, nil
@@ -988,7 +1167,7 @@ func TestPortalConnectToEISAndFallback(t *testing.T) {
 		p.eisErr = &dbus.Error{Name: "org.freedesktop.DBus.Error.NotSupported"}
 		d := p.desktop(filepath.Join(t.TempDir(), "token"))
 		d.canEIS = func() bool { return true }
-		d.openEIS = func(fd int, _ string) (eisInput, error) {
+		d.openEIS = func(_ context.Context, fd int, _ string) (eisInput, error) {
 			t.Fatal("openEIS should not be called when ConnectToEIS errors")
 			return nil, nil
 		}

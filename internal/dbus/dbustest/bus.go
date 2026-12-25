@@ -37,6 +37,7 @@ type Bus struct {
 	mu      sync.Mutex
 	methods map[string]Handler
 	calls   []*dbus.Message
+	pool    bool
 }
 
 // New returns a fake bus and a client connected to it, both closed when the
@@ -76,6 +77,14 @@ func (b *Bus) Handle(iface, member string, h Handler) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.methods[iface+"."+member] = h
+}
+
+// Pool answers each call from here on in a goroutine of its own, as services
+// with a pool of threads do, so a handler that waits holds back no other.
+func (b *Bus) Pool() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pool = true
 }
 
 // Calls returns the calls of iface's member so far, in order; an empty
@@ -164,7 +173,14 @@ func (b *Bus) messages(r *bufio.Reader) {
 		if err != nil || m.Type != dbus.TypeMethodCall {
 			continue
 		}
-		b.call(m)
+		b.mu.Lock()
+		pool := b.pool
+		b.mu.Unlock()
+		if pool {
+			go b.call(m)
+		} else {
+			b.call(m)
+		}
 	}
 }
 

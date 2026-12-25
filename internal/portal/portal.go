@@ -77,7 +77,7 @@ type Desktop struct {
 	dial      func() (*dbus.Conn, error)
 	open      func(fd int, node uint32, cursor bool, h pipewire.Handler) (stream, error)
 	canEIS    func() bool
-	openEIS   func(fd int, mappingID string) (eisInput, error)
+	openEIS   func(ctx context.Context, fd int, mappingID string) (eisInput, error)
 	// rdVersion is the RemoteDesktop interface's version; from 2 it keeps
 	// the user's choice.
 	rdVersion uint32
@@ -335,7 +335,7 @@ func (d *Desktop) start(ctx context.Context) (*session, error) {
 // keeping the choice with the restore token, if any, and for one monitor,
 // then starts it, which shows the user the portal's dialog unless the token
 // restores their choice, and receives its PipeWire stream. A session that
-// fails is closed.
+// fails, or whose ctx ends while it opens, is closed.
 func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session, err error) {
 	conn, err := d.dial()
 	if err != nil {
@@ -419,9 +419,9 @@ func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session,
 	mappingID, _ := value(props, "mapping_id").(string)
 
 	if d.canEIS != nil && d.openEIS != nil && d.canEIS() {
-		if eisReply, eisErr := conn.Call(ctx, busName, objectPath, remoteDesktop, "ConnectToEIS", "oa{sv}", s.handle, map[string]any{}); eisErr == nil && len(eisReply.Body) == 1 {
+		if eisReply, eisErr := s.call(ctx, objectPath, remoteDesktop, "ConnectToEIS", "oa{sv}", s.handle, map[string]any{}); eisErr == nil && len(eisReply.Body) == 1 {
 			if eisFD, ok := eisReply.Body[0].(dbus.UnixFD); ok {
-				if eis, err := d.openEIS(int(eisFD), mappingID); err == nil {
+				if eis, err := d.openEIS(ctx, int(eisFD), mappingID); err == nil {
 					s.mu.Lock()
 					s.eis = eis
 					s.mu.Unlock()
@@ -430,7 +430,7 @@ func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session,
 		}
 	}
 
-	reply, err := conn.Call(ctx, busName, objectPath, screenCast, "OpenPipeWireRemote", "oa{sv}", s.handle, map[string]any{})
+	reply, err := s.call(ctx, objectPath, screenCast, "OpenPipeWireRemote", "oa{sv}", s.handle, map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("portal: opening PipeWire: %w", err)
 	}

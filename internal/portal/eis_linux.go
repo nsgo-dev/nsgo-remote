@@ -3,6 +3,7 @@
 package portal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -217,49 +218,51 @@ type eisClient struct {
 	done  chan struct{}
 }
 
-func openEIS(fd int, mappingID string) (eisInput, error) {
+// openEIS connects over fd and waits for the input devices, giving up once
+// ctx is done.
+func openEIS(ctx context.Context, fd int, mappingID string) (eisInput, error) {
 	if err := loadEI(); err != nil {
 		syscall.Close(fd)
 		return nil, err
 	}
-	ctx := eiNewSender(0)
-	if ctx == 0 {
+	ei := eiNewSender(0)
+	if ei == 0 {
 		syscall.Close(fd)
 		return nil, errors.New("portal: ei_new_sender failed")
 	}
-	eiConfigureName(ctx, "nsgo-remote")
-	if rc := eiSetupBackendFD(ctx, int32(fd)); rc != 0 {
-		if eiGetFD(ctx) != int32(fd) {
+	eiConfigureName(ei, "nsgo-remote")
+	if rc := eiSetupBackendFD(ei, int32(fd)); rc != 0 {
+		if eiGetFD(ei) != int32(fd) {
 			syscall.Close(fd)
 		}
-		eiUnref(ctx)
+		eiUnref(ei)
 		return nil, fmt.Errorf("portal: ei_setup_backend_fd failed: %d", rc)
 	}
 	epFD, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
-		eiUnref(ctx)
+		eiUnref(ei)
 		return nil, err
 	}
 	var pipeFDs [2]int
 	if err := syscall.Pipe2(pipeFDs[:], syscall.O_CLOEXEC|syscall.O_NONBLOCK); err != nil {
 		syscall.Close(epFD)
-		eiUnref(ctx)
+		eiUnref(ei)
 		return nil, err
 	}
-	eiFD := int(eiGetFD(ctx))
+	eiFD := int(eiGetFD(ei))
 	for _, f := range []int{eiFD, pipeFDs[0]} {
 		ev := syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(f)}
 		if err := syscall.EpollCtl(epFD, syscall.EPOLL_CTL_ADD, f, &ev); err != nil {
 			syscall.Close(pipeFDs[0])
 			syscall.Close(pipeFDs[1])
 			syscall.Close(epFD)
-			eiUnref(ctx)
+			eiUnref(ei)
 			return nil, err
 		}
 	}
 	c := &eisClient{
 		mappingID:  mappingID,
-		ctx:        ctx,
+		ctx:        ei,
 		seq:        1,
 		devices:    map[uintptr]*eisDevice{},
 		symMap:     defaultKeysymMap(),
@@ -280,6 +283,9 @@ func openEIS(fd int, mappingID string) (eisInput, error) {
 	select {
 	case <-c.ready:
 	case <-time.After(1500 * time.Millisecond):
+	case <-ctx.Done():
+		c.Close()
+		return nil, ctx.Err()
 	}
 	return c, nil
 }
