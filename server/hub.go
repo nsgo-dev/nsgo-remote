@@ -205,6 +205,10 @@ func (h *captureHub) nextWait(active []activeCodec) time.Duration {
 }
 
 func (h *captureHub) run(ctx context.Context, done chan struct{}) {
+	// A capture that fails ends here on its own, and a capturer that keeps a
+	// desktop session open for ctx, as the portal's does, closes it with ctx.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -458,6 +462,8 @@ func (h *cursorHub) detach(s *session) {
 }
 
 func (h *cursorHub) run(ctx context.Context, done chan struct{}) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	defer func() {
 		h.mu.Lock()
 		if h.done == done {

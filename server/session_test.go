@@ -683,6 +683,31 @@ func TestEndByStreamError(t *testing.T) {
 	}
 }
 
+// failingCapturer fails its first capture and keeps the context it came with,
+// which a capturer holding a desktop session waits on to close it.
+type failingCapturer struct{ ctx chan context.Context }
+
+func (c failingCapturer) Next(ctx context.Context) (server.Frame, error) {
+	c.ctx <- ctx
+	return nil, errors.New("the capture broke")
+}
+
+func TestEndByFailedCaptureEndsItsContext(t *testing.T) {
+	f := newFixture()
+	c := failingCapturer{ctx: make(chan context.Context, 1)}
+	f.server = server.New(server.Config{Capturer: c, Encoders: f.encoders, Display: f.display})
+	f.connect(t, f.serve())
+	ctx := receive(t, c.ctx)
+	if err := f.ended(t); err == nil || err.Error() != "the capture broke" {
+		t.Errorf("served %v, want the capture's error", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the capture's context outlived its session")
+	}
+}
+
 func TestEndByMissedHeartbeats(t *testing.T) {
 	useHeartbeats(t, fast)
 	f := newFixture()
