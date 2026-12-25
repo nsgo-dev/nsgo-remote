@@ -27,6 +27,8 @@ func (o *com) query(iid *guid) (*com, error) {
 	return out, nil
 }
 
+func (o *com) addRef() { o.call(1) }
+
 func (o *com) release() {
 	if o != nil {
 		o.call(2)

@@ -130,8 +130,15 @@ func TestMacOSLockUnlockBridgeSwitch(t *testing.T) {
 		t.Fatalf("unlocked format = %v, want NV12", cf.Format)
 	}
 
+	if !cap.Still() {
+		t.Error("the unlocked screen's frame is not shown")
+	}
+
 	// 2. Lock -> stops native capture, connects loopback RFB, yields BGRA frame.
 	locked.Store(true)
+	if cap.Still() {
+		t.Error("the unlocked screen's frame is still shown once locked")
+	}
 	f2, err := cap.Next(ctx)
 	if err != nil {
 		t.Fatalf("locked Next: %v", err)
@@ -145,6 +152,10 @@ func TestMacOSLockUnlockBridgeSwitch(t *testing.T) {
 	}
 	if bridge.Client() == nil {
 		t.Error("expected active RFB client on bridge while locked")
+	}
+
+	if !cap.Still() {
+		t.Error("the locked screen's frame is not shown")
 	}
 
 	// 3. Unlock -> tears down RFB and resumes native NV12 seamlessly.

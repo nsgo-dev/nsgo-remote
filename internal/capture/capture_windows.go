@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -75,10 +76,13 @@ type winCapturer struct {
 	dup  frameSource
 	last time.Time
 
-	worker        *windows.DesktopThread
-	started       bool
-	gdiFallback   bool
-	dupDelivered  bool
+	worker       *windows.DesktopThread
+	started      bool
+	gdiFallback  bool
+	dupDelivered bool
+	// still is whether the screen shows the last frame Next returned; it no
+	// longer does once the duplication is lost.
+	still         atomic.Bool
 	lastDeskCheck time.Time
 	nextDXGIRetry time.Time
 
@@ -211,6 +215,11 @@ func (c *winCapturer) gdiFrame(x, y, w, h int) (*Frame, error) {
 	return screenFrame(x, y, w, h)
 }
 
+// Still reports whether the screen still shows the last frame, which ends
+// without another as Windows locks, where the host may not capture the secure
+// desktop.
+func (c *winCapturer) Still() bool { return c.still.Load() }
+
 // Next returns the desktop once it changes, at most about 60 times a
 // second (or ~30 fps in GDI fallback), waiting until ctx is done. It
 // duplicates the desktop on the first call of a session, follows active
@@ -256,6 +265,7 @@ func (c *winCapturer) Next(ctx context.Context) (server.Frame, error) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			f, delay, err = c.step()
+			c.still.Store(f != nil || c.dup != nil && c.still.Load())
 		})
 		if f != nil {
 			if c.nowFn != nil {
@@ -474,10 +484,13 @@ type duplication struct {
 	staging []*staging
 }
 
-// staging is a frame's copy of the planes, or of a BGRA desktop in luma.
+// staging is a frame's copy of the planes, or of a BGRA desktop in luma. One
+// a frame still holds as its duplication closes is orphaned: it goes, with
+// its reference to the context, once the frame is done.
 type staging struct {
 	luma, chroma *com
 	mapped       bool
+	orphaned     bool
 }
 
 // duplicate duplicates the output of GDI device, the primary one at the
@@ -632,6 +645,10 @@ func (d *duplication) frame(mu *sync.Mutex) (*Frame, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		st.unmap(ctx)
+		if st.orphaned {
+			st.release()
+			ctx.release()
+		}
 	}
 	w, h := d.width, d.height
 	if st.chroma == nil {
@@ -729,12 +746,20 @@ func (st *staging) unmap(ctx *com) {
 	st.mapped = false
 }
 
-// close releases the duplication; the frames it made must be done.
+func (st *staging) release() {
+	st.luma.release()
+	st.chroma.release()
+}
+
+// close releases the duplication but for what frames not yet done still read.
 func (d *duplication) close() {
 	for _, st := range d.staging {
-		st.unmap(d.context)
-		st.luma.release()
-		st.chroma.release()
+		if st.mapped {
+			st.orphaned = true
+			d.context.addRef()
+		} else {
+			st.release()
+		}
 	}
 	d.staging = nil
 	d.conv.close()

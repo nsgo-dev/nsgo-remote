@@ -60,7 +60,7 @@ NSGo Media owns the FFmpeg binding, the libraries' builds and their packaging.
 
 **Connect.** The client opens a stream and both ends shake hands, agreeing on a version, a codec and the features both have. The server takes the client as its controller, or as a read-only viewer where it allows several sessions, and refuses it when full. By default it takes one session at a time, and a client that reconnects waits for its old session to restore the display.
 
-**Stream.** One capture runs while any client is connected and feeds one encoder per codec in use. Each client's queue replaces a waiting picture with the newest, so a slow client delays neither capture nor the others. When a link falls behind, the server lowers the bit rate, then the frame rate, and raises them again once it clears.
+**Stream.** One capture runs while any client is connected and feeds one encoder per codec in use. Each client's queue replaces a waiting picture with the newest, so a slow client delays neither capture nor the others. The server keeps the last frame, so a client that joins or misses a picture while the screen is still gets it at once. When a link falls behind, the server lowers the bit rate, then the frame rate, and raises them again once it clears.
 
 **Follow.** The controlling client sends its view's size, and the server gives the display shown the closest mode, or a [virtual display](docs/architecture/display.md#virtual-displays) of that size. Each picture carries its own size, so the client needs no notice of the change.
 

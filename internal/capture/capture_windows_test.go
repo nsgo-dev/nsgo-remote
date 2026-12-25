@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -689,6 +690,7 @@ func TestWindowsCapture(t *testing.T) {
 	time.Sleep(time.Second)
 	for session := range 2 {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		var held *Frame
 		// The first frame comes at once, the desktop as it is; the next
 		// once it changes, in NV12.
 		for i := range 2 {
@@ -704,7 +706,11 @@ func TestWindowsCapture(t *testing.T) {
 			cf := f.(*Frame)
 			w, h := cf.Size()
 			format, stride := cf.Format, cf.Stride
-			cf.Done()
+			if i == 0 {
+				cf.Done()
+			} else {
+				held = cf
+			}
 			if w != sw&^1 || h != sh&^1 {
 				t.Fatalf("session %d frame %d: captured %dx%d, want %dx%d", session, i, w, h, sw&^1, sh&^1)
 			}
@@ -717,5 +723,10 @@ func TestWindowsCapture(t *testing.T) {
 		if _, err := c.Next(ctx); err == nil {
 			t.Fatalf("session %d: Next after the context ended returned no error", session)
 		}
+		// A frame outlives the duplication it came from.
+		if n := len(bytes.Clone(held.Data)) + len(bytes.Clone(held.UV)); n == 0 {
+			t.Errorf("session %d: a held frame has no pixels", session)
+		}
+		held.Done()
 	}
 }

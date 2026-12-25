@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"image"
-	"slices"
 	"sync"
 	"time"
 
@@ -59,6 +58,26 @@ func (c *Shown) SetAuthRequester(fn server.AuthRequester) {
 			}
 		}
 	}
+}
+
+// Still reports whether the screen still shows the last picture, as far as
+// the capturers open can say.
+func (c *Shown) Still() bool {
+	c.mu.Lock()
+	one, all := c.one, c.all
+	c.mu.Unlock()
+	still := func(cp server.Capturer) bool {
+		s, ok := cp.(interface{ Still() bool })
+		return !ok || s.Still()
+	}
+	if all != nil {
+		for _, s := range all.slots {
+			if !still(s.capturer) {
+				return false
+			}
+		}
+	}
+	return one == nil || still(one)
 }
 
 func (c *Shown) opened(cp server.Capturer) server.Capturer {
@@ -328,13 +347,16 @@ func (c *composite) close() {
 }
 
 // canvas is the picture of every display, in BGRA or NV12. The frame it
-// hands out reads it in place, so the encoder, which is done with it before
-// the session asks for the next, never sees half a picture; a frame still
-// held as the next is drawn leaves it to the frame and draws on a copy.
+// hands out reads it in place, and a frame still held as the next is drawn
+// leaves it to the frame and draws on a copy, so nobody sees half a picture.
+// The server holds each frame until the next, so two buffers take turns.
 type canvas struct {
 	codec.Frame
 	mu   sync.Mutex
 	held *byte // the pixels of the frame handed out and not yet done
+	// spare and spareUV are the planes of a frame that is done, for the next
+	// copy.
+	spare, spareUV []byte
 }
 
 func newCanvas(format codec.PixelFormat, w, h int) *canvas {
@@ -358,8 +380,9 @@ func newCanvas(format codec.PixelFormat, w, h int) *canvas {
 func (c *canvas) draw(src codec.Frame, place image.Rectangle) {
 	c.mu.Lock()
 	if c.held == &c.Data[0] {
-		c.Data = slices.Clone(c.Data)
-		c.UV = slices.Clone(c.UV)
+		data, uv := append(c.spare[:0], c.Data...), append(c.spareUV[:0], c.UV...)
+		c.Data, c.UV = data, uv
+		c.spare, c.spareUV = nil, nil
 	}
 	c.mu.Unlock()
 	drawFrame(&c.Frame, src, place)
@@ -367,13 +390,17 @@ func (c *canvas) draw(src codec.Frame, place image.Rectangle) {
 
 func (c *canvas) frame(at time.Time) *Frame {
 	c.mu.Lock()
-	pixels := &c.Data[0]
+	data, uv := c.Data, c.UV
+	pixels := &data[0]
 	c.held = pixels
 	c.mu.Unlock()
 	return NewFrame(c.Frame, at, func() {
 		c.mu.Lock()
 		if c.held == pixels {
 			c.held = nil
+		}
+		if pixels != &c.Data[0] {
+			c.spare, c.spareUV = data, uv
 		}
 		c.mu.Unlock()
 	})

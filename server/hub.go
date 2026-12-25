@@ -12,11 +12,18 @@ import (
 )
 
 // refFrame is an optional interface implemented by capture frames whose
-// backing storage is reference-counted across multiple codec encoders.
+// backing storage is reference-counted across multiple codec encoders. Only
+// such a frame can be kept to encode again, since a capturer may reuse any
+// other's storage for its next.
 type refFrame interface {
 	Retain()
 	Done()
 }
+
+// stillCapturer is an optional interface a Capturer may implement to say
+// whether the screen still shows the last frame it returned, for one whose
+// picture can end without a new frame, as a Mac's does once it locks.
+type stillCapturer interface{ Still() bool }
 
 func releaseFrame(f Frame) {
 	if d, ok := f.(interface{ Done() }); ok {
@@ -26,10 +33,13 @@ func releaseFrame(f Frame) {
 
 // captureHub captures frames once and fans them out through one shared encoder
 // per active codec. It starts when the first session attaches and stops cleanly
-// when the last session detaches.
+// when the last session detaches. It keeps the last frame, so a session that
+// joins or asks for a keyframe while the screen is still gets that one again.
 type captureHub struct {
 	capturer Capturer
 	encoders Encoders
+	// asked tells run that a session waits for a keyframe.
+	asked chan struct{}
 
 	mu      sync.Mutex
 	streams map[string]*codecStream
@@ -42,6 +52,8 @@ type codecStream struct {
 	codec    string
 	sessions map[*session]struct{}
 	keyframe atomic.Bool
+	// asks counts the keyframes sessions asked for, guarded by the hub's mu.
+	asks uint64
 
 	// mu guards enc and closed between captureHub.run and detach.
 	mu     sync.Mutex
@@ -56,18 +68,72 @@ type codecStream struct {
 	ctrl      *adapt.Controller
 	adaptSess *session
 	sent      time.Time
+	// answered is what asks was when the last keyframe's sessions were
+	// listed, lost whether a session has missed a unit since, and encoded
+	// when a frame last went to the encoder.
+	answered uint64
+	lost     bool
+	encoded  time.Time
 }
 
+const (
+	// repeatInterval is how soon after a frame the last one is encoded again
+	// for a session that asks, that of a 60 Hz display's frames.
+	repeatInterval = time.Second / 60
+	// lostInterval is how soon it is for a session that missed it, on a link
+	// that fell behind: once the screen is still, as the next frame of a
+	// moving one is a keyframe anyway.
+	lostInterval = 100 * time.Millisecond
+)
+
+// activeCodec is a codec's stream with its sessions and its asks as they were
+// at one time.
 type activeCodec struct {
 	cs       *codecStream
 	sessions []*session
+	asks     uint64
+}
+
+// asked reports whether a session still waits for a keyframe it asked for.
+func (ac activeCodec) asked() bool { return ac.asks != ac.cs.answered }
+
+// repeatIn is how long until the last frame is to be encoded again, unless
+// every session has it: no sooner than the link of a codec's only session
+// paces its frames.
+func (ac activeCodec) repeatIn() (wait time.Duration, ok bool) {
+	next := ac.cs.encoded
+	switch {
+	case ac.asked():
+		next = next.Add(repeatInterval)
+	case ac.cs.lost:
+		next = next.Add(lostInterval)
+	default:
+		return 0, false
+	}
+	if len(ac.sessions) == 1 {
+		if paced := ac.cs.sent.Add(ac.cs.ctrl.Interval()); paced.After(next) {
+			next = paced
+		}
+	}
+	return max(time.Until(next), 0), true
 }
 
 func newCaptureHub(c Capturer, e Encoders) *captureHub {
 	return &captureHub{
 		capturer: c,
 		encoders: e,
+		asked:    make(chan struct{}, 1),
 		streams:  map[string]*codecStream{},
+	}
+}
+
+// ask asks for a keyframe on cs, of the last frame unless a new one comes
+// first. h.mu is held.
+func (h *captureHub) ask(cs *codecStream) {
+	cs.asks++
+	select {
+	case h.asked <- struct{}{}:
+	default:
 	}
 }
 
@@ -89,7 +155,7 @@ func (h *captureHub) attach(s *session) {
 		h.streams[s.codec] = cs
 	}
 	cs.sessions[s] = struct{}{}
-	cs.keyframe.Store(true)
+	h.ask(cs)
 	if !h.running {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -133,11 +199,13 @@ func (h *captureHub) detach(s *session) {
 func (h *captureHub) requestKeyframe(codec string) {
 	h.mu.Lock()
 	if cs := h.streams[codec]; cs != nil {
-		cs.keyframe.Store(true)
+		h.ask(cs)
 	}
 	h.mu.Unlock()
 }
 
+// requestKeyframeAll makes the next frame a keyframe for every session, for a
+// display just chosen, whose capture starts with a frame of its own.
 func (h *captureHub) requestKeyframeAll() {
 	h.mu.Lock()
 	for _, cs := range h.streams {
@@ -172,7 +240,7 @@ func (h *captureHub) snapshot() []activeCodec {
 		for s := range cs.sessions {
 			ss = append(ss, s)
 		}
-		out = append(out, activeCodec{cs: cs, sessions: ss})
+		out = append(out, activeCodec{cs: cs, sessions: ss, asks: cs.asks})
 	}
 	return out
 }
@@ -204,15 +272,33 @@ func (h *captureHub) nextWait(active []activeCodec) time.Duration {
 	return minWait
 }
 
+// captured is what one call of the capturer's Next returned.
+type captured struct {
+	frame Frame
+	err   error
+}
+
 func (h *captureHub) run(ctx context.Context, done chan struct{}) {
 	// A capture that fails ends here on its own, and a capturer that keeps a
 	// desktop session open for ctx, as the portal's does, closes it with ctx.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var timer *time.Timer
+	timer := time.NewTimer(0)
+	<-timer.C
+	next, results := make(chan struct{}), make(chan captured)
+	go func() {
+		for range next {
+			f, err := h.capturer.Next(ctx)
+			results <- captured{f, err}
+		}
+	}()
+	var last refFrame  // the frame encoded last, kept until the next
+	capturing := false // whether a result is yet to come
 	defer func() {
-		if timer != nil {
-			timer.Stop()
+		timer.Stop()
+		close(next)
+		if last != nil {
+			last.Done()
 		}
 		h.mu.Lock()
 		var leftover []*codecStream
@@ -234,44 +320,101 @@ func (h *captureHub) run(ctx context.Context, done chan struct{}) {
 	}()
 
 	for {
-		active := h.snapshot()
-		if wait := h.nextWait(active); wait > 0 {
-			if timer == nil {
-				timer = time.NewTimer(wait)
-			} else {
+		if !capturing {
+			if wait := h.nextWait(h.snapshot()); wait > 0 {
 				timer.Reset(wait)
-			}
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				return
-			}
-		}
-
-		frame, err := h.capturer.Next(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				h.failAll(err)
-			}
-			return
-		}
-		capturedAt := frame.Time()
-
-		active = h.snapshot()
-		if len(active) == 0 {
-			releaseFrame(frame)
-			continue
-		}
-		if len(active) > 1 {
-			if rf, ok := frame.(refFrame); ok {
-				for range len(active) - 1 {
-					rf.Retain()
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					return
 				}
 			}
+			next <- struct{}{}
+			capturing = true
 		}
-		for _, ac := range active {
-			h.encodeCodec(ac.cs, ac.sessions, frame, capturedAt, len(active) > 1)
+
+		// While the screen is still, the last frame goes to the sessions
+		// that lack it.
+		var repeat <-chan time.Time
+		if last != nil {
+			if wait, ok := repeatWait(h.snapshot()); ok {
+				timer.Reset(wait)
+				repeat = timer.C
+			}
 		}
+		var frame Frame
+		select {
+		case r := <-results:
+			capturing = false
+			if r.err != nil {
+				if ctx.Err() == nil {
+					h.failAll(r.err)
+				}
+				return
+			}
+			frame = r.frame
+		case <-h.asked:
+			timer.Stop()
+			continue
+		case <-repeat:
+			if c, ok := h.capturer.(stillCapturer); ok && !c.Still() {
+				last.Done()
+				last = nil
+				continue
+			}
+			var due []activeCodec
+			for _, ac := range h.snapshot() {
+				if wait, ok := ac.repeatIn(); ok && wait == 0 {
+					due = append(due, ac)
+				}
+			}
+			if len(due) > 0 {
+				last.Retain()
+				// The screen still shows it, so it is as new as now.
+				h.encode(due, last.(Frame), time.Now())
+			}
+			continue
+		}
+		timer.Stop()
+
+		if last != nil {
+			last.Done()
+			last = nil
+		}
+		if rf, ok := frame.(refFrame); ok {
+			rf.Retain()
+			last = rf
+		}
+		h.encode(h.snapshot(), frame, frame.Time())
+	}
+}
+
+// repeatWait is how long until the last frame is to be encoded again for any
+// of active.
+func repeatWait(active []activeCodec) (wait time.Duration, ok bool) {
+	for _, ac := range active {
+		if w, again := ac.repeatIn(); again && (!ok || w < wait) {
+			wait, ok = w, true
+		}
+	}
+	return wait, ok
+}
+
+// encode encodes frame for each of active, which it is done with after.
+func (h *captureHub) encode(active []activeCodec, frame Frame, at time.Time) {
+	if len(active) == 0 {
+		releaseFrame(frame)
+		return
+	}
+	if len(active) > 1 {
+		if rf, ok := frame.(refFrame); ok {
+			for range len(active) - 1 {
+				rf.Retain()
+			}
+		}
+	}
+	for _, ac := range active {
+		h.encodeCodec(ac, frame, at, len(active) > 1)
 	}
 }
 
@@ -291,7 +434,8 @@ func (h *captureHub) failAll(err error) {
 	}
 }
 
-func (h *captureHub) encodeCodec(cs *codecStream, sessions []*session, frame Frame, capturedAt time.Time, multiCodec bool) {
+func (h *captureHub) encodeCodec(ac activeCodec, frame Frame, capturedAt time.Time, multiCodec bool) {
+	cs, sessions := ac.cs, ac.sessions
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	if cs.closed {
@@ -329,6 +473,7 @@ func (h *captureHub) encodeCodec(cs *codecStream, sessions []*session, frame Fra
 		}
 	}
 
+	cs.encoded = time.Now()
 	w, fh := frame.Size()
 	if cs.enc == nil || w != cs.width || fh != cs.height {
 		if cs.enc != nil {
@@ -366,7 +511,7 @@ func (h *captureHub) encodeCodec(cs *codecStream, sessions []*session, frame Fra
 		}
 	}
 
-	unit, key, err := cs.enc.Encode(frame, cs.keyframe.Swap(false))
+	unit, key, err := cs.enc.Encode(frame, cs.keyframe.Swap(false) || ac.asked())
 	if err != nil {
 		for _, s := range sessions {
 			s.end(err)
@@ -377,6 +522,9 @@ func (h *captureHub) encodeCodec(cs *codecStream, sessions []*session, frame Fra
 		return
 	}
 	cs.sent = time.Now()
+	if key {
+		cs.answered, cs.lost = ac.asks, false
+	}
 	for _, s := range sessions {
 		au := &wire.AccessUnit{
 			Width:  uint32(cs.width),
@@ -387,6 +535,7 @@ func (h *captureHub) encodeCodec(cs *codecStream, sessions []*session, frame Fra
 		}
 		if s.conn.SendPicture(au) > 0 {
 			cs.keyframe.Store(true)
+			cs.lost = cs.lost || !key
 		}
 	}
 }
