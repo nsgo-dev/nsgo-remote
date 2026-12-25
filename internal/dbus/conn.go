@@ -281,6 +281,9 @@ func rights(oob []byte) []int {
 	return fds
 }
 
+// CloseFDs closes the descriptors m carried, for a message nobody reads.
+func (m *Message) CloseFDs() { closeFDs(m.FDs) }
+
 func closeFDs(fds []int) {
 	for _, fd := range fds {
 		syscall.Close(fd)

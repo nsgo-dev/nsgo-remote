@@ -35,6 +35,10 @@ type session struct {
 	// 0 until known.
 	factor float64
 
+	// answered is closed once the portal answered the last call that
+	// opens the session, nil before the first.
+	answered chan struct{}
+
 	done          chan struct{}
 	once          sync.Once
 	sessionCtx    context.Context
@@ -104,7 +108,7 @@ func (s *session) request(ctx context.Context, iface, method, sig string, args .
 	}
 	defer stop()
 	args[len(args)-1].(map[string]any)["handle_token"] = tok
-	if _, err := s.conn.Call(ctx, busName, objectPath, iface, method, sig, args...); err != nil {
+	if _, err := s.call(ctx, objectPath, iface, method, sig, args...); err != nil {
 		return nil, fmt.Errorf("portal: %s.%s: %w", iface, method, err)
 	}
 	select {
@@ -126,7 +130,47 @@ func (s *session) request(ctx context.Context, iface, method, sig string, args .
 		}
 		return nil, fmt.Errorf("portal: %s.%s failed", iface, method)
 	case <-ctx.Done():
-		s.conn.Notify(busName, path, requestIface, "Close", "")
+		// Dismiss the dialog the request may show.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerWait)
+		defer cancel()
+		s.call(cctx, path, requestIface, "Close", "")
+		return nil, ctx.Err()
+	}
+}
+
+// answerWait bounds how long a session that ends as it opens holds up its
+// caller for the portal's answer to the last call.
+var answerWait = 2 * time.Second
+
+// call calls a portal method to open the session, unless ctx is done. Once
+// ctx is done it returns without the answer, for which close then waits:
+// GNOME's portal blocks for its 25-second timeouts when a session closes
+// while it handles OpenPipeWireRemote.
+func (s *session) call(ctx context.Context, path dbus.ObjectPath, iface, method, sig string, args ...any) (*dbus.Message, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type reply struct {
+		m   *dbus.Message
+		err error
+	}
+	replies, answered := make(chan reply), make(chan struct{})
+	s.answered = answered
+	go func() {
+		defer close(answered)
+		m, err := s.conn.Call(context.Background(), busName, path, iface, method, sig, args...)
+		select {
+		case replies <- reply{m, err}:
+		case <-ctx.Done():
+			if m != nil {
+				m.CloseFDs()
+			}
+		}
+	}()
+	select {
+	case r := <-replies:
+		return r.m, r.err
+	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
@@ -211,7 +255,8 @@ func (s *session) eisWithSize() (eisInput, int, int) {
 }
 
 // close stops the stream and closes the portal's session and the
-// connection.
+// connection, once the portal has answered the last call that opens it; a
+// portal that takes longer than answerWait has them closed when it has.
 func (s *session) close() {
 	s.end(errors.New("portal: the session closed"))
 	s.stopClipboard()
@@ -232,10 +277,26 @@ func (s *session) close() {
 	if st != nil {
 		st.Close()
 	}
-	if s.handle != "" {
-		s.conn.Notify(busName, s.handle, sessionIface, "Close", "")
+	leave := func() {
+		if s.handle != "" {
+			s.conn.Notify(busName, s.handle, sessionIface, "Close", "")
+		}
+		s.conn.Close()
 	}
-	s.conn.Close()
+	if s.answered != nil {
+		t := time.NewTimer(answerWait)
+		defer t.Stop()
+		select {
+		case <-s.answered:
+		case <-t.C:
+			go func() {
+				<-s.answered
+				leave()
+			}()
+			return
+		}
+	}
+	leave()
 }
 
 func signal(ch chan struct{}) {
