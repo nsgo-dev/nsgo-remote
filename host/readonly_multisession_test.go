@@ -181,6 +181,41 @@ func TestHostSettingsUpdateAcrossRestart(t *testing.T) {
 	}
 }
 
+// inputCapturer hears whether the host has a use for input.
+type inputCapturer struct {
+	capturer
+	unused chan bool
+}
+
+func (c inputCapturer) SetInputUnused(unused bool) { c.unused <- unused }
+
+// TestHostInputUnused checks that only the host's own ReadOnly, as it is when
+// each session starts, leaves input unused, not a client's.
+func TestHostInputUnused(t *testing.T) {
+	d, _ := setup(t)
+	c := inputCapturer{unused: make(chan bool, 4)}
+	h := &Host{
+		Platform: func() (server.Config, DisplayBackend, error) {
+			return server.Config{Capturer: c, Encoders: encoders{}, Injector: injector{}}, d, nil
+		},
+		MaxSessions: 4,
+	}
+	t.Cleanup(h.Stop)
+	for _, tt := range []struct{ host, client bool }{{true, false}, {false, true}, {false, false}} {
+		h.ReadOnly = tt.host
+		a, b := net.Pipe()
+		go h.Serve(context.Background(), b, "viewer")
+		s, err := client.Connect(a, client.Config{Decoders: decoders{}, Presenter: presenter{}, ReadOnly: tt.client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if got := <-c.unused; got != tt.host {
+			t.Errorf("host read-only %v, client %v: input unused %v", tt.host, tt.client, got)
+		}
+	}
+}
+
 func TestHostDisplaysAndSelectDisplay(t *testing.T) {
 	d, _ := setupDesk(t)
 	h := &Host{
