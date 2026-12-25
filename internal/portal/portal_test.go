@@ -877,12 +877,36 @@ func TestClientLeavesWaitingForInput(t *testing.T) {
 	p.checkLeft(t, d, "ConnectToEIS")
 }
 
+// TestClientLeavesDuringLateInput has the client leave while the session's
+// first input still connects EIS.
+func TestClientLeavesDuringLateInput(t *testing.T) {
+	p, d := leaving(t)
+	d.inputUnused.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := d.acquire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.hold = "ConnectToEIS"
+	p.mu.Unlock()
+	go d.PointerMotion(1, 1)
+	<-p.held
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	if n := len(p.called("Close")); n != 0 {
+		t.Errorf("closed the session before the portal answered")
+	}
+	close(p.answer)
+	// The input went to the portal itself, before the session closed.
+	p.checkLeft(t, d, "NotifyPointerMotion")
+}
+
 // TestClientLeavesSlowPortal has a portal take longer to answer than a
 // client that left waits: the session closes only once it answered.
 func TestClientLeavesSlowPortal(t *testing.T) {
-	defer func(old time.Duration) { answerWait = old }(answerWait)
-	answerWait = 20 * time.Millisecond
 	p, d := leaving(t)
+	d.answerWait = 20 * time.Millisecond
 	p.hold = "OpenPipeWireRemote"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1187,6 +1211,65 @@ func TestPortalConnectToEISAndFallback(t *testing.T) {
 		d.Injector().Pointer(10, 20, 0)
 		if len(p.called("NotifyPointerMotionAbsolute")) != 1 {
 			t.Fatalf("NotifyPointerMotionAbsolute calls = %d, want 1", len(p.called("NotifyPointerMotionAbsolute")))
+		}
+	})
+}
+
+func TestInputUnused(t *testing.T) {
+	open := func(t *testing.T, unused bool) (*fakePortal, *Desktop, *fakeEIS) {
+		p := newFakePortal(t)
+		p.mappingID = "mon-1"
+		d := p.desktop(filepath.Join(t.TempDir(), "token"))
+		eis := &fakeEIS{}
+		d.canEIS = func() bool { return true }
+		d.openEIS = func(_ context.Context, fd int, mappingID string) (eisInput, error) {
+			os.NewFile(uintptr(fd), "eis").Close()
+			eis.mappingID = mappingID
+			return eis, nil
+		}
+		d.Capturer().(*capturer).SetInputUnused(unused)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		if _, err := d.acquire(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return p, d, eis
+	}
+
+	t.Run("read-only host", func(t *testing.T) {
+		p, _, _ := open(t, true)
+		if n := len(p.called("ConnectToEIS")); n != 0 {
+			t.Errorf("connected to EIS %d times", n)
+		}
+		// The user is asked for the same as ever, so a saved choice holds.
+		if types := option(p.called("SelectDevices")[0], "types"); types != uint32(3) {
+			t.Errorf("selected devices %v", types)
+		}
+	})
+
+	t.Run("host with input", func(t *testing.T) {
+		p, _, _ := open(t, false)
+		calls := p.members()
+		eis, pw := slices.Index(calls, "ConnectToEIS"), slices.Index(calls, "OpenPipeWireRemote")
+		if eis < 0 || eis > pw {
+			t.Errorf("called %v, want EIS connected as the session opens", calls)
+		}
+	})
+
+	// The host stopped being read-only while the session went on.
+	t.Run("input after all", func(t *testing.T) {
+		p, d, eis := open(t, true)
+		inj := d.Injector()
+		inj.Key(inject.KeyA, true)
+		inj.Key(inject.KeyA, false)
+		if n := len(p.called("ConnectToEIS")); n != 1 || eis.mappingID != "mon-1" {
+			t.Errorf("connected to EIS %d times, for %q", n, eis.mappingID)
+		}
+		if want := []string{"key 30,true", "key 30,false"}; !slices.Equal(eis.calls, want) {
+			t.Errorf("EIS got %v, want %v", eis.calls, want)
+		}
+		if n := len(p.called("NotifyKeyboardKeycode")); n != 0 {
+			t.Errorf("notified the portal of %d keys", n)
 		}
 	})
 }

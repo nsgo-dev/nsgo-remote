@@ -529,6 +529,9 @@ func (h *Host) serveSession(ctx context.Context, srv *server.Server, stream io.R
 	if h.journal != nil {
 		h.journal.SetNoVirtual(h.NoVirtualDisplay)
 	}
+	if c, ok := h.baseCfg.Capturer.(interface{ SetInputUnused(bool) }); ok {
+		c.SetInputUnused(ro)
+	}
 	err := srv.ServeWith(sctx, sessionStream{stream, s}, server.SessionOptions{
 		ReadOnly: ro,
 		OnStart: func(effectiveRO bool) {

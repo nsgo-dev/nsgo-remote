@@ -35,21 +35,24 @@ type session struct {
 	// 0 until known.
 	factor float64
 
-	// answered is closed once the portal answered the last call that
-	// opens the session, nil before the first.
-	answered chan struct{}
+	// mappingID names the stream's region among EIS's.
+	mappingID string
+	inputOnce sync.Once
 
 	done          chan struct{}
 	once          sync.Once
 	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
 
-	mu     sync.Mutex
-	stream stream
-	eis    eisInput
-	err    error
-	closed bool
-	format pipewire.Format
+	mu sync.Mutex
+	// answered is closed once the portal answered the last call, nil
+	// before the first.
+	answered chan struct{}
+	stream   stream
+	eis      eisInput
+	err      error
+	closed   bool
+	format   pipewire.Format
 	// newest is the frame Next has not taken; free are buffers frames gave
 	// back.
 	newest *capture.Frame
@@ -82,6 +85,8 @@ type session struct {
 	stopOwner    func()
 	stopTransfer func()
 }
+
+var errClosed = errors.New("portal: the session closed")
 
 func newSession(d *Desktop, ctx context.Context, conn *dbus.Conn) *session {
 	sctx, scancel := context.WithCancel(ctx)
@@ -131,7 +136,7 @@ func (s *session) request(ctx context.Context, iface, method, sig string, args .
 		return nil, fmt.Errorf("portal: %s.%s failed", iface, method)
 	case <-ctx.Done():
 		// Dismiss the dialog the request may show.
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerWait)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.d.answerWait)
 		defer cancel()
 		s.call(cctx, path, requestIface, "Close", "")
 		return nil, ctx.Err()
@@ -140,12 +145,12 @@ func (s *session) request(ctx context.Context, iface, method, sig string, args .
 
 // answerWait bounds how long a session that ends as it opens holds up its
 // caller for the portal's answer to the last call.
-var answerWait = 2 * time.Second
+const answerWait = 2 * time.Second
 
-// call calls a portal method to open the session, unless ctx is done. Once
-// ctx is done it returns without the answer, for which close then waits:
-// GNOME's portal blocks for its 25-second timeouts when a session closes
-// while it handles OpenPipeWireRemote.
+// call calls a portal method of the session, unless ctx is done or the
+// session closed. Once ctx is done it returns without the answer, for which
+// close then waits: GNOME's portal blocks for its 25-second timeouts when a
+// session closes while it handles OpenPipeWireRemote.
 func (s *session) call(ctx context.Context, path dbus.ObjectPath, iface, method, sig string, args ...any) (*dbus.Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -155,7 +160,13 @@ func (s *session) call(ctx context.Context, path dbus.ObjectPath, iface, method,
 		err error
 	}
 	replies, answered := make(chan reply), make(chan struct{})
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errClosed
+	}
 	s.answered = answered
+	s.mu.Unlock()
 	go func() {
 		defer close(answered)
 		m, err := s.conn.Call(context.Background(), busName, path, iface, method, sig, args...)
@@ -242,13 +253,49 @@ func (s *session) end(err error) {
 	signal(s.cursorWake)
 }
 
-func (s *session) getEIS() eisInput {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.eis
+// connectInput connects to EIS, once in a session and where the portal
+// offers it, and waits a moment for its devices, unless ctx is done.
+func (s *session) connectInput(ctx context.Context) {
+	s.inputOnce.Do(func() {
+		d := s.d
+		if d.canEIS == nil || d.openEIS == nil || !d.canEIS() {
+			return
+		}
+		reply, err := s.call(ctx, objectPath, remoteDesktop, "ConnectToEIS", "oa{sv}", s.handle, map[string]any{})
+		if err != nil || len(reply.Body) != 1 {
+			return
+		}
+		fd, ok := reply.Body[0].(dbus.UnixFD)
+		if !ok {
+			return
+		}
+		eis, err := d.openEIS(ctx, int(fd), s.mappingID)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		closed := s.closed
+		if !closed {
+			s.eis = eis
+		}
+		s.mu.Unlock()
+		if closed {
+			eis.Close()
+		}
+	})
 }
 
-func (s *session) eisWithSize() (eisInput, int, int) {
+// input returns the session's EIS, or nil where input goes through the
+// portal's notifications. It connects it for the first input of a session
+// that opened while the host was read-only.
+func (s *session) input() eisInput {
+	eis, _, _ := s.inputWithSize()
+	return eis
+}
+
+// inputWithSize is input with the picture's size.
+func (s *session) inputWithSize() (eisInput, int, int) {
+	s.connectInput(s.sessionCtx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.eis, s.format.Width, s.format.Height
@@ -258,7 +305,7 @@ func (s *session) eisWithSize() (eisInput, int, int) {
 // connection, once the portal has answered the last call that opens it; a
 // portal that takes longer than answerWait has them closed when it has.
 func (s *session) close() {
-	s.end(errors.New("portal: the session closed"))
+	s.end(errClosed)
 	s.stopClipboard()
 	s.mu.Lock()
 	st := s.stream
@@ -266,6 +313,7 @@ func (s *session) close() {
 	eis := s.eis
 	s.eis = nil
 	s.closed = true
+	answered := s.answered
 	if f := s.newest; f != nil {
 		s.newest = nil
 		f.Done()
@@ -283,14 +331,14 @@ func (s *session) close() {
 		}
 		s.conn.Close()
 	}
-	if s.answered != nil {
-		t := time.NewTimer(answerWait)
+	if answered != nil {
+		t := time.NewTimer(s.d.answerWait)
 		defer t.Stop()
 		select {
-		case <-s.answered:
+		case <-answered:
 		case <-t.C:
 			go func() {
-				<-s.answered
+				<-answered
 				leave()
 			}()
 			return
@@ -495,6 +543,10 @@ func (s *session) nextCursor(ctx context.Context) (server.CursorState, bool, err
 // capturer captures the shared monitor, opening a portal session for each
 // server session.
 type capturer struct{ d *Desktop }
+
+// SetInputUnused says whether sessions opened from now on leave the input
+// devices alone, which can take a while to come, until their first input.
+func (c *capturer) SetInputUnused(unused bool) { c.d.inputUnused.Store(unused) }
 
 func (c *capturer) Next(ctx context.Context) (server.Frame, error) {
 	restarted := false

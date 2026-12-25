@@ -93,6 +93,11 @@ type Desktop struct {
 	logicalInput bool
 	scale        func() float64
 
+	// inputUnused leaves a session opened from now on without EIS until its
+	// first input.
+	inputUnused atomic.Bool
+	answerWait  time.Duration
+
 	startMu   sync.Mutex
 	mu        sync.Mutex
 	cur       *session
@@ -117,7 +122,7 @@ func New(tokenPath string) (*Desktop, error) {
 }
 
 func newDesktop(tokenPath string, dial func() (*dbus.Conn, error)) *Desktop {
-	return &Desktop{tokenPath: tokenPath, dial: dial, changed: make(chan struct{})}
+	return &Desktop{tokenPath: tokenPath, dial: dial, changed: make(chan struct{}), answerWait: answerWait}
 }
 
 // probe reads what the portal offers.
@@ -416,18 +421,9 @@ func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session,
 		h, _ := size[1].(int32)
 		s.size = [2]int{int(w), int(h)}
 	}
-	mappingID, _ := value(props, "mapping_id").(string)
-
-	if d.canEIS != nil && d.openEIS != nil && d.canEIS() {
-		if eisReply, eisErr := s.call(ctx, objectPath, remoteDesktop, "ConnectToEIS", "oa{sv}", s.handle, map[string]any{}); eisErr == nil && len(eisReply.Body) == 1 {
-			if eisFD, ok := eisReply.Body[0].(dbus.UnixFD); ok {
-				if eis, err := d.openEIS(ctx, int(eisFD), mappingID); err == nil {
-					s.mu.Lock()
-					s.eis = eis
-					s.mu.Unlock()
-				}
-			}
-		}
+	s.mappingID, _ = value(props, "mapping_id").(string)
+	if !d.inputUnused.Load() {
+		s.connectInput(ctx)
 	}
 
 	reply, err := s.call(ctx, objectPath, screenCast, "OpenPipeWireRemote", "oa{sv}", s.handle, map[string]any{})
@@ -502,7 +498,7 @@ func value(m map[string]any, key string) any {
 
 func (d *Desktop) PointerMotionAbsolute(x, y float64) {
 	if s := d.current(); s != nil {
-		if eis, fw, fh := s.eisWithSize(); eis != nil {
+		if eis, fw, fh := s.inputWithSize(); eis != nil {
 			eis.PointerMotionAbsolute(x, y, fw, fh)
 			return
 		}
@@ -513,7 +509,7 @@ func (d *Desktop) PointerMotionAbsolute(x, y float64) {
 
 func (d *Desktop) PointerMotion(dx, dy float64) {
 	if s := d.current(); s != nil {
-		if eis := s.getEIS(); eis != nil {
+		if eis := s.input(); eis != nil {
 			eis.PointerMotion(dx, dy)
 			return
 		}
@@ -523,7 +519,7 @@ func (d *Desktop) PointerMotion(dx, dy float64) {
 
 func (d *Desktop) PointerButton(button int32, pressed bool) {
 	if s := d.current(); s != nil {
-		if eis := s.getEIS(); eis != nil {
+		if eis := s.input(); eis != nil {
 			eis.PointerButton(button, pressed)
 			return
 		}
@@ -533,7 +529,7 @@ func (d *Desktop) PointerButton(button int32, pressed bool) {
 
 func (d *Desktop) PointerAxisDiscrete(axis uint32, steps int32) {
 	if s := d.current(); s != nil {
-		if eis := s.getEIS(); eis != nil {
+		if eis := s.input(); eis != nil {
 			eis.PointerAxisDiscrete(axis, steps)
 			return
 		}
@@ -543,7 +539,7 @@ func (d *Desktop) PointerAxisDiscrete(axis uint32, steps int32) {
 
 func (d *Desktop) KeyboardKeycode(code int32, pressed bool) {
 	if s := d.current(); s != nil {
-		if eis := s.getEIS(); eis != nil {
+		if eis := s.input(); eis != nil {
 			eis.KeyboardKeycode(code, pressed)
 			return
 		}
@@ -553,7 +549,7 @@ func (d *Desktop) KeyboardKeycode(code int32, pressed bool) {
 
 func (d *Desktop) KeyboardKeysym(sym int32, pressed bool) {
 	if s := d.current(); s != nil {
-		if eis := s.getEIS(); eis != nil {
+		if eis := s.input(); eis != nil {
 			eis.KeyboardKeysym(sym, pressed)
 			return
 		}
