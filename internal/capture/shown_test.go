@@ -263,8 +263,22 @@ func TestShownAll(t *testing.T) {
 	if p := pixel(next.f.Frame, 1, 1); p != [3]byte{99, 99, 99} {
 		t.Errorf("the next frame: %v", p)
 	}
+	if len(next.f.Data) > 0 && &next.f.Data[0] == &res.f.Data[0] {
+		t.Error("the next frame shares a held frame's pixels")
+	}
+	// The held frame's buffer takes its turn once it is done.
+	first := &res.f.Data[0]
 	res.f.Done()
+	b.frames <- solid(4, 2, 70, 80, 90)
+	third := wait(t, r.next(ctx))
+	if &third.f.Data[0] != first {
+		t.Error("a frame that is done leaves its buffer unused")
+	}
+	if a, b := pixel(third.f.Frame, 1, 1), pixel(third.f.Frame, 9, 3); a != [3]byte{99, 99, 99} || b != [3]byte{70, 80, 90} {
+		t.Errorf("the picture after: a %v, b %v", a, b)
+	}
 	next.f.Done()
+	third.f.Done()
 
 	// Back to one display: every capturer of all stops.
 	r.mu.Lock()

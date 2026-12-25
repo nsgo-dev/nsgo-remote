@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -273,7 +274,10 @@ type macCapturer struct {
 	streamEr error
 	ready    chan struct{}
 
-	bridge      *rfb.Bridge
+	bridge *rfb.Bridge
+	// showedLock is whether the last frame Next returned is the locked
+	// screen's.
+	showedLock  atomic.Bool
 	lockPoll    time.Duration // 0 uses modePollInterval
 	permChecked bool
 
@@ -368,6 +372,13 @@ func (c *macCapturer) pollInterval() time.Duration {
 	return modePollInterval
 }
 
+// Still reports whether the screen still shows the last frame, which ends
+// without another as the Mac locks: the locked screen's comes only once a
+// client has signed in to Screen Sharing.
+func (c *macCapturer) Still() bool {
+	return c.bridge == nil || c.bridge.IsLocked() == c.showedLock.Load()
+}
+
 // Next returns the newest captured frame since the previous call, waiting
 // until the display changes or ctx is done. It starts ScreenCaptureKit when
 // unlocked, switches seamlessly to the loopback RFB bridge while locked, and
@@ -389,6 +400,7 @@ func (c *macCapturer) Next(ctx context.Context) (server.Frame, error) {
 				c.stop()
 				return nil, err
 			}
+			c.showedLock.Store(true)
 			return f, nil
 		}
 
@@ -424,6 +436,7 @@ func (c *macCapturer) Next(ctx context.Context) (server.Frame, error) {
 				c.stop()
 				return nil, err
 			}
+			c.showedLock.Store(false)
 			return f, nil
 		}
 
@@ -443,6 +456,7 @@ func (c *macCapturer) Next(ctx context.Context) (server.Frame, error) {
 			c.stop()
 			return nil, err
 		}
+		c.showedLock.Store(false)
 		return f, nil
 	}
 }

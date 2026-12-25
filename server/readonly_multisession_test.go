@@ -489,6 +489,12 @@ func (e *refCheckEncoders) New(name string, w, h int) (server.Encoder, error) {
 	return &refCheckEncoder{e: e, codec: name, first: true}, nil
 }
 
+func (e *refCheckEncoders) units(codec string) uint32 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.seq[codec]
+}
+
 type refCheckEncoder struct {
 	e     *refCheckEncoders
 	codec string
@@ -538,7 +544,8 @@ func (c *captureFrameSource) Next(ctx context.Context) (server.Frame, error) {
 
 // TestMultiCodecFrameRefCounting verifies that when concurrent clients negotiate
 // different codecs (hevc + h264), capture.Frame backing buffers are reference
-// counted with Retain/Done and never released while another encoder still reads them.
+// counted with Retain/Done, never released while another encoder still reads them,
+// and released once the next frame came.
 func TestMultiCodecFrameRefCounting(t *testing.T) {
 	useHeartbeats(t, fast)
 	src := &captureFrameSource{frames: make(chan *capture.Frame, 8)}
@@ -582,6 +589,7 @@ func TestMultiCodecFrameRefCounting(t *testing.T) {
 	}
 
 	var releaseCount atomic.Int32
+	var previous *atomic.Bool
 	for n := 1; n <= 5; n++ {
 		relFlag := &atomic.Bool{}
 		cf := capture.NewFrame(codec.Frame{
@@ -600,20 +608,161 @@ func TestMultiCodecFrameRefCounting(t *testing.T) {
 		if got := receive(t, p2.pictures); got != n {
 			t.Fatalf("h264 client got %d, want %d", got, n)
 		}
-		if !relFlag.Load() {
-			t.Fatalf("frame %d was not released after both encoders finished", n)
+		if relFlag.Load() {
+			t.Fatalf("frame %d was released while a session may ask for it again", n)
 		}
+		if previous != nil && !previous.Load() {
+			t.Fatalf("frame %d was not released once the next came", n-1)
+		}
+		previous = relFlag
 	}
 	if enc.uaf.Load() != 0 {
 		t.Fatalf("detected %d use-after-release reads across codecs", enc.uaf.Load())
-	}
-	if got := releaseCount.Load(); got != 5 {
-		t.Errorf("releaseCount = %d, want 5", got)
 	}
 	c1.Close()
 	c2.Close()
 	receive(t, done1)
 	receive(t, done2)
+	if got := releaseCount.Load(); got != 5 {
+		t.Errorf("releaseCount = %d, want 5", got)
+	}
+}
+
+// stillSource returns one frame and then none, as a capturer does while the
+// screen is still.
+type stillSource struct {
+	captureFrameSource
+	gone atomic.Bool
+}
+
+func (c *stillSource) Still() bool { return !c.gone.Load() }
+
+// stillServer serves a still screen that shows n to viewers of any codec.
+func stillServer(t *testing.T, n byte) (*server.Server, *stillSource, *refCheckEncoders) {
+	useHeartbeats(t, wire.Heartbeats{Interval: 50 * time.Millisecond, Timeout: 5 * time.Second})
+	src := &stillSource{captureFrameSource: captureFrameSource{frames: make(chan *capture.Frame, 1)}}
+	enc := &refCheckEncoders{released: map[*capture.Frame]*atomic.Bool{}, seq: map[string]uint32{}}
+	src.show(enc, n)
+	return server.New(server.Config{Capturer: src, Encoders: enc, ReadOnly: true, MaxSessions: 4}), src, enc
+}
+
+func (c *stillSource) show(enc *refCheckEncoders, n byte) {
+	released := &atomic.Bool{}
+	f := capture.NewFrame(codec.Frame{Format: codec.BGRA, Width: 16, Height: 16, Data: []byte{n}},
+		time.Now().Add(-time.Minute), func() { released.Store(true) })
+	enc.mu.Lock()
+	enc.released[f] = released
+	enc.mu.Unlock()
+	c.frames <- f
+}
+
+func joinStill(t *testing.T, srv *server.Server, d *decoders) (*client.Session, *presenter) {
+	t.Helper()
+	a, served := serveStream(srv, context.Background())
+	p := newPresenter()
+	c, err := client.Connect(a, client.Config{Decoders: d, Presenter: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c.Close()
+		receive(t, served)
+	})
+	return c, p
+}
+
+// TestStillScreen checks that a session that joins, asks for a keyframe or
+// missed the last picture gets it while the capturer returns no other.
+func TestStillScreen(t *testing.T) {
+	for _, name := range []string{"h264", "hevc"} {
+		t.Run("joining in "+name, func(t *testing.T) {
+			srv, src, enc := stillServer(t, 7)
+			_, p1 := joinStill(t, srv, &decoders{codecs: []string{"h264"}})
+			if got := receive(t, p1.pictures); got != 7 {
+				t.Fatalf("the first viewer got %d", got)
+			}
+			second := &decoders{codecs: []string{name}}
+			_, p2 := joinStill(t, srv, second)
+			if got := receive(t, p2.pictures); got != 7 {
+				t.Fatalf("the second viewer got %d", got)
+			}
+			if n := second.failures.Load(); n != 0 {
+				t.Errorf("the second viewer failed to decode %d units", n)
+			}
+			// The next change reaches both.
+			src.show(enc, 8)
+			for _, p := range []*presenter{p1, p2} {
+				for got := 7; got != 8; {
+					got = receive(t, p.pictures)
+				}
+			}
+			if n := enc.uaf.Load(); n != 0 {
+				t.Errorf("read %d released frames", n)
+			}
+		})
+	}
+
+	t.Run("keyframe request", func(t *testing.T) {
+		srv, _, enc := stillServer(t, 7)
+		d := &decoders{codecs: []string{"h264"}}
+		_, p1 := joinStill(t, srv, d)
+		receive(t, p1.pictures)
+		// The unit the second viewer's joining sends fails to decode, so
+		// the first asks for a keyframe.
+		d.failNext.Store(true)
+		joinStill(t, srv, &decoders{codecs: []string{"h264"}})
+		if got := receive(t, p1.pictures); got != 7 {
+			t.Errorf("got %d", got)
+		}
+		if n := d.failures.Load(); n != 1 {
+			t.Errorf("failed to decode %d units, want 1", n)
+		}
+		// Once answered, the still screen is encoded no more.
+		time.Sleep(100 * time.Millisecond)
+		if n := enc.units("h264"); n != 3 {
+			t.Errorf("encoded %d units, want 3", n)
+		}
+	})
+
+	t.Run("a picture dropped on a slow link", func(t *testing.T) {
+		srv, src, enc := stillServer(t, 1)
+		a, served := serveStream(srv, context.Background())
+		p := newPresenter()
+		p.gate = make(chan struct{})
+		c, err := client.Connect(a, client.Config{Decoders: &decoders{codecs: []string{"h264"}}, Presenter: p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := uint32(1); n < 10; n++ {
+			for enc.units("h264") < n {
+				time.Sleep(time.Millisecond)
+			}
+			src.show(enc, byte(n+1))
+		}
+		close(p.gate)
+		for got := 0; got != 10; {
+			got = receive(t, p.pictures)
+		}
+		c.Close()
+		receive(t, served)
+	})
+
+	t.Run("a picture no longer shown", func(t *testing.T) {
+		srv, src, enc := stillServer(t, 7)
+		_, p1 := joinStill(t, srv, &decoders{codecs: []string{"h264"}})
+		receive(t, p1.pictures)
+		src.gone.Store(true)
+		_, p2 := joinStill(t, srv, &decoders{codecs: []string{"h264"}})
+		select {
+		case got := <-p2.pictures:
+			t.Errorf("got %d, which the screen no longer shows", got)
+		case <-time.After(100 * time.Millisecond):
+		}
+		src.show(enc, 8)
+		if got := receive(t, p2.pictures); got != 8 {
+			t.Errorf("got %d", got)
+		}
+	})
 }
 
 // TestMultiSessionSlowViewerDoesNotBlockFastViewer verifies that a stalled

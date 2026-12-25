@@ -5,6 +5,6 @@
 - Fit any window size exactly with a virtual display on macOS and Hyprland. (#74 by @oneo-me)
 - Keep the display's own mode instead of following the client's window with `host.Host.KeepDisplay`. (by @houko)
 - Show one of several displays, or all of them, and switch during a session. (#68 by @oneo-me)
-- Let one client control while others watch, or make a server or connection read-only. (#81 by @oneo-me)
+- Let one client control while others watch, or make a server or connection read-only. (#81, #99, #101 by @oneo-me)
 - Unlock a locked Mac from the client, and reach the Windows secure desktop from a privileged host. (#55 by @oneo-me)
 - Send input as a real keyboard and mouse would with an optional Windows driver. (#67 by @oneo-me)
