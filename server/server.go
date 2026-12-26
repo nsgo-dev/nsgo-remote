@@ -224,7 +224,7 @@ type Config struct {
 	// send to clients that play it.
 	Audio AudioSource
 	// AudioEncoder, when set, opens the sound's encoder in place of
-	// NewOpusEncoder.
+	// NewOpusEncoder. Sessions go on without sound when it fails.
 	AudioEncoder func() (AudioEncoder, error)
 	// ReadOnly enforces read-only mode for sessions served via Serve: the
 	// server announces CapReadOnly, omits CapPointerDelta and CapFiles,
