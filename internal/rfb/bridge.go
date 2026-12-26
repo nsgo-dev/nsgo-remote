@@ -21,8 +21,7 @@ const (
 var (
 	// ErrScreenSharingUnavailable reports that macOS is locked and local Screen
 	// Sharing (127.0.0.1:5900) is not reachable.
-	ErrScreenSharingUnavailable = errors.New("capture: macOS is locked and Screen Sharing is not reachable on 127.0.0.1:5900; " +
-		"enable Screen Sharing in System Settings > General > Sharing > Screen Sharing")
+	ErrScreenSharingUnavailable = server.ErrScreenSharingUnavailable
 
 	// ErrUnlocked reports that the host screen unlocked while waiting to
 	// connect or authenticate over loopback RFB.

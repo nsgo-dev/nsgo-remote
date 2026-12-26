@@ -598,8 +598,8 @@ func TestBridgeLifecycle(t *testing.T) {
 			},
 		})
 		_, err := b.EnsureConnected(context.Background())
-		if !errors.Is(err, ErrScreenSharingUnavailable) {
-			t.Fatalf("err = %v, want ErrScreenSharingUnavailable", err)
+		if !errors.Is(err, server.ErrScreenSharingUnavailable) {
+			t.Fatalf("err = %v, want server.ErrScreenSharingUnavailable", err)
 		}
 	})
 
