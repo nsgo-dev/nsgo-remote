@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 )
@@ -127,34 +126,45 @@ func (c *sinkConn) SendBulk(ctx context.Context, m wire.Message) error {
 	return ctx.Err()
 }
 
-// peakHeap samples the heap in use until stop is closed and returns the
-// most it saw.
-func peakHeap(stop <-chan struct{}) <-chan uint64 {
-	out := make(chan uint64, 1)
-	go func() {
-		var peak uint64
-		var ms runtime.MemStats
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			runtime.ReadMemStats(&ms)
-			peak = max(peak, ms.HeapInuse)
-			select {
-			case <-stop:
-				out <- peak
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-	return out
+// measuredConn measures the memory a transfer holds while it sends: sixteen times on the way it collects the garbage and keeps the most that is left. The heap between two collections says nothing, since it holds the buffers already sent until the collector comes, and on a busy machine that takes a while.
+type measuredConn struct {
+	Conn
+	every, next, sent int64
+	base, most        int64
 }
 
-func heapInuse() uint64 {
+func newMeasuredConn(conn Conn, size int64) *measuredConn {
+	every := size / 16
+	return &measuredConn{Conn: conn, every: every, next: every, base: liveHeap()}
+}
+
+func (c *measuredConn) SendBulk(ctx context.Context, m wire.Message) error {
+	if d, ok := m.(*wire.FileData); ok {
+		if c.sent += int64(len(d.Data)); c.sent >= c.next {
+			c.next += c.every
+			c.most = max(c.most, liveHeap()-c.base)
+		}
+	}
+	return c.Conn.SendBulk(ctx, m)
+}
+
+// check fails t if the transfer held more than limit bytes.
+func (c *measuredConn) check(t *testing.T, limit int64) {
+	t.Helper()
+	t.Logf("sending %d MB held %d KB", c.sent>>20, c.most>>10)
+	if c.next == c.every {
+		t.Error("nothing was measured")
+	}
+	if c.most > limit {
+		t.Errorf("sending %d MB held %d MB, want at most %d", c.sent>>20, c.most>>20, limit>>20)
+	}
+}
+
+func liveHeap() int64 {
 	runtime.GC()
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	return ms.HeapInuse
+	return int64(ms.HeapAlloc)
 }
 
 func TestSendOver4GBInBoundedMemory(t *testing.T) {
@@ -167,18 +177,14 @@ func TestSendOver4GBInBoundedMemory(t *testing.T) {
 	conn := &sinkConn{done: make(chan struct{})}
 	var mu sync.Mutex
 	var progress []Progress
-	conn.m = New(conn, Options{OnProgress: func(p Progress) {
+	measured := newMeasuredConn(conn, size)
+	conn.m = New(measured, Options{OnProgress: func(p Progress) {
 		mu.Lock()
 		progress = append(progress, p)
 		mu.Unlock()
 	}}, 1)
 	defer conn.m.Close()
-	base := heapInuse()
-	stop := make(chan struct{})
-	peak := peakHeap(stop)
-	err := conn.m.SendNow(context.Background(), wire.FileDrop, []string{src})
-	close(stop)
-	if err != nil {
+	if err := conn.m.SendNow(context.Background(), wire.FileDrop, []string{src}); err != nil {
 		t.Fatal(err)
 	}
 	if conn.data.Load() != size {
@@ -193,11 +199,7 @@ func TestSendOver4GBInBoundedMemory(t *testing.T) {
 	if len(progress) < 3 {
 		t.Errorf("only %d progress reports", len(progress))
 	}
-	grew := int64(<-peak) - int64(base)
-	t.Logf("the heap grew by %d KB", grew>>10)
-	if grew > 32<<20 {
-		t.Errorf("the heap grew by %d MB sending 5 GB", grew>>20)
-	}
+	measured.check(t, 16<<20)
 }
 
 func TestLargeTransferInBoundedMemory(t *testing.T) {
@@ -208,21 +210,14 @@ func TestLargeTransferInBoundedMemory(t *testing.T) {
 	a, b := pair(t, false, true)
 	src := filepath.Join(t.TempDir(), "large.bin")
 	sparse(t, src, size)
-	base := heapInuse()
-	stop := make(chan struct{})
-	peak := peakHeap(stop)
-	err := a.m.SendNow(context.Background(), wire.FileDrop, []string{src})
-	close(stop)
-	if err != nil {
+	measured := newMeasuredConn(a.m.conn, size)
+	a.m.conn = measured
+	if err := a.m.SendNow(context.Background(), wire.FileDrop, []string{src}); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(dropOf(t, b), "large.bin"))
 	if err != nil || info.Size() != size {
 		t.Fatalf("received %v, %v", info, err)
 	}
-	grew := int64(<-peak) - int64(base)
-	t.Logf("the heap grew by %d KB", grew>>10)
-	if grew > 32<<20 {
-		t.Errorf("the heap grew by %d MB moving %d MB", grew>>20, size>>20)
-	}
+	measured.check(t, 16<<20)
 }

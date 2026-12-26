@@ -196,6 +196,10 @@ func TestAudioStreams(t *testing.T) {
 	heard := listen(t, s, heardLevel(1))
 	last := float32(0)
 	for _, x := range heard {
+		if x == 0 {
+			// Silence follows the last level, and fills a gap where this machine was too busy to send or pull in time. TestAudioNoDriftOverAnHour and its neighbors in the client check the timing, on a clock of their own.
+			continue
+		}
 		// Interpolation between frames may overshoot a little.
 		if x < last-0.005 {
 			t.Fatalf("heard %v after %v", x, last)
