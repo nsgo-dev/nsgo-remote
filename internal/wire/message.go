@@ -194,6 +194,8 @@ func newMessage(t Type) Message {
 		return new(AuthResponse)
 	case TypeAudio:
 		return new(Audio)
+	case TypePreferSharp:
+		return new(PreferSharp)
 	}
 	if m := newFileMessage(t); m != nil {
 		return m

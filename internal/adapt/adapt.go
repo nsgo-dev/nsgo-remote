@@ -9,7 +9,8 @@
 // reach the stream, but no longer: a stream whose buffers filled drains only
 // while the picture sends well below the link's rate, so it keeps lowering
 // while they stay full. Once the link has stayed clear for a while, it
-// raises the frame rate back a step at a time, then the bit rate.
+// raises the frame rate back a step at a time, then the bit rate. A sharp
+// controller lowers the frame rate alone.
 package adapt
 
 import (
@@ -68,6 +69,8 @@ type Controller struct {
 	frac float64
 	// level indexes divisors.
 	level int
+	// sharp keeps frac at 1.
+	sharp bool
 
 	started  bool
 	last     wire.Stats // the counters as the window began
@@ -101,6 +104,24 @@ func New(cfg Config) *Controller {
 // the share of it the link took; zero says the bit rate cannot change, so
 // congestion lowers the frame rate alone.
 func (c *Controller) SetMax(bps int) { c.max = max(bps, 0) }
+
+// SetSharp makes congestion lower the frame rate alone, so each picture stays
+// as sharp as on a clear link, or both again. A bit rate already lowered goes
+// back up at once, and the frame rate down to where the stream sends no more
+// than it did.
+func (c *Controller) SetSharp(on bool) {
+	if c.sharp == on {
+		return
+	}
+	c.sharp = on
+	if on && c.frac < 1 {
+		sent := c.sends(c.level)
+		c.frac = 1
+		for c.level < len(divisors)-1 && c.sends(c.level) > sent {
+			c.level++
+		}
+	}
+}
 
 // BitRate is the bit rate to set, in bits per second, or zero when it
 // cannot change.
@@ -199,7 +220,7 @@ func (c *Controller) lower(d wire.Stats, window time.Duration) bool {
 	if d.Bytes > 0 && d.Busy >= window/2 {
 		want = headroom * float64(d.Bytes) * 8 / d.Busy.Seconds()
 	}
-	if c.max > 0 && c.frac > floor {
+	if c.max > 0 && c.frac > floor && !c.sharp {
 		target := c.frac * decrease
 		if want > 0 {
 			target = min(target, want*float64(divisors[c.level])/float64(c.max))

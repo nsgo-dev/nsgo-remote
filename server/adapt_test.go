@@ -301,3 +301,47 @@ func TestThrottledLink(t *testing.T) {
 		t.Errorf("%d pictures in half a second after recovery, 95th percentile %v; want the full frame rate", len(lat), percentile(lat, 95))
 	}
 }
+
+// TestSharpOnASlowLink streams the same screen to a client that prefers a
+// sharp picture through a third of the rate it needs: fewer pictures come,
+// each at the full bit rate.
+func TestSharpOnASlowLink(t *testing.T) {
+	useHeartbeats(t, wire.Heartbeats{Interval: 20 * time.Millisecond, Timeout: 10 * time.Second})
+	t.Cleanup(server.SetAdapt(adapt.Config{Window: 50 * time.Millisecond, Recover: 150 * time.Millisecond}))
+	scr := &screen{}
+	enc := &rateEncoders{max: 8_000_000}
+	a, b := net.Pipe()
+	link := newThrottle(b, 64<<10, 8<<20)
+	srv := server.New(server.Config{Capturer: scr, Encoders: enc, Injector: &injector{events: make(chan string, 64)}, Display: &display{follows: make(chan string, 16)}})
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ctx, link) }()
+	got := &arrivals{s: scr}
+	s, err := client.Connect(a, client.Config{Decoders: &decoders{codecs: []string{"h264"}}, Presenter: got, Width: 64, Height: 40, Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		s.Close()
+		cancel()
+		<-served
+	}()
+	if err := s.PreferSharp(true); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	link.rate.Store(330 << 10)
+	time.Sleep(time.Second)
+	settled := time.Now()
+	time.Sleep(time.Second)
+	lat, gap := got.since(settled)
+	t.Logf("%d pictures in 1 s, 95th %v, longest gap %v", len(lat), percentile(lat, 95), gap)
+	if len(lat) < 4 || len(lat) > 40 {
+		t.Errorf("%d pictures in a second, want fewer than on a clear link and no stall", len(lat))
+	}
+	enc.mu.Lock()
+	defer enc.mu.Unlock()
+	if len(enc.rates) > 0 {
+		t.Errorf("the bit rate changed to %v while the client prefers a sharp picture", enc.rates)
+	}
+}

@@ -324,7 +324,7 @@ func (s *Server) maxSessions() int {
 }
 
 func (s *Server) helloCaps(readOnly bool) wire.Capabilities {
-	caps := s.cfg.caps(readOnly)
+	caps := s.cfg.caps(readOnly) | wire.CapPreferSharp
 	if readOnly {
 		caps |= wire.CapReadOnly
 	} else if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
@@ -497,6 +497,7 @@ type session struct {
 	peer     wire.Capabilities // the client's features
 	readOnly bool
 	onStart  func(readOnly bool)
+	sharp    atomic.Bool // the client's PreferSharp
 
 	endOnce sync.Once
 	err     error
@@ -663,6 +664,8 @@ func (s *session) receive(view wire.View) {
 			if !s.readOnly && in != nil {
 				in.push(inputEvent{kind: inputSAS})
 			}
+		case *wire.PreferSharp:
+			s.sharp.Store(m.On)
 		case *wire.SelectDisplay:
 			if s.cfg.Displays != nil {
 				s.srv.clientSelectDisplay(s, m.ID)
