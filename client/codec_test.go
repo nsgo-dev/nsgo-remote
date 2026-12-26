@@ -185,7 +185,12 @@ func TestEndToEndCodecSessionAndView(t *testing.T) {
 		t.Fatalf("timed out waiting for decoded H.264 frame (last=%+v)", presented)
 	}
 
-	// Present the decoded frame in client.View.
+	// Present the decoded frame in client.View. Where the test has a GPU, the
+	// view leaves it first, since a Presenter's pictures are not planes.
+	app.WaitUntil(5*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		return app.FindMounted("id:remote-gpu") == nil
+	})
 	app.Advance(16 * time.Millisecond)
 
 	// Send pointer click, key press, and wheel through client.View and verify arrival.
