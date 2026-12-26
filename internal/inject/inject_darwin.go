@@ -79,6 +79,7 @@ const (
 	fieldButtonNumber = 3
 	fieldDeltaX       = 4 // kCGMouseEventDeltaX
 	fieldDeltaY       = 5 // kCGMouseEventDeltaY
+	fieldUserData     = macos.EventUserData
 
 	flagShift, flagControl, flagOption, flagCommand   = 0x20000, 0x40000, 0x80000, 0x100000
 	flagNumericPad, flagSecondaryFn, flagNonCoalesced = 0x200000, 0x800000, 0x100
@@ -242,6 +243,7 @@ func (in *macInjector) post(event uintptr) {
 	if event == 0 {
 		return
 	}
+	cgEventSetIntegerValueField(event, fieldUserData, macos.InjectedEvent)
 	cgEventPost(hidTap, event)
 	macos.CFRelease(event)
 }

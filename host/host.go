@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-remote/internal/cover"
 	"github.com/nsgo-dev/nsgo-remote/internal/display"
 	"github.com/nsgo-dev/nsgo-remote/internal/wire"
 	"github.com/nsgo-dev/nsgo-remote/server"
@@ -73,6 +74,9 @@ type Host struct {
 	// following the controlling client's view, which then scales the
 	// picture. A change takes effect once no session runs.
 	KeepDisplay bool
+	// PrivacyText is what the privacy screen a client may put up says on this
+	// computer's displays, for whoever is at it. Empty fields use English.
+	PrivacyText PrivacyText
 	// ReadOnly enforces read-only mode on all sessions served by this host.
 	ReadOnly bool
 	// MaxSessions bounds how many sessions may run concurrently: 0 defaults
@@ -98,6 +102,10 @@ type Host struct {
 	active   int
 	drained  chan struct{}
 }
+
+// PrivacyText is the text of the privacy screen: Line says why the display is
+// dark, and Hint that holding Esc brings it back.
+type PrivacyText struct{ Line, Hint string }
 
 type hostSettings struct {
 	readOnly    bool
@@ -298,6 +306,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		}
 		if cur.keepDisplay {
 			cfg.Display = noopDisplay{}
+		}
+		if c, ok := cfg.PrivacyScreen.(*cover.Cover); ok {
+			c.SetText(cover.Text(h.PrivacyText))
 		}
 		h.configureFiles(&cfg)
 		cfg.ReadOnly = cur.readOnly

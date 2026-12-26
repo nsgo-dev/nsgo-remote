@@ -680,3 +680,77 @@ func TestSessionViewDisplays(t *testing.T) {
 		t.Errorf("after showing all: %+v", l)
 	}
 }
+
+// TestSessionViewPrivacyScreen asks for the server's cover as PrivacyScreen
+// says, not before it does, and again in the session after a lost one.
+func TestSessionViewPrivacyScreen(t *testing.T) {
+	asked := make(chan bool, 8)
+	heard := make(chan Privacy, 8)
+	var server atomic.Pointer[wire.Conn]
+	var private *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		private = core.NewSignal(cx, false)
+		return SessionView{
+			Decoders: &fakeDecoders{codecs: []string{"h264"}},
+			Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+				cli, srv := net.Pipe()
+				go func() {
+					conn, _, err := wire.Open(srv, wire.Hello{Codecs: []string{"h264"}, Capabilities: wire.CapPrivacyScreen}, wire.DefaultHeartbeats)
+					if err != nil {
+						return
+					}
+					server.Store(conn)
+					for {
+						m, err := conn.Receive()
+						if err != nil {
+							return
+						}
+						if m, ok := m.(*wire.PrivacyScreen); ok {
+							asked <- m.On
+							state := wire.PrivacyOff
+							if m.On {
+								state = wire.PrivacyOn
+							}
+							conn.Send(&wire.PrivacyScreenState{State: state})
+						}
+					}
+				}()
+				return cli, nil
+			},
+			PrivacyScreen: private.Get,
+			OnPrivacy: func(p Privacy) {
+				heard <- p
+				if p.State == PrivacyLifted {
+					private.Set(false)
+				}
+			},
+		}
+	}, nsgotest.Size(400, 200))
+	want := func(on bool, state PrivacyState) {
+		t.Helper()
+		app.WaitUntil(sessionWait, func() bool { app.Advance(time.Millisecond); return len(asked) > 0 && len(heard) > 0 })
+		if got := <-asked; got != on {
+			t.Errorf("the view asked for %v, want %v", got, on)
+		}
+		if got := <-heard; got.State != state {
+			t.Errorf("the view heard %v, want %v", got.State, state)
+		}
+	}
+	app.WaitFor("id:session", sessionWait)
+	app.Post(func() { private.Set(true) })
+	app.Advance(time.Millisecond)
+	want(true, PrivacyOn) // the first word: nothing was asked before
+
+	server.Load().Close("bye")
+	app.WaitFor("Reconnect", sessionWait)
+	app.Press("role:button Reconnect")
+	app.WaitFor("id:session", sessionWait)
+	want(true, PrivacyOn)
+
+	server.Load().Send(&wire.PrivacyScreenState{State: wire.PrivacyLifted})
+	app.WaitUntil(sessionWait, func() bool { app.Advance(time.Millisecond); return len(heard) > 0 })
+	if got := <-heard; got.State != PrivacyLifted {
+		t.Errorf("the view heard %v, want that it was lifted", got.State)
+	}
+	want(false, PrivacyOff)
+}

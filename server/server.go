@@ -226,6 +226,10 @@ type Config struct {
 	// AudioEncoder, when set, opens the sound's encoder in place of
 	// NewOpusEncoder.
 	AudioEncoder func() (AudioEncoder, error)
+	// PrivacyScreen, when set, covers the server's own displays while the
+	// controlling client asks for it. Without one, clients hear that it is
+	// not available.
+	PrivacyScreen PrivacyScreen
 	// ReadOnly enforces read-only mode for sessions served via Serve: the
 	// server announces CapReadOnly, omits CapPointerDelta and CapFiles,
 	// ignores input and display-follow requests, and rejects client file
@@ -327,8 +331,11 @@ func (s *Server) helloCaps(readOnly bool) wire.Capabilities {
 	caps := s.cfg.caps(readOnly) | wire.CapPreferSharp
 	if readOnly {
 		caps |= wire.CapReadOnly
-	} else if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
-		caps |= wire.CapPointerDelta
+	} else {
+		caps |= wire.CapPrivacyScreen
+		if _, ok := s.cfg.Injector.(PointerDeltaInjector); ok {
+			caps |= wire.CapPointerDelta
+		}
 	}
 	if s.cfg.Displays != nil {
 		caps |= wire.CapDisplays
@@ -400,7 +407,7 @@ func (s *Server) ServeWith(ctx context.Context, stream io.ReadWriteCloser, opts 
 			s.mu.Unlock()
 			return wire.Hello{}, ErrBusy
 		}
-		ss = &session{srv: s, cfg: &s.cfg, peer: remote.Capabilities, readOnly: effectiveRO, onStart: opts.OnStart}
+		ss = &session{srv: s, cfg: &s.cfg, peer: remote.Capabilities, readOnly: effectiveRO, onStart: opts.OnStart, private: make(chan bool, 1)}
 		s.sessions = append(s.sessions, ss)
 		if !effectiveRO {
 			s.controller = ss
@@ -498,6 +505,7 @@ type session struct {
 	readOnly bool
 	onStart  func(readOnly bool)
 	sharp    atomic.Bool // the client's PreferSharp
+	private  chan bool   // the client's last PrivacyScreen, until it is handled
 
 	endOnce sync.Once
 	err     error
@@ -583,6 +591,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	}
 	var workers sync.WaitGroup
 	workers.Go(func() { s.receive(view) })
+	workers.Go(func() { s.keepPrivate(ctx) })
 	select {
 	case <-ctx.Done():
 		s.end(parent.Err())
@@ -666,6 +675,8 @@ func (s *session) receive(view wire.View) {
 			}
 		case *wire.PreferSharp:
 			s.sharp.Store(m.On)
+		case *wire.PrivacyScreen:
+			s.askPrivate(m.On)
 		case *wire.SelectDisplay:
 			if s.cfg.Displays != nil {
 				s.srv.clientSelectDisplay(s, m.ID)

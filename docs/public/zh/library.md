@@ -53,6 +53,7 @@ func remoteView() client.SessionView {
 | `NoAudio`、`NoClipboard`、`NoFiles` | 禁用声音采集、剪贴板同步或客户端文件拖放。 |
 | `DropDir`、`TempDir`、`AdjustFile` | 自定义接收文件目录、剪贴板临时目录，以及文件写入后的权限/属主调整回调。 |
 | `SendSAS` | 自定义处理客户端的 Ctrl+Alt+Del（`SendSAS`）请求，替代平台默认注入器。 |
+| `PrivacyText` | 隐私屏在服务端显示器上显示的文字。不使用 NSGo 的程序要在 `host.RunMain` 里运行服务端，macOS 才能显示隐私屏。 |
 | `Platform` | 替换系统默认的采集、编码、输入注入、光标和显示模式后端。 |
 | `OnChange`、`OnError`、`OnDisplayError`、`OnTransfer` | 宿主状态变更、会话错误、显示跟随失败与文件传输进度的回调。 |
 
@@ -72,6 +73,7 @@ func remoteView() client.SessionView {
 | `ReceiveDir`、`NoReceiveFiles` | 指定服务端发来文件的保存目录（桌面端默认为下载目录）。 |
 | `OneFingerScrolls` | 在触摸屏上，让单指拖动改为滚动（画面放大时改为移动画面），而不是按住左键；按住不动则右键单击。 |
 | `PictureScale`、`InvertScroll` | 相对于视图大小缩放请求的分辨率，或反转滚轮方向。 |
+| `PrivacyScreen`、`OnPrivacy` | 为 true 时遮住服务端自己的显示器，并得知是否已遮住，或有人在那台电脑上长按 Esc 取消了遮挡。目前只有 macOS 服务端支持。 |
 | `ShowStats`、`Overlay`、`Shortcuts` | 控制统计浮层显隐、在画面上方渲染自定义节点，以及保留给宿主应用的快捷键。 |
 | `Labels`、`Describe` | 覆盖默认英文界面文案和错误说明。 |
 | `OnState`、`OnAuth`、`OnClose`、`OnDisplays`、`OnTransfer`、`OnClipboardSkip` | 在 UI 协程触发的生命周期、锁屏认证、显示器列表与文件/剪贴板事件回调。 |
