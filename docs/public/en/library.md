@@ -62,7 +62,7 @@ Runtime methods include `State()`, `Sessions()`, `EndSession()`, `EndSessionByID
 
 ## Embedding `client.SessionView`
 
-`client.SessionView` implements `core.Node`. It waits for its first non-zero layout size, dials the server, shows a connecting indicator, renders the live session with optional overlays, prompts for credentials when a Mac is locked, and displays errors with Reconnect and Close actions.
+`client.SessionView` implements `core.Node`. It waits for its first non-zero layout size, dials the server, shows a connecting indicator, renders the live session with optional overlays, prompts for credentials when a Mac is locked, and displays errors with Reconnect and Close actions. An app that connects again by itself can show the last picture, which `Session.Picture` returns, until then.
 
 | Field | Purpose |
 | --- | --- |

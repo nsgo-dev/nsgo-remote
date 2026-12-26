@@ -5,4 +5,5 @@
 - Scroll with one finger and right-click by holding it, with `OneFingerScrolls` on a client view. (#88 by @houko)
 - Use a touch screen as a trackpad for the server's pointer, with `Trackpad` on a client view. (#112 by @houko)
 - Keep the picture sharp on a slow link, at fewer frames a second, with `PreferSharp` on a client view. (#109 by @houko)
+- Read the last picture of a session, also after it ended, with `Session.Picture`. (#114 by @houko)
 - Embed a server or client session in an NSGo app with the `host` and `client` packages. (#30, #51, #54 by @oneo-me)

@@ -135,6 +135,26 @@ func (fs *frameStore) setNV12(on bool) bool {
 	return false
 }
 
+// newest returns a copy of the newest picture, nil before the first.
+func (fs *frameStore) newest() *image.RGBA {
+	fs.mu.Lock()
+	if planes := fs.planes; planes != nil {
+		fs.mu.Unlock()
+		return nv12ToRGBA(planes)
+	}
+	defer fs.mu.Unlock()
+	buf := fs.pending
+	if buf == nil {
+		buf = fs.shown
+	}
+	if buf == nil {
+		return nil
+	}
+	img := image.NewRGBA(buf.img.Rect)
+	copy(img.Pix, buf.img.Pix)
+	return img
+}
+
 // takePlanes returns the newest planes and their sequence number when they
 // are newer than seen.
 func (fs *frameStore) takePlanes(seen uint64) (*codec.Frame, uint64, bool) {
@@ -205,8 +225,9 @@ func (fs *frameStore) present() (img *image.RGBA, changed bool) {
 	return nil, false
 }
 
-// detach returns the shown and retired frames to the pool when a View
-// unmounts.
+// detach takes the frames back when a View unmounts: the retired one to the
+// pool, and the shown one to wait for the next View, or newest, unless there
+// is a newer one.
 func (fs *frameStore) detach() {
 	fs.mu.Lock()
 	if fs.retired != nil {
@@ -214,7 +235,11 @@ func (fs *frameStore) detach() {
 		fs.retired = nil
 	}
 	if fs.shown != nil {
-		fs.free = append(fs.free, fs.shown)
+		if fs.pending == nil {
+			fs.pending = fs.shown
+		} else {
+			fs.free = append(fs.free, fs.shown)
+		}
 		fs.shown = nil
 	}
 	fs.mu.Unlock()

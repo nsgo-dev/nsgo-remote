@@ -37,6 +37,13 @@ type Stats struct {
 	Dropped uint64
 }
 
+// Picture returns a copy of the newest picture, also after the session ended,
+// so that an app can show it while it connects again; nil before the first.
+// A session with a Presenter hands each picture to that instead, and keeps
+// the newest here too. Call it now and then, not for every picture: it
+// copies the whole one.
+func (s *Session) Picture() *image.RGBA { return s.frames.newest() }
+
 // Stats returns the session's measurements now.
 func (s *Session) Stats() Stats {
 	st := s.stats.snapshot()
