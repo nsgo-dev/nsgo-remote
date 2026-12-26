@@ -33,6 +33,7 @@ NSGo Media owns the FFmpeg binding, the libraries' builds and their packaging.
 - Import only NSGo's and NSGo Media's public packages, so the project works with their releases and never forks them.
 - Never use cgo or write C; reach systems through purego or `syscall`. The one exception is the HID driver's source, which no Go package builds.
 - Keep `host` and `server` free of NSGo, so a headless program can embed the server.
+- Keep `server` building for Android without cgo, so a program can cross-compile it. Purego needs cgo there.
 - Leave the app's look to `app`: the client's views draw the picture, the cursor and plain overlays, with the caller's labels.
 
 **Network and trust**
