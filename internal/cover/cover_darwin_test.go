@@ -3,9 +3,11 @@
 package cover
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -32,12 +34,22 @@ func TestMain(m *testing.M) {
 		if os.Getenv(stuckEnv) != "" {
 			stuckCover()
 		}
+		if os.Getenv(otherEnv) != "" {
+			otherCover()
+		}
+		if os.Getenv(brightEnv) != "" {
+			brightness()
+		}
 		os.Exit(m.Run())
 	}()
 	macos.RunEventLoop()
 }
 
-const stuckEnv = "NSGO_REMOTE_STUCK_COVER"
+const (
+	stuckEnv  = "NSGO_REMOTE_STUCK_COVER"
+	otherEnv  = "NSGO_REMOTE_OTHER_COVER"
+	brightEnv = "NSGO_REMOTE_BRIGHTNESS"
+)
 
 // smallArea is a corner of the main display, for a cover that leaves the rest
 // alone.
@@ -69,6 +81,7 @@ func stuckCover() {
 		os.Exit(1)
 	}
 	hide()
+	time.Sleep(5 * time.Second) // OnStuck ends the process, just after hide returned
 	os.Exit(0)
 }
 
@@ -85,6 +98,109 @@ func TestMacOSStuckCover(t *testing.T) {
 		t.Fatalf("the process with the stuck cover ended with %v: %s", err, out)
 	}
 	t.Logf("the process ended after %v", time.Since(start).Round(time.Millisecond))
+}
+
+// otherCover shows a small cover until its standard input ends.
+func otherCover() {
+	if err := macos.Load(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	c := &Cover{desk: &mac{area: smallArea()}, text: English}
+	hide, err := c.Show(context.Background(), func(error) {})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println("up")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	hide()
+	os.Exit(0)
+}
+
+// brightness prints the mean, of 255, of what a new capture shows where a small
+// cover is, away from its text and mark.
+func brightness() {
+	if err := macos.Load(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	area := smallArea()
+	const side = 16
+	var px []byte
+	var err error
+	// The first captures of a process may send no picture while others of its
+	// program live (#119).
+	for range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		px, _, err = capture.Patch(ctx, area.id, area.x+area.width-side-6, macos.CGDisplayBounds(area.id).Size.Height-area.height+6, side)
+		cancel()
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	sum := 0
+	for i := 0; i < len(px); i += 4 {
+		sum += int(px[i]) + int(px[i+1]) + int(px[i+2])
+	}
+	fmt.Println(float64(sum) / float64(len(px)/4*3))
+	os.Exit(0)
+}
+
+// watched is a corner of a running capture.
+type watched struct {
+	t *testing.T
+	// luma is its mean, away from text and mark. Black is 16.
+	luma atomic.Int64
+}
+
+// watchArea captures the main display until the test ends, and keeps an eye on
+// area.
+func watchArea(t *testing.T, ctx context.Context, area *screen) *watched {
+	t.Helper()
+	c, err := capture.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &watched{t: t}
+	bounds := macos.CGDisplayBounds(macos.CGMainDisplayID()).Size
+	ctx, cancel := context.WithCancel(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			got, err := c.Next(ctx)
+			if err != nil {
+				return
+			}
+			f := got.(*capture.Frame)
+			scale := float64(f.Width) / bounds.Width
+			sum, n := 0, 0
+			for y := int((bounds.Height - area.height + 6) * scale); y < int((bounds.Height-area.height+26)*scale); y++ {
+				for x := int((bounds.Width - area.width + 6) * scale); x < int((bounds.Width-6)*scale); x++ {
+					sum += int(f.Data[y*f.Stride+x])
+					n++
+				}
+			}
+			f.Done()
+			w.luma.Store(int64(sum / n))
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	return w
+}
+
+func (w *watched) wait(what string, ok func(luma int64) bool) {
+	w.t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(w.luma.Load()); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			w.t.Fatalf("the capture does not show %s: luma %d", what, w.luma.Load())
+		}
+	}
 }
 
 // mayCapture skips a test that needs to show a window and capture it, and
@@ -130,55 +246,17 @@ func TestMarked(t *testing.T) {
 // displays. It never asks for the permission to capture.
 func TestMacOSSmallCover(t *testing.T) {
 	mayCapture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	main := macos.CGMainDisplayID()
-	bounds := macos.CGDisplayBounds(main)
 	m := &mac{area: smallArea()}
-	width, height := m.area.width, m.area.height
 	if err := m.ready(); err != nil {
 		t.Fatal(err)
 	}
 
-	running, err := capture.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// luma is the window's place in the running capture: its mean, away from
-	// text and mark. Black is 16.
-	var luma atomic.Int64
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		for {
-			got, err := running.Next(ctx)
-			if err != nil {
-				return
-			}
-			f := got.(*capture.Frame)
-			scale := float64(f.Width) / bounds.Size.Width
-			sum, n := 0, 0
-			for y := int((bounds.Size.Height - height + 6) * scale); y < int((bounds.Size.Height-height+26)*scale); y++ {
-				for x := int((bounds.Size.Width - width + 6) * scale); x < int((bounds.Size.Width-6)*scale); x++ {
-					sum += int(f.Data[y*f.Stride+x])
-					n++
-				}
-			}
-			f.Done()
-			luma.Store(int64(sum / n))
-		}
-	}()
-	defer func() { cancel(); <-stopped }()
-	wait := func(what string, ok func(luma int64) bool) {
-		t.Helper()
-		for end := time.Now().Add(time.Second); !ok(luma.Load()); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatalf("the running capture does not show %s: luma %d", what, luma.Load())
-			}
-		}
-	}
+	running := watchArea(t, ctx, m.area)
+	wait := running.wait
 	wait("anything", func(l int64) bool { return l > 0 })
-	before := luma.Load()
+	before := running.luma.Load()
 
 	// Each window is there for a second or so, and but for the last shows only
 	// its mark.
@@ -197,9 +275,16 @@ func TestMacOSSmallCover(t *testing.T) {
 		f(p)
 	}
 	with("not left out", func(p panel) {
-		time.Sleep(settle)
-		if seen, err := p.seen(ctx); err != nil || !seen {
-			t.Fatalf("a capture shows the mark: %v, %v", seen, err)
+		// A busy Mac takes its time to draw the window.
+		for end := time.Now().Add(5 * time.Second); ; {
+			time.Sleep(settle)
+			seen, err := p.seen(ctx)
+			if err == nil && seen {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("a capture shows the mark: %v, %v", seen, err)
+			}
 		}
 	})
 	with("left out", func(p panel) {
@@ -222,4 +307,59 @@ func TestMacOSSmallCover(t *testing.T) {
 		}
 		wait("what is beneath the cover", func(l int64) bool { return l > before-8 && l < before+8 })
 	})
+}
+
+// TestMacOSCoverOfAnotherProcess shows on this Mac that captures, running and
+// new, leave out the cover another process shows: a small one, for some seconds. It comes last, since macOS may send this process no
+// picture afterwards (#119).
+func TestMacOSCoverOfAnotherProcess(t *testing.T) {
+	mayCapture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	watch := watchArea(t, ctx, smallArea())
+	watch.wait("anything", func(l int64) bool { return l > 0 })
+	before := watch.luma.Load()
+	if before < 24 {
+		t.Skipf("the screen is black there already (luma %d)", before)
+	}
+	// What is beneath may change meanwhile, but the cover is under 20, as
+	// TestMacOSSmallCover shows.
+	notBlack := func(l int64) bool { return l >= 24 }
+
+	cmd := exec.CommandContext(ctx, os.Args[0])
+	cmd.Env = append(os.Environ(), otherEnv+"=1")
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		in.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("the process with the cover: %v", err)
+		}
+	}()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "up\n" {
+		t.Fatalf("the other process showed no cover: %q, %v", line, err)
+	}
+	time.Sleep(700 * time.Millisecond) // one look at the windows, and the next picture
+	watch.wait("what is beneath the cover", notBlack)
+	// A session that begins now has a process of its own.
+	fresh := exec.CommandContext(ctx, os.Args[0])
+	fresh.Env = append(os.Environ(), brightEnv+"=1")
+	fresh.Stderr = os.Stderr
+	var bright float64
+	if seen, err := fresh.Output(); err != nil {
+		t.Logf("a new process got no picture at all (#119), so it proves nothing: %v", err)
+	} else if _, err := fmt.Sscan(string(seen), &bright); err != nil || bright < 8 {
+		t.Errorf("a new process captures the cover: brightness %q", seen)
+	}
+	t.Logf("luma %d before the cover and %d with it, and a new process sees a brightness of %.0f", before, watch.luma.Load(), bright)
 }

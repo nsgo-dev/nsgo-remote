@@ -25,10 +25,6 @@ var shared = &Cover{desk: &mac{}, text: English}
 func Shared() *Cover { return shared }
 
 const (
-	// coverLevel is NSScreenSaverWindowLevel, above the menu bar and the Dock
-	// and below the lock screen.
-	coverLevel = 1000
-
 	// The mark is a checkerboard of two near-blacks, markInset points from the
 	// display's bottom right.
 	markCells = 4
@@ -230,7 +226,8 @@ func (*mac) open(s screen) (panel, error) {
 			return
 		}
 		w.Send(sel("setReleasedWhenClosed:"), false)
-		w.Send(sel("setLevel:"), coverLevel)
+		w.Send(sel("setTitle:"), nsString(capture.CoverTitle)) // by which other processes know it
+		w.Send(sel("setLevel:"), capture.CoverLevel)
 		w.Send(sel("setCollectionBehavior:"), uint(everySpaceAlone))
 		w.Send(sel("setIgnoresMouseEvents:"), true) // the client's clicks reach what is beneath
 		w.Send(sel("setHidesOnDeactivate:"), false)

@@ -9,6 +9,7 @@
 - Unlock a locked Mac from the client, and reach the Windows secure desktop from a privileged host. (#55 by @oneo-me)
 - Tell a locked Mac without Screen Sharing from other failures with `server.ErrScreenSharingUnavailable`. (#104 by @houko)
 - Hide a Mac's own displays while a client controls it, until the session ends or someone there holds Esc. (#110, #111 by @houko)
+- See what is beneath the privacy screen also when another process shows it. (#117 by @houko)
 - Show a Mac's screen as a session starts even while nothing on it changes. (#111 by @houko)
 - Send input as a real keyboard and mouse would with an optional Windows driver. (#67 by @oneo-me)
 - Tell a session whose video encoder failed from other ends with `server.ErrEncoder`. (#97 by @houko)

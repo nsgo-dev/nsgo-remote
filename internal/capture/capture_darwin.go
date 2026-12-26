@@ -57,6 +57,7 @@ type cmTime struct {
 var (
 	cgPreflightScreenCaptureAccess func() bool
 	cgRequestScreenCaptureAccess   func() bool
+	cgWindowListCopyWindowInfo     func(option, relativeTo uint32) uintptr
 	cfDictionaryGetValue           func(dict, key uintptr) uintptr
 
 	cmSampleBufferGetImageBuffer           func(sbuf uintptr) uintptr
@@ -134,6 +135,7 @@ func load() error {
 		if loadErr = macos.Bind(macos.CoreGraphics, map[string]any{
 			"CGPreflightScreenCaptureAccess": &cgPreflightScreenCaptureAccess,
 			"CGRequestScreenCaptureAccess":   &cgRequestScreenCaptureAccess,
+			"CGWindowListCopyWindowInfo":     &cgWindowListCopyWindowInfo,
 		}, nil); loadErr != nil {
 			return
 		}
@@ -608,11 +610,13 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 			return fmt.Errorf("capture: no display %s", c.display)
 		}
 	}
-	// What Exclude leaves out must not change between the filter and the
-	// stream it can update.
+	leaveOutOthers(ctx)
+	// What captures leave out must not change between the filter and the
+	// stream that can update it.
 	excluded.mu.RLock()
 	defer excluded.mu.RUnlock()
-	content, _, err := shareable(ctx, excluded.ids)
+	windows := excluded.all()
+	content, _, err := shareable(ctx, windows)
 	if err != nil {
 		return err
 	}
@@ -633,7 +637,7 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 		return errors.New("capture: the display has no active pixel mode")
 	}
 
-	filter := displayFilter(content, scDisp, excluded.ids)
+	filter := displayFilter(content, scDisp, windows)
 	if filter == 0 {
 		return errors.New("capture: failed to create SCContentFilter")
 	}
@@ -705,6 +709,7 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 		return err
 	}
 
+	followOthers()
 	return nil
 }
 

@@ -13,24 +13,36 @@ import (
 )
 
 // excluded are the windows every capture leaves out. mu is read-locked while
-// a capture starts, so Exclude misses none.
-var excluded struct {
-	mu  sync.RWMutex
-	ids []uint32
+// a capture starts, so a change misses none.
+var excluded leftOut
+
+type leftOut struct {
+	mu     sync.RWMutex
+	ids    []uint32 // Exclude's
+	others []uint32 // the covers of other processes
 }
 
+func (l *leftOut) all() []uint32 { return slices.Concat(l.ids, l.others) }
+
 // Exclude has every capture of this process, running or yet to start, leave
-// out the windows by their CGWindowIDs, and no others. Those new to it must
-// be on screen. After an error a capture may still show them.
+// out the windows by their CGWindowIDs, and else only the covers of other
+// processes. Those new to it must be on screen. After an error a capture may still show them.
 func Exclude(ctx context.Context, windows []uint32) error {
 	excluded.mu.Lock()
 	defer excluded.mu.Unlock()
 	// One left out before that is not listed now is no longer on screen.
 	added := slices.DeleteFunc(slices.Clone(windows), func(id uint32) bool { return slices.Contains(excluded.ids, id) })
 	excluded.ids = slices.Clone(windows)
+	return refilterLocked(ctx, added)
+}
+
+// refilterLocked has the running captures leave out what excluded, which is
+// locked, says now. Those added to it must be on screen.
+func refilterLocked(ctx context.Context, added []uint32) error {
 	if err := load(); err != nil {
 		return err
 	}
+	windows := excluded.all()
 	delegatesMu.RLock()
 	running := make([]*macCapturer, 0, len(delegates))
 	for _, c := range delegates {
