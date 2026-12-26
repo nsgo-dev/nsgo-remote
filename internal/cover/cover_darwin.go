@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,9 +17,12 @@ import (
 	"github.com/nsgo-dev/nsgo-remote/internal/macos"
 )
 
-// New returns the cover of this Mac's displays, for a process that runs
-// AppKit's event loop.
-func New() *Cover { return &Cover{desk: &mac{}, text: English} }
+var shared = &Cover{desk: &mac{}, text: English}
+
+// Shared returns the cover of this Mac's displays, for a process that runs
+// AppKit's event loop. It is one for the whole process, as is what its
+// captures leave out.
+func Shared() *Cover { return shared }
 
 const (
 	// coverLevel is NSScreenSaverWindowLevel, above the menu bar and the Dock
@@ -86,17 +90,20 @@ func marked(bgra []byte, side int) bool {
 var (
 	cgEventTapCreate              func(tap, place, options uint32, mask uint64, callback, info uintptr) uintptr
 	cgEventTapEnable              func(tap uintptr, on bool)
+	cgEventTapIsEnabled           func(tap uintptr) bool
 	cgEventGetIntegerValueField   func(event uintptr, field uint32) int64
 	cgEventSourceKeyState         func(state int32, key uint16) bool
 	cgPreflightListenEventAccess  func() bool
 	cgPreflightPostEventAccess    func() bool
 	cfMachPortCreateRunLoopSource func(alloc, port uintptr, order int) uintptr
 	cfMachPortInvalidate          func(port uintptr)
-	cfRunLoopGetMain              func() uintptr
+	cfRunLoopGetCurrent           func() uintptr
+	cfRunLoopRunInMode            func(mode uintptr, seconds float64, returnAfterSource bool) int32
+	cfRunLoopStop                 func(loop uintptr)
 	cfRunLoopAddSource            func(loop, source, mode uintptr)
 	cfRunLoopRemoveSource         func(loop, source, mode uintptr)
 	isSecureEventInputEnabled     func() bool
-	runLoopCommonModes            uintptr
+	runLoopDefaultMode            uintptr
 	tapCallback                   uintptr
 
 	loadOnce sync.Once
@@ -111,6 +118,7 @@ func load() error {
 		if loadErr = macos.Bind(macos.CoreGraphics, map[string]any{
 			"CGEventTapCreate":             &cgEventTapCreate,
 			"CGEventTapEnable":             &cgEventTapEnable,
+			"CGEventTapIsEnabled":          &cgEventTapIsEnabled,
 			"CGEventGetIntegerValueField":  &cgEventGetIntegerValueField,
 			"CGEventSourceKeyState":        &cgEventSourceKeyState,
 			"CGPreflightListenEventAccess": &cgPreflightListenEventAccess,
@@ -126,10 +134,12 @@ func load() error {
 		if loadErr = macos.Bind(cf, map[string]any{
 			"CFMachPortCreateRunLoopSource": &cfMachPortCreateRunLoopSource,
 			"CFMachPortInvalidate":          &cfMachPortInvalidate,
-			"CFRunLoopGetMain":              &cfRunLoopGetMain,
+			"CFRunLoopGetCurrent":           &cfRunLoopGetCurrent,
+			"CFRunLoopRunInMode":            &cfRunLoopRunInMode,
+			"CFRunLoopStop":                 &cfRunLoopStop,
 			"CFRunLoopAddSource":            &cfRunLoopAddSource,
 			"CFRunLoopRemoveSource":         &cfRunLoopRemoveSource,
-		}, map[string]*uintptr{"kCFRunLoopCommonModes": &runLoopCommonModes}); loadErr != nil {
+		}, map[string]*uintptr{"kCFRunLoopDefaultMode": &runLoopDefaultMode}); loadErr != nil {
 			return
 		}
 		carbon, err := macos.Open("Carbon")
@@ -280,6 +290,9 @@ func (p *macPanel) markAt() (x, y float64) {
 
 func (p *macPanel) darken(t Text) {
 	_ = macos.OnMain(func() {
+		if p.window == 0 {
+			return
+		}
 		content := p.window.Send(sel("contentView"))
 		content.Send(sel("setSubviews:"), class("NSArray").Send(sel("array")))
 		p.window.Send(sel("setBackgroundColor:"), class("NSColor").Send(sel("blackColor")))
@@ -308,7 +321,11 @@ func (p *macPanel) darken(t Text) {
 }
 
 func (p *macPanel) raise() {
-	_ = macos.OnMain(func() { p.window.Send(sel("orderFrontRegardless")) })
+	_ = macos.OnMain(func() {
+		if p.window != 0 {
+			p.window.Send(sel("orderFrontRegardless"))
+		}
+	})
 }
 
 func (p *macPanel) close() {
@@ -346,44 +363,56 @@ func onKey(_ uintptr, kind uintptr, event uintptr, _ uintptr) uintptr {
 }
 
 // watch taps the keyboard where the process may listen to it, as one that may
-// inject input can, and never asks: a cover brings up no dialog.
+// inject input can, and never asks: a cover brings up no dialog. The tap has a
+// thread of its own, so that the key works while the main one is stuck.
 func (*mac) watch() (stop func(), err error) {
-	var port, source uintptr
-	escapeDown.Store(false)
-	err = macos.OnMain(func() {
-		if !cgPreflightPostEventAccess() && !cgPreflightListenEventAccess() {
-			return
-		}
-		const sessionTap, headInsert, listenOnly = 1, 0, 1
-		port = cgEventTapCreate(sessionTap, headInsert, listenOnly, 1<<eventKeyDown|1<<eventKeyUp, tapCallback, 0)
-		if port == 0 {
-			return
-		}
-		if source = cfMachPortCreateRunLoopSource(0, port, 0); source == 0 {
-			cfMachPortInvalidate(port)
-			macos.CFRelease(port)
-			return
-		}
-		cfRunLoopAddSource(cfRunLoopGetMain(), source, runLoopCommonModes)
-		tapPort.Store(port)
-		cgEventTapEnable(port, true)
-	})
-	if err != nil {
-		return nil, err
+	if !cgPreflightPostEventAccess() && !cgPreflightListenEventAccess() {
+		return nil, errNoKey
 	}
-	if source == 0 {
-		return nil, errors.New("cover: macOS does not let this process see the key that lifts the cover")
+	escapeDown.Store(false)
+	var stopping atomic.Bool
+	started, ended := make(chan uintptr), make(chan struct{})
+	go func() {
+		defer close(ended)
+		runtime.LockOSThread() // and ends with the goroutine
+		const sessionTap, headInsert, listenOnly = 1, 0, 1
+		port := cgEventTapCreate(sessionTap, headInsert, listenOnly, 1<<eventKeyDown|1<<eventKeyUp, tapCallback, 0)
+		if port == 0 {
+			started <- 0
+			return
+		}
+		defer macos.CFRelease(port)
+		defer cfMachPortInvalidate(port)
+		source := cfMachPortCreateRunLoopSource(0, port, 0)
+		if source == 0 {
+			started <- 0
+			return
+		}
+		defer macos.CFRelease(source)
+		loop := cfRunLoopGetCurrent()
+		cfRunLoopAddSource(loop, source, runLoopDefaultMode)
+		defer cfRunLoopRemoveSource(loop, source, runLoopDefaultMode)
+		tapPort.Store(port)
+		defer tapPort.Store(0)
+		cgEventTapEnable(port, true)
+		started <- loop
+		for !stopping.Load() {
+			// A stop from before it runs is lost, hence the second.
+			cfRunLoopRunInMode(runLoopDefaultMode, 1, false)
+		}
+	}()
+	loop := <-started
+	if loop == 0 {
+		return nil, errNoKey
 	}
 	return func() {
-		_ = macos.OnMain(func() {
-			tapPort.Store(0)
-			cfRunLoopRemoveSource(cfRunLoopGetMain(), source, runLoopCommonModes)
-			cfMachPortInvalidate(port)
-			macos.CFRelease(source)
-			macos.CFRelease(port)
-		})
+		stopping.Store(true)
+		cfRunLoopStop(loop)
+		<-ended
 	}, nil
 }
+
+var errNoKey = errors.New("cover: macOS does not let this process see the key that lifts the cover")
 
 func (*mac) held() bool {
 	// A password field keeps keys from taps. The key's own state counts the

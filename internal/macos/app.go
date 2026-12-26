@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -111,6 +112,18 @@ func StayAwake() (end func()) {
 		info.Send(objc.RegisterName("endActivity:"), activity)
 		activity.Send(objc.RegisterName("release"))
 	}
+}
+
+// ExitNow ends the process without the handlers that a system library may have
+// left for its end, which could wait for a main thread that is stuck. The
+// window server takes its windows away.
+func ExitNow(code int32) {
+	var exit func(int32)
+	if sym, err := purego.Dlsym(purego.RTLD_DEFAULT, "_exit"); err == nil {
+		purego.RegisterFunc(&exit, sym)
+		exit(code)
+	}
+	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 }
 
 // StopEventLoop has RunEventLoop return.

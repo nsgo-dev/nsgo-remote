@@ -54,6 +54,7 @@ A zero `host.Host` is ready to use. Call `Start(address)` to listen on TCP (defa
 | `DropDir`, `TempDir`, `AdjustFile` | Customizes where dropped files and clipboard temp files are written, and adjusts ownership/permissions on received files. |
 | `SendSAS` | Handles a client's Ctrl+Alt+Del (`SendSAS`) request instead of the platform injector. |
 | `PrivacyText` | What the privacy screen says on the server's displays. A program without NSGo runs its server inside `host.RunMain` so macOS can show it. |
+| `OnPrivacyStuck` | Called when the privacy screen stays up seconds after it was to go, because the app's main thread is stuck: end the process, as nothing else shows the displays. `host.RunMain` does it by itself. |
 | `Platform` | Replaces the system capture, encoder, injector, cursor, and display backends. |
 | `OnChange`, `OnError`, `OnDisplayError`, `OnTransfer` | Callbacks for host state changes, session errors, display-follow errors, and file transfer progress. |
 

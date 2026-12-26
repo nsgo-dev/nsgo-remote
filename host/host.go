@@ -77,6 +77,11 @@ type Host struct {
 	// PrivacyText is what the privacy screen a client may put up says on this
 	// computer's displays, for whoever is at it. Empty fields use English.
 	PrivacyText PrivacyText
+	// OnPrivacyStuck, when set, is called when a privacy screen is still over
+	// the displays seconds after it was lifted or hidden, as where the app's
+	// main thread no longer answers. Only the end of the process shows them
+	// then, which is what a program under RunMain does without it.
+	OnPrivacyStuck func()
 	// ReadOnly enforces read-only mode on all sessions served by this host.
 	ReadOnly bool
 	// MaxSessions bounds how many sessions may run concurrently: 0 defaults
@@ -309,6 +314,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		}
 		if c, ok := cfg.PrivacyScreen.(*cover.Cover); ok {
 			c.SetText(cover.Text(h.PrivacyText))
+			if h.OnPrivacyStuck != nil {
+				c.OnStuck(h.OnPrivacyStuck)
+			}
 		}
 		h.configureFiles(&cfg)
 		cfg.ReadOnly = cur.readOnly
