@@ -263,6 +263,11 @@ var (
 	ErrNoCodec = errors.New("server: no codec in common with the client")
 	// ErrTimeout reports a client that missed its heartbeats.
 	ErrTimeout = wire.ErrTimeout
+	// ErrScreenSharingUnavailable reports a session that ended because the
+	// Mac is locked and its Screen Sharing, which shows the lock screen, is
+	// not reachable.
+	ErrScreenSharingUnavailable = errors.New("capture: macOS is locked and Screen Sharing is not reachable on 127.0.0.1:5900; " +
+		"enable Screen Sharing in System Settings > General > Sharing > Screen Sharing")
 )
 
 // Server serves client sessions over caller-provided byte streams.
