@@ -33,10 +33,11 @@ const (
 	// fitGrace is how long displays that change, or come back after a lock,
 	// may stay without a cover that is proven to work.
 	fitGrace = 6 * time.Second
-	// hideWait bounds how long Hide waits for a main thread that is busy: the
-	// panels still go, right after.
-	hideWait = 3 * time.Second
 )
+
+// stuckAfter is how long panels may take to go before the process that owns
+// them is taken for stuck.
+var stuckAfter = 3 * time.Second
 
 // screen is a display and its place.
 type screen struct {
@@ -53,6 +54,7 @@ type panel interface {
 	darken(t Text)
 	// raise keeps it above the other windows.
 	raise()
+	// close takes it away, whatever else runs, and does nothing once it is.
 	close()
 }
 
@@ -73,119 +75,251 @@ type desk interface {
 	held() bool
 }
 
-// errSeen reports a system whose captures show the cover too, which no retry
-// changes.
-var errSeen = errors.New("cover: captures of this computer show the cover too")
+var (
+	// errSeen reports a system whose captures show the cover too, which no
+	// retry changes.
+	errSeen = errors.New("cover: captures of this computer show the cover too")
+	// errStuck reports a cover still over the displays though it was to go.
+	errStuck = errors.New("cover: the program that shows the cover does not respond, so the cover stays until it ends")
 
-// Cover covers every display of a desk.
+	// Why a cover goes, besides the errors that keep it from staying.
+	errLifted = errors.New("cover: lifted at the computer")
+	errHidden = errors.New("cover: hidden")
+	errNotUp  = errors.New("cover: did not go up")
+)
+
+// Cover covers every display of a desk, once for all who ask for it.
 type Cover struct {
 	desk desk
-	text Text
 
-	mu sync.Mutex
-	up *shown
+	mu    sync.Mutex
+	text  Text
+	stuck func()
+	// last is the cover that is up, or the one before, which may still be
+	// going.
+	last *shown
 }
 
-// SetText changes what the next Show says; empty fields use English.
+// SetText changes what the next cover says; empty fields use English.
 func (c *Cover) SetText(t Text) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.text = Text{Line: cmp.Or(t.Line, English.Line), Hint: cmp.Or(t.Hint, English.Hint)}
 }
 
+// OnStuck has f called when a cover is still over the displays seconds after
+// it was to go, as where the main thread no longer answers: ending the process
+// is then the one way to show them.
+func (c *Cover) OnStuck(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stuck = f
+}
+
+// request is one Show that has not been hidden.
+type request struct{ ended func(error) }
+
 // Show covers the displays, once their captures are proven to leave the cover
 // out. While the lock screen is up it waits for that to go. See
 // server.PrivacyScreen for the rest.
-func (c *Cover) Show(ctx context.Context, ended func(error)) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.desk.ready(); err != nil {
-		return err
-	}
-	c.hideLocked()
-	stop, err := c.desk.watch()
+func (c *Cover) Show(ctx context.Context, ended func(error)) (hide func(), err error) {
+	r := &request{ended: ended}
+	s, err := c.join(ctx, r)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	s := &shown{desk: c.desk, text: c.text, ended: ended, stop: stop, done: make(chan struct{})}
-	if !c.desk.locked() {
-		if err := s.fit(ctx); err != nil {
-			s.clear()
-			stop()
-			return err
+	hide = func() { c.hide(s, r) }
+	select {
+	case <-s.first:
+	case <-s.gone: // lifted before it was up
+	case <-ctx.Done():
+		hide()
+		return nil, ctx.Err()
+	}
+	if err := context.Cause(s.ctx); errors.Is(err, errNotUp) {
+		<-s.gone
+		return nil, s.notUp
+	}
+	return hide, nil
+}
+
+// join adds r to the cover that is up, or to a new one once the one before is
+// gone.
+func (c *Cover) join(ctx context.Context, r *request) (*shown, error) {
+	for {
+		c.mu.Lock()
+		s := c.last
+		if s != nil && s.ctx.Err() == nil {
+			s.requests = append(s.requests, r)
+			c.mu.Unlock()
+			return s, nil
+		}
+		if s == nil || isClosed(s.done) {
+			s, err := c.startLocked(r)
+			c.mu.Unlock()
+			return s, err
+		}
+		c.mu.Unlock()
+		select {
+		case <-s.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * stuckAfter):
+			return nil, errStuck
 		}
 	}
-	run, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	c.up = s
-	go s.run(run)
-	return nil
 }
 
-// Hide takes the cover away.
-func (c *Cover) Hide() {
+func (c *Cover) startLocked(r *request) (*shown, error) {
+	if err := c.desk.ready(); err != nil {
+		return nil, err
+	}
+	stop, err := c.desk.watch()
+	if err != nil {
+		return nil, err
+	}
+	s := &shown{
+		desk: c.desk, text: c.text, requests: []*request{r},
+		first: make(chan struct{}), gone: make(chan struct{}), done: make(chan struct{}),
+	}
+	s.ctx, s.end = context.WithCancelCause(context.Background())
+	c.last = s
+	kept := make(chan struct{})
+	go func() { defer close(kept); s.end(s.keep()) }()
+	go s.watchLift()
+	go func() {
+		<-s.ctx.Done()
+		c.takeAway(s)
+		<-kept
+		_ = s.desk.exclude(context.Background(), nil)
+		stop()
+		close(s.done)
+	}()
+	return s, nil
+}
+
+// hide ends r. The cover goes with the last of its requests, and hide returns
+// once it is gone, or stuck.
+func (c *Cover) hide(s *shown, r *request) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.hideLocked()
+	s.requests = slices.DeleteFunc(s.requests, func(o *request) bool { return o == r })
+	if len(s.requests) == 0 {
+		s.end(errHidden)
+	}
+	going := s.ctx.Err() != nil
+	c.mu.Unlock()
+	if going {
+		<-s.gone
+	}
 }
 
-func (c *Cover) hideLocked() {
-	if c.up == nil {
-		return
+// takeAway closes the panels of s, which ended, whatever its other goroutines
+// wait for, and tells who asked for it.
+func (c *Cover) takeAway(s *shown) {
+	closed := make(chan struct{})
+	go func() { defer close(closed); s.closeAll() }()
+	why := context.Cause(s.ctx)
+	if errors.Is(why, errLifted) {
+		why = nil
 	}
-	c.up.cancel()
 	select {
-	case <-c.up.done:
-	case <-time.After(hideWait):
+	case <-closed:
+	case <-time.After(stuckAfter):
+		why = errStuck
 	}
-	c.up = nil
+	close(s.gone)
+	c.mu.Lock()
+	requests, stuck := s.requests, c.stuck
+	s.requests = nil
+	c.mu.Unlock()
+	if !errors.Is(why, errNotUp) && !errors.Is(why, errHidden) {
+		for _, r := range requests {
+			r.ended(why)
+		}
+	}
+	if errors.Is(why, errStuck) && stuck != nil {
+		stuck()
+	}
+	<-closed
 }
 
-// shown is one cover while it is up. Only its goroutine touches it once it
-// runs.
-type shown struct {
-	desk   desk
-	text   Text
-	ended  func(error)
-	stop   func() // stops looking at the lift key
-	cancel context.CancelFunc
-	done   chan struct{}
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
 
-	screens []screen // what each of panels covers
+// shown is one cover, from the Show that has it go up until it is gone.
+type shown struct {
+	desk desk
+	text Text
+	// ctx is done, with why, once the cover is to go, which end says.
+	ctx context.Context
+	end context.CancelCauseFunc
+
+	first chan struct{} // closed once it is up, waits for the lock screen to go, or failed with notUp
+	gone  chan struct{} // closed once no panel is left, or they are stuck
+	done  chan struct{} // closed once nothing of it is left
+	notUp error
+
+	requests []*request // guarded by Cover.mu
+
+	// mu guards open, every panel there is, and is held while one is made or
+	// closed, so that none comes after closeAll.
+	mu   sync.Mutex
+	open []panel
+	over bool
+
+	// What keep alone uses: its panels and what each covers.
+	screens []screen
 	panels  []panel
 }
 
-func (s *shown) run(ctx context.Context) {
-	err, byItself := s.keep(ctx)
-	s.clear()
-	s.stop()
-	s.cancel()
-	close(s.done)
-	if byItself {
-		s.ended(err)
-	}
-}
-
-// keep keeps the cover up until ctx is done or it cannot stay, which it
-// reports with why, or with nil once somebody lifted it.
-func (s *shown) keep(ctx context.Context) (err error, byItself bool) {
+// watchLift ends the cover once the lift key was held long enough. It waits
+// for nothing else, so that the key works whatever keep is busy with.
+func (s *shown) watchLift() {
 	t := time.NewTicker(tick)
 	defer t.Stop()
-	fitted := time.Now()
-	var down, failing time.Time
+	var down time.Time
 	for {
 		select {
-		case <-ctx.Done():
-			return nil, false
+		case <-s.ctx.Done():
+			return
 		case <-t.C:
 		}
-		now := time.Now()
-		if !s.desk.held() {
+		if now := time.Now(); !s.desk.held() {
 			down = time.Time{}
 		} else if down.IsZero() {
 			down = now
 		} else if now.Sub(down) >= liftAfter {
-			return nil, true
+			s.end(errLifted)
+			return
+		}
+	}
+}
+
+// keep puts the cover up and keeps it there until ctx is done or it cannot
+// stay, and returns why.
+func (s *shown) keep() error {
+	if !s.desk.locked() {
+		if err := s.fit(s.ctx); err != nil && s.ctx.Err() == nil {
+			s.notUp = err
+			s.end(errNotUp)
+		}
+	}
+	close(s.first)
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	fitted := time.Now()
+	var failing time.Time
+	for {
+		select {
+		case <-s.ctx.Done():
+			return nil
+		case <-t.C:
 		}
 		if s.desk.locked() {
 			// The client unlocks the computer from a picture of the lock
@@ -194,24 +328,57 @@ func (s *shown) keep(ctx context.Context) (err error, byItself bool) {
 			fitted, failing = time.Time{}, time.Time{}
 			continue
 		}
+		now := time.Now()
 		if now.Sub(fitted) < fitEvery {
 			continue
 		}
-		err := s.fit(ctx)
+		err := s.fit(s.ctx)
 		fitted = time.Now()
 		switch {
 		case err == nil:
 			failing = time.Time{}
-		case ctx.Err() != nil:
-			return nil, false
 		case errors.Is(err, errSeen):
-			return err, true
+			return err
 		case failing.IsZero():
 			failing = now
 		case now.Sub(failing) >= fitGrace && !s.desk.locked():
-			return err, true
+			return err
 		}
 	}
+}
+
+// add opens a panel over sc, unless the cover is to go.
+func (s *shown) add(sc screen) (panel, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.over {
+		return nil, context.Canceled
+	}
+	p, err := s.desk.open(sc)
+	if err == nil {
+		s.open = append(s.open, p)
+	}
+	return p, err
+}
+
+func (s *shown) close(panels []panel) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range panels {
+		p.close()
+	}
+	s.open = slices.DeleteFunc(s.open, func(p panel) bool { return slices.Contains(panels, p) })
+}
+
+// closeAll closes every panel, and keeps more from opening.
+func (s *shown) closeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.over = true
+	for _, p := range s.open {
+		p.close()
+	}
+	s.open = nil
 }
 
 // fit covers the displays that have no cover yet, and takes the covers of
@@ -233,7 +400,7 @@ func (s *shown) fit(ctx context.Context) error {
 		if slices.Contains(screens, sc) {
 			continue
 		}
-		p, err := s.desk.open(sc)
+		p, err := s.add(sc)
 		if err != nil {
 			s.drop(ctx, fresh)
 			return err
@@ -249,9 +416,7 @@ func (s *shown) fit(ctx context.Context) error {
 	for _, p := range fresh {
 		p.darken(s.text)
 	}
-	for _, p := range stale {
-		p.close()
-	}
+	s.close(stale)
 	s.screens, s.panels = screens, append(panels, fresh...)
 	if len(stale) > 0 {
 		_ = s.desk.exclude(ctx, s.panels) // it left these out already
@@ -289,22 +454,18 @@ func (s *shown) prove(ctx context.Context, fresh []panel) error {
 }
 
 func (s *shown) drop(ctx context.Context, fresh []panel) {
-	for _, p := range fresh {
-		p.close()
-	}
 	if len(fresh) > 0 {
+		s.close(fresh)
 		_ = s.desk.exclude(ctx, s.panels)
 	}
 }
 
-// clear takes every panel away.
+// clear takes the panels away for as long as the lock screen is up.
 func (s *shown) clear() {
 	if len(s.panels) == 0 {
 		return
 	}
-	for _, p := range s.panels {
-		p.close()
-	}
+	s.close(s.panels)
 	s.screens, s.panels = nil, nil
-	_ = s.desk.exclude(context.Background(), nil)
+	_ = s.desk.exclude(s.ctx, nil)
 }

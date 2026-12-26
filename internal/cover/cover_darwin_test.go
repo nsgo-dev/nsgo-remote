@@ -4,7 +4,10 @@ package cover
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -26,9 +29,77 @@ func TestMain(m *testing.M) {
 		for !macos.EventLoopRunning() {
 			time.Sleep(10 * time.Millisecond)
 		}
+		if os.Getenv(stuckEnv) != "" {
+			stuckCover()
+		}
 		os.Exit(m.Run())
 	}()
 	macos.RunEventLoop()
+}
+
+const stuckEnv = "NSGO_REMOTE_STUCK_COVER"
+
+// smallArea is a corner of the main display, for a cover that leaves the rest
+// alone.
+func smallArea() *screen {
+	const width, height = 200, 120
+	id := macos.CGMainDisplayID()
+	return &screen{id: id, x: macos.CGDisplayBounds(id).Size.Width - width, width: width, height: height}
+}
+
+// stuckCover shows a small cover, has the main thread stop answering and hides
+// it, which ends the process with status 7.
+func stuckCover() {
+	stuckAfter = 300 * time.Millisecond
+	c := &Cover{desk: &mac{area: smallArea()}, text: English}
+	c.OnStuck(func() { macos.ExitNow(7) })
+	hide, err := c.Show(context.Background(), func(error) {})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	go func() { _ = macos.OnMain(func() { time.Sleep(time.Minute) }) }()
+	time.Sleep(50 * time.Millisecond)
+	if !cgEventTapIsEnabled(tapPort.Load()) {
+		fmt.Fprintln(os.Stderr, "the lift key is not watched while the main thread is stuck")
+		os.Exit(1)
+	}
+	hide()
+	os.Exit(0)
+}
+
+// TestMacOSStuckCover shows on this Mac that a cover goes with its process
+// when the main thread no longer answers: a small one, for under a second.
+func TestMacOSStuckCover(t *testing.T) {
+	mayCapture(t)
+	cmd := exec.CommandContext(t.Context(), os.Args[0])
+	cmd.Env = append(os.Environ(), stuckEnv+"=1")
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
+		t.Fatalf("the process with the stuck cover ended with %v: %s", err, out)
+	}
+	t.Logf("the process ended after %v", time.Since(start).Round(time.Millisecond))
+}
+
+// mayCapture skips a test that needs to show a window and capture it, and
+// never asks for the permission.
+func mayCapture(t *testing.T) {
+	t.Helper()
+	if os.Getenv("NSGO_REMOTE_MACOS") == "" {
+		t.Skip("set NSGO_REMOTE_MACOS=1 to show a small window on this Mac")
+	}
+	if err := macos.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var allowed func() bool
+	if err := macos.Bind(macos.CoreGraphics, map[string]any{"CGPreflightScreenCaptureAccess": &allowed}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !allowed() || macos.ScreenLocked() {
+		t.Skip("this process may not capture the screen, or the screen is locked")
+	}
 }
 
 func TestMarked(t *testing.T) {
@@ -54,25 +125,13 @@ func TestMarked(t *testing.T) {
 // the cover out: a small one in a corner, for about a second, not over the
 // displays. It never asks for the permission to capture.
 func TestMacOSSmallCover(t *testing.T) {
-	if os.Getenv("NSGO_REMOTE_MACOS") == "" {
-		t.Skip("set NSGO_REMOTE_MACOS=1 to show a small window on this Mac")
-	}
-	if err := macos.Load(); err != nil {
-		t.Fatal(err)
-	}
-	var allowed func() bool
-	if err := macos.Bind(macos.CoreGraphics, map[string]any{"CGPreflightScreenCaptureAccess": &allowed}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !allowed() || macos.ScreenLocked() {
-		t.Skip("this process may not capture the screen, or the screen is locked")
-	}
+	mayCapture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	main := macos.CGMainDisplayID()
 	bounds := macos.CGDisplayBounds(main)
-	const width, height = 200, 120
-	m := &mac{area: &screen{id: main, x: bounds.Size.Width - width, y: 0, width: width, height: height}}
+	m := &mac{area: smallArea()}
+	width, height := m.area.width, m.area.height
 	if err := m.ready(); err != nil {
 		t.Fatal(err)
 	}

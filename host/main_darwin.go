@@ -3,6 +3,10 @@
 package host
 
 import (
+	"fmt"
+	"os"
+
+	"github.com/nsgo-dev/nsgo-remote/internal/cover"
 	"github.com/nsgo-dev/nsgo-remote/internal/macos"
 )
 
@@ -13,6 +17,10 @@ func runMainThread(fn func()) {
 		fn()
 		return
 	}
+	cover.Shared().OnStuck(func() {
+		fmt.Fprintln(os.Stderr, "nsgo-remote: the privacy screen does not go away, so this program ends")
+		macos.ExitNow(1)
+	})
 	macos.StartEventLoop()
 	go func() {
 		defer macos.StopEventLoop()

@@ -59,7 +59,7 @@ func backends() (server.Config, display.Backend, error) {
 		// A clipboard out of reach leaves the session without one.
 		Clipboard:     clipboardOrNil(sysclip.New()),
 		Audio:         audioOrNil(audio.New()),
-		PrivacyScreen: cover.New(),
+		PrivacyScreen: cover.Shared(),
 	}, modes, nil
 }
 

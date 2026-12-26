@@ -47,7 +47,7 @@ NSGo Media owns the FFmpeg binding, the libraries' builds and their packaging.
 **Displays**
 
 - Write a display's old mode to the journal before changing it, and a virtual display before adding it, so even a killed server restores them.
-- Darken a display only once a capture is proven to leave the cover out, and never put up one that nobody at the computer could lift.
+- Darken a display only once a capture is proven to leave the cover out, and never put up one that nobody at the computer could lift: the lift key is watched on a thread of its own, and a cover that does not go ends the process that shows it.
 - Let only the controlling session change a display's mode, cover the displays, inject input or write to the server's clipboard and files.
 
 **Latency**

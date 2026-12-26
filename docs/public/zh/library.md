@@ -54,6 +54,7 @@ func remoteView() client.SessionView {
 | `DropDir`、`TempDir`、`AdjustFile` | 自定义接收文件目录、剪贴板临时目录，以及文件写入后的权限/属主调整回调。 |
 | `SendSAS` | 自定义处理客户端的 Ctrl+Alt+Del（`SendSAS`）请求，替代平台默认注入器。 |
 | `PrivacyText` | 隐私屏在服务端显示器上显示的文字。不使用 NSGo 的程序要在 `host.RunMain` 里运行服务端，macOS 才能显示隐私屏。 |
+| `OnPrivacyStuck` | 隐私屏该消失却在数秒后仍在（应用的主线程卡住）时调用：此时只有结束进程才能让显示器恢复，`host.RunMain` 会自动这样做。 |
 | `Platform` | 替换系统默认的采集、编码、输入注入、光标和显示模式后端。 |
 | `OnChange`、`OnError`、`OnDisplayError`、`OnTransfer` | 宿主状态变更、会话错误、显示跟随失败与文件传输进度的回调。 |
 

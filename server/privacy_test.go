@@ -16,16 +16,14 @@ type privacyScreen struct {
 	ended func(error)
 }
 
-func (p *privacyScreen) Show(_ context.Context, ended func(error)) error {
+func (p *privacyScreen) Show(_ context.Context, ended func(error)) (func(), error) {
 	if p.fail != nil {
-		return p.fail
+		return nil, p.fail
 	}
 	p.ended = ended
 	p.calls <- "show"
-	return nil
+	return func() { p.calls <- "hide" }, nil
 }
-
-func (p *privacyScreen) Hide() { p.calls <- "hide" }
 
 // privately connects a client to a server with screen, and returns what the
 // client hears.

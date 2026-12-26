@@ -25,6 +25,18 @@ type fakeDesk struct {
 	noExclude  error
 	excludable func(p *fakePanel) bool // whether captures leave p out once asked
 	opened     int
+	stuck      chan struct{} // while set, the main thread does nothing until it closes
+	slow       time.Duration // how long exclude takes, whatever its context
+}
+
+// onMain waits as a call on the main thread does.
+func (d *fakeDesk) onMain() {
+	d.mu.Lock()
+	stuck := d.stuck
+	d.mu.Unlock()
+	if stuck != nil {
+		<-stuck
+	}
 }
 
 type fakePanel struct {
@@ -35,12 +47,18 @@ type fakePanel struct {
 
 func (d *fakeDesk) set(f func()) { d.mu.Lock(); defer d.mu.Unlock(); f() }
 
-func (d *fakeDesk) ready() error      { return d.notReady }
-func (d *fakeDesk) locked() bool      { d.mu.Lock(); defer d.mu.Unlock(); return d.isLocked }
-func (d *fakeDesk) held() bool        { d.mu.Lock(); defer d.mu.Unlock(); return d.isHeld }
-func (d *fakeDesk) screens() []screen { d.mu.Lock(); defer d.mu.Unlock(); return slices.Clone(d.list) }
+func (d *fakeDesk) ready() error { return d.notReady }
+func (d *fakeDesk) locked() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.isLocked }
+func (d *fakeDesk) held() bool   { d.mu.Lock(); defer d.mu.Unlock(); return d.isHeld }
+func (d *fakeDesk) screens() []screen {
+	d.onMain()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.list)
+}
 
 func (d *fakeDesk) open(s screen) (panel, error) {
+	d.onMain()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	p := &fakePanel{desk: d, screen: s}
@@ -50,6 +68,10 @@ func (d *fakeDesk) open(s screen) (panel, error) {
 }
 
 func (d *fakeDesk) exclude(_ context.Context, ps []panel) error {
+	d.mu.Lock()
+	slow := d.slow
+	d.mu.Unlock()
+	time.Sleep(slow)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.noExclude != nil && len(ps) > 0 {
@@ -75,9 +97,10 @@ func (p *fakePanel) seen(context.Context) (bool, error) {
 	return !slices.Contains(p.desk.excluded, panel(p)) || p.desk.excludable != nil && !p.desk.excludable(p), nil
 }
 
-func (p *fakePanel) darken(t Text) { p.desk.set(func() { p.dark = t }) }
-func (p *fakePanel) raise()        {}
+func (p *fakePanel) darken(t Text) { p.desk.onMain(); p.desk.set(func() { p.dark = t }) }
+func (p *fakePanel) raise()        { p.desk.onMain() }
 func (p *fakePanel) close() {
+	p.desk.onMain()
 	p.desk.set(func() { p.desk.up = slices.DeleteFunc(p.desk.up, func(o *fakePanel) bool { return o == p }) })
 }
 
@@ -107,66 +130,217 @@ func (d *fakeDesk) want(t *testing.T, ids ...uint32) {
 
 func display(id uint32) screen { return screen{id: id, x: float64(id) * 100, width: 100, height: 60} }
 
-// run runs f with a cover of a desk with displays 1 and 2.
+// run runs f with a cover of a desk with displays 1 and 2, which f hides.
 func run(t *testing.T, f func(t *testing.T, d *fakeDesk, c *Cover, ended chan error)) {
 	synctest.Test(t, func(t *testing.T) {
 		d := &fakeDesk{list: []screen{display(1), display(2)}}
 		c := &Cover{desk: d, text: English}
 		f(t, d, c, make(chan error, 1))
-		c.Hide()
+		time.Sleep(time.Second)
 		if len(d.up) > 0 || len(d.excluded) > 0 || d.watching != 0 {
 			t.Errorf("left behind: %d panels, %d left out, %d watching", len(d.up), len(d.excluded), d.watching)
 		}
 	})
 }
 
-func show(t *testing.T, c *Cover, ended chan error) {
+func show(t *testing.T, c *Cover, ended chan error) (hide func()) {
 	t.Helper()
-	if err := c.Show(t.Context(), func(err error) { ended <- err }); err != nil {
+	hide, err := c.Show(t.Context(), func(err error) { ended <- err })
+	if err != nil {
 		t.Fatal(err)
 	}
+	return hide
+}
+
+// press holds the lift key at the computer.
+func (d *fakeDesk) press(for_ time.Duration) {
+	d.set(func() { d.isHeld = true })
+	time.Sleep(for_)
+	d.set(func() { d.isHeld = false })
 }
 
 func TestShowAndHide(t *testing.T) {
 	run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
-		show(t, c, ended)
+		hide := show(t, c, ended)
 		d.want(t, 1, 2)
 		time.Sleep(time.Minute)
 		d.want(t, 1, 2)
 		if d.opened != 2 {
 			t.Errorf("%d panels were made for two displays", d.opened)
 		}
-		c.Hide()
+		hide()
 		d.want(t)
 		time.Sleep(time.Second)
 		if len(ended) > 0 {
 			t.Error("a cover that was hidden said it ended")
 		}
-		show(t, c, ended)
+		again := show(t, c, ended)
+		hide() // of a cover that is gone
 		d.want(t, 1, 2)
+		again()
 	})
 }
 
 func TestLift(t *testing.T) {
 	run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
 		show(t, c, ended)
-		press := func(for_ time.Duration) {
-			d.set(func() { d.isHeld = true })
-			time.Sleep(for_)
-			d.set(func() { d.isHeld = false })
+		for range 2 {
+			d.press(time.Second)
 			time.Sleep(time.Second)
 		}
-		press(time.Second)
-		press(time.Second)
 		d.want(t, 1, 2)
-		press(2 * time.Second)
+		d.press(liftAfter + 2*tick)
 		d.want(t)
 		if err := <-ended; err != nil {
 			t.Errorf("a lifted cover ended with %v", err)
 		}
-		show(t, c, ended) // asked for again
+		hide := show(t, c, ended) // asked for again
 		d.want(t, 1, 2)
+		hide()
 	})
+}
+
+// TestLiftWhileBusy lifts a cover while a new display's waits for the captures,
+// and one that is not up yet.
+func TestLiftWhileBusy(t *testing.T) {
+	run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
+		show(t, c, ended)
+		d.set(func() { d.slow = 10 * time.Second; d.list = append(d.list, display(3)) })
+		time.Sleep(time.Second)
+		d.press(liftAfter + 2*tick)
+		if n := len(d.up); n > 0 {
+			t.Errorf("%d panels are up after the key was held", n)
+		}
+		if err := <-ended; err != nil {
+			t.Errorf("a lifted cover ended with %v", err)
+		}
+		d.set(func() { d.slow = 5 * time.Second })
+		time.Sleep(20 * time.Second)
+
+		go func() {
+			time.Sleep(time.Second)
+			d.press(2 * time.Second)
+		}()
+		show(t, c, ended)
+		if err := <-ended; err != nil {
+			t.Errorf("a cover lifted before it was up ended with %v", err)
+		}
+		time.Sleep(20 * time.Second)
+		if d.opened != 6 {
+			t.Errorf("%d panels were made, want 3 and 3", d.opened)
+		}
+	})
+}
+
+// TestSeveralRequests has two sessions ask for the cover: it stays until both
+// hid it, in either order, and both hear of its end.
+func TestSeveralRequests(t *testing.T) {
+	for _, first := range []int{0, 1} {
+		run(t, func(t *testing.T, d *fakeDesk, c *Cover, _ chan error) {
+			ended := []chan error{make(chan error, 1), make(chan error, 1)}
+			hide := []func(){show(t, c, ended[0]), show(t, c, ended[1])}
+			if d.opened != 2 || d.watching != 1 {
+				t.Errorf("%d panels and %d watches for two requests of one cover", d.opened, d.watching)
+			}
+			hide[first]()
+			time.Sleep(time.Second)
+			d.want(t, 1, 2)
+			hide[first]() // again, as its end does
+			d.want(t, 1, 2)
+			hide[1-first]()
+			d.want(t)
+
+			hide[0], hide[1] = show(t, c, ended[0]), show(t, c, ended[1])
+			d.press(2 * time.Second)
+			d.want(t)
+			for i := range ended {
+				if err := <-ended[i]; err != nil {
+					t.Errorf("request %d ended with %v", i, err)
+				}
+			}
+			// One asks again; the other's end leaves that alone.
+			hide[1-first] = show(t, c, ended[1-first])
+			hide[first]()
+			time.Sleep(time.Second)
+			d.want(t, 1, 2)
+			hide[1-first]()
+			d.want(t)
+			if len(ended[0])+len(ended[1]) > 0 {
+				t.Error("a hidden cover said it ended")
+			}
+		})
+	}
+	run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
+		// The first gives up while the cover is on its way up for both.
+		d.slow = time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		gaveUp := make(chan error)
+		go func() {
+			_, err := c.Show(ctx, func(error) { t.Error("a request given up heard of the end") })
+			gaveUp <- err
+		}()
+		synctest.Wait()
+		hide := show(t, c, ended)
+		if err := <-gaveUp; !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the request given up ended with %v", err)
+		}
+		d.want(t, 1, 2)
+		hide()
+		time.Sleep(time.Second)
+	})
+}
+
+// TestStuck has the main thread stop answering: the cover's owner hears of it,
+// so that the process can end.
+func TestStuck(t *testing.T) {
+	for _, how := range []string{"lifted", "hidden", "locked", "going up"} {
+		t.Run(how, func(t *testing.T) {
+			run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
+				var stuck int
+				c.OnStuck(func() { d.set(func() { stuck++ }) })
+				release := make(chan struct{})
+				freeze := func() { d.set(func() { d.stuck = release }) }
+				hide := func() {}
+				if how == "going up" {
+					freeze()
+					go show(t, c, ended)
+				} else {
+					hide = show(t, c, ended)
+					freeze()
+				}
+				if how == "locked" {
+					d.set(func() { d.isLocked = true })
+					time.Sleep(time.Second)
+					d.set(func() { d.isLocked = false })
+				}
+				time.Sleep(time.Minute)
+				if stuck != 0 {
+					t.Error("stuck before the cover was to go")
+				}
+				start := time.Now()
+				if how == "hidden" {
+					hide()
+				} else {
+					d.press(2 * time.Second)
+					if err := <-ended; !errors.Is(err, errStuck) {
+						t.Errorf("the cover ended with %v, want %v", err, errStuck)
+					}
+				}
+				synctest.Wait()
+				if took := time.Since(start); stuck != 1 || took > liftAfter+2*tick+stuckAfter {
+					t.Errorf("heard %d times that it is stuck, after %v", stuck, took)
+				}
+				if _, err := c.Show(t.Context(), nil); !errors.Is(err, errStuck) {
+					t.Errorf("a cover beside a stuck one: %v", err)
+				}
+				close(release)
+				time.Sleep(time.Second)
+				d.set(func() { d.stuck = nil })
+				show(t, c, ended)() // as before
+			})
+		})
+	}
 }
 
 func TestNotPossible(t *testing.T) {
@@ -180,7 +354,7 @@ func TestNotPossible(t *testing.T) {
 		t.Run(strings.ReplaceAll(name, " ", "_"), func(t *testing.T) {
 			run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
 				set(d)
-				if err := c.Show(t.Context(), func(err error) { ended <- err }); err == nil {
+				if _, err := c.Show(t.Context(), func(err error) { ended <- err }); err == nil {
 					t.Error("the cover went up")
 				}
 				d.want(t)
@@ -195,7 +369,7 @@ func TestNotPossible(t *testing.T) {
 
 func TestDisplaysChange(t *testing.T) {
 	run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
-		show(t, c, ended)
+		defer show(t, c, ended)()
 		d.set(func() { d.list = append(d.list, display(3)) })
 		time.Sleep(time.Second)
 		d.want(t, 1, 2, 3)
@@ -241,7 +415,7 @@ func TestNewDisplayShowsTheCover(t *testing.T) {
 func TestDisplayThatTakesAWhile(t *testing.T) {
 	for _, wait := range []time.Duration{3 * time.Second, time.Minute} {
 		run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
-			show(t, c, ended)
+			defer show(t, c, ended)()
 			failed := errors.New("not listed")
 			d.set(func() { d.noExclude = failed; d.list = append(d.list, display(3)) })
 			time.Sleep(2 * time.Second)
@@ -264,7 +438,7 @@ func TestDisplayThatTakesAWhile(t *testing.T) {
 func TestLockScreen(t *testing.T) {
 	run(t, func(t *testing.T, d *fakeDesk, c *Cover, ended chan error) {
 		d.isLocked = true
-		show(t, c, ended)
+		defer show(t, c, ended)()
 		time.Sleep(time.Minute)
 		d.want(t)
 		d.set(func() { d.isLocked = false })
