@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/server"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 // hostClipboard is a server's clipboard in memory.
@@ -339,4 +341,69 @@ func TestClipboardModes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestClipboardByHand connects an app that keeps the clipboards apart: it
+// hears what is copied at the server, without files, a view leaves its own
+// clipboard alone, and only SendClipboard sends anything.
+func TestClipboardByHand(t *testing.T) {
+	clip := &hostClipboard{}
+	srv := server.New(server.Config{
+		Capturer: idleCapturer{}, Encoders: h264Encoders{}, Injector: nopInjector{}, Display: nopDisplay{}, Clipboard: clip,
+		Files: &server.Files{
+			DropDir: func() (string, error) { return t.TempDir(), nil },
+			TempDir: func() (string, error) { return t.TempDir(), nil },
+		},
+	})
+	a, b := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Serve(ctx, b)
+	heard := make(chan ClipboardContent, 8)
+	s, err := Connect(a, Config{
+		Decoders: h264Decoders{}, Width: 100, Height: 100, Scale: 1,
+		OnClipboard: func(c ClipboardContent) { heard <- c },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var scope *core.Scope
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		scope = cx
+		return View{Session: s, Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}}
+	}, nsgotest.Size(100, 100), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Post(func() { scope.SetClipboard("kept here") })
+
+	file := filepath.Join(t.TempDir(), "copied.txt")
+	if err := os.WriteFile(file, []byte("copied"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clip.set(server.ClipboardContent{Files: []string{file}})
+	time.Sleep(700 * time.Millisecond) // past the host's polls
+	clip.set(server.ClipboardContent{Text: "from host", PNG: []byte{1}})
+	select {
+	case c := <-heard:
+		if c.Text != "from host" || !slices.Equal(c.PNG, []byte{1}) {
+			t.Fatalf("the app heard %+v", c)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the app never heard what was copied")
+	}
+	for range 80 {
+		app.Advance(16 * time.Millisecond)
+	}
+	var here string
+	app.Post(func() { scope.ReadClipboard(func(text string) { here = text }) })
+	app.WaitUntil(2*time.Second, func() bool { return here != "" })
+	if here != "kept here" {
+		t.Errorf("the view put %q on this end's clipboard", here)
+	}
+	if w := clip.written(); len(w) > 0 {
+		t.Fatalf("the host got %+v before anyone sent it", w)
+	}
+	if err := s.SendClipboard(ClipboardContent{Text: "by hand"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the host to write", func() bool { w := clip.written(); return len(w) == 1 && w[0].Text == "by hand" })
 }

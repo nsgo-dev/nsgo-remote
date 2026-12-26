@@ -18,7 +18,7 @@ const clipboardPoll = 500 * time.Millisecond
 // the view lasts: it puts what the server sends on the clipboard and, on
 // desktops, sends what the clipboard takes. It runs on the UI goroutine.
 func syncClipboard(cx *core.Scope, s *Session) {
-	if !s.SyncsClipboard() {
+	if !s.SyncsClipboard() || s.cfg.OnClipboard != nil {
 		return
 	}
 	var (

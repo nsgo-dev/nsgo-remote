@@ -86,6 +86,14 @@ type Config struct {
 	Clipboard ClipboardMode
 	// NoClipboard leaves the clipboards apart, as ClipboardOff does.
 	NoClipboard bool
+	// OnClipboard, when set, hears what is copied at the server in place of
+	// this end's clipboard, which a view then neither writes nor reads: the
+	// app puts it there when its user asks, and sends this end's content with
+	// SendClipboard. A phone's clipboard, which other devices may share, is
+	// not replaced by every copy then. Copied files stay behind. It is called
+	// from the session's receive worker and must not block. Clipboard still
+	// says which way copies go.
+	OnClipboard func(ClipboardContent)
 	// ReceiveDir returns the folder files the server sends go into, beside
 	// what is there under names like "name (2).ext"; nil uses the user's
 	// downloads folder, which iOS and Android lack.

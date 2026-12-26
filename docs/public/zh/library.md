@@ -70,6 +70,7 @@ func remoteView() client.SessionView {
 | `Decoders`、`Codec` | 自定义解码器（`nil` 时使用 `MediaDecoders()`）及可选的强制编码名（如 `"hevc"`）。 |
 | `ReadOnly` | 响应式只读开关（连接前为真则在握手中声明只读；连接后可在可控制会话上动态切换本地只读）。 |
 | `Clipboard`、`NoClipboard` | 控制剪贴板同步方向（`ClipboardBoth`、`ClipboardClientToServer`、`ClipboardServerToClient`、`ClipboardOff`）。 |
+| `OnClipboard` | 接收服务端复制的内容，并把本端剪贴板交由应用处理；应用用 `Session.SendClipboard` 发送本端内容。 |
 | `NoAudio`、`Muted` | 禁用音频协商，或响应式控制静音。 |
 | `ReceiveDir`、`NoReceiveFiles` | 指定服务端发来文件的保存目录（桌面端默认为下载目录）。 |
 | `OneFingerScrolls` | 在触摸屏上，让单指拖动改为滚动（画面放大时改为移动画面），而不是按住左键；按住不动则右键单击。 |

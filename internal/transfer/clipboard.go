@@ -54,6 +54,8 @@ type ClipboardOptions struct {
 	// NoSend keeps this end's clipboard from the other end, and NoReceive
 	// the other's from this end, refusing its clipboard files.
 	NoSend, NoReceive bool
+	// NoFiles refuses the other end's clipboard files alone.
+	NoFiles bool
 }
 
 // ClipboardSync keeps this end's clipboard and the other's in step: it
@@ -81,7 +83,7 @@ func NewClipboardSync(m *Manager, opts ClipboardOptions) *ClipboardSync {
 	ctx, stop := context.WithCancel(context.Background())
 	s := &ClipboardSync{m: m, conn: m.conn, opts: opts, wake: make(chan struct{}, 1), stop: stop, done: make(chan struct{}), ctx: ctx}
 	m.mu.Lock()
-	if opts.NoReceive {
+	if opts.NoReceive || opts.NoFiles {
 		m.refuseClipboard = true
 	} else {
 		m.clipboardFiles = s.applyFiles

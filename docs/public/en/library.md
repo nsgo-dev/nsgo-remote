@@ -70,6 +70,7 @@ Runtime methods include `State()`, `Sessions()`, `EndSession()`, `EndSessionByID
 | `Decoders`, `Codec` | Custom decoders (`nil` uses `MediaDecoders()`) and optional forced codec name (e.g. `"hevc"`). |
 | `ReadOnly` | Reactive getter toggling read-only mode (before connecting, announces read-only in the handshake; while connected, toggles local read-only). |
 | `Clipboard`, `NoClipboard` | Controls clipboard direction (`ClipboardBoth`, `ClipboardClientToServer`, `ClipboardServerToClient`, `ClipboardOff`). |
+| `OnClipboard` | Hears what is copied at the server and leaves this end's clipboard to the app, which sends its own with `Session.SendClipboard`. |
 | `NoAudio`, `Muted` | Disables audio negotiation or mutes playback reactively. |
 | `ReceiveDir`, `NoReceiveFiles` | Sets where server-sent files are saved (defaults to Downloads on desktop). |
 | `OneFingerScrolls` | On a touch screen, makes a one-finger drag scroll, or move a zoomed picture, instead of holding the left button, and a finger held still right-click. |
