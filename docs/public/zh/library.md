@@ -73,6 +73,7 @@ func remoteView() client.SessionView {
 | `NoAudio`、`Muted` | 禁用音频协商，或响应式控制静音。 |
 | `ReceiveDir`、`NoReceiveFiles` | 指定服务端发来文件的保存目录（桌面端默认为下载目录）。 |
 | `OneFingerScrolls` | 在触摸屏上，让单指拖动改为滚动（画面放大时改为移动画面），而不是按住左键；按住不动则右键单击。 |
+| `Trackpad` | 把触摸屏当作触控板：单指移动服务端的指针，轻点在指针处单击，先按住不动再移动则拖拽，双指在指针处滚动或右键单击。 |
 | `PictureScale`、`InvertScroll` | 相对于视图大小缩放请求的分辨率，或反转滚轮方向。 |
 | `PrivacyScreen`、`OnPrivacy` | 为 true 时遮住服务端自己的显示器，并得知是否已遮住，或有人在那台电脑上长按 Esc 取消了遮挡。目前只有 macOS 服务端支持。 |
 | `ShowStats`、`Overlay`、`Shortcuts` | 控制统计浮层显隐、在画面上方渲染自定义节点，以及保留给宿主应用的快捷键。 |

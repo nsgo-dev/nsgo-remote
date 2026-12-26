@@ -110,6 +110,9 @@ type SessionView struct {
 	// scroll, or move a zoomed picture, rather than hold the left button,
 	// and a finger held still right-click, as View.OneFingerScrolls.
 	OneFingerScrolls func() bool
+	// Trackpad, when set and returning true, makes the view a trackpad for
+	// fingers, as View's does.
+	Trackpad func() bool
 	// Clipboard says which way the session keeps this end's clipboard and
 	// the server's in step; both ways by default.
 	Clipboard ClipboardMode
@@ -435,6 +438,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						PictureScale:     v.PictureScale,
 						InvertScroll:     v.InvertScroll,
 						OneFingerScrolls: v.OneFingerScrolls,
+						Trackpad:         v.Trackpad,
 						ReadOnly:         v.ReadOnly,
 						Shortcuts:        v.Shortcuts,
 						TestID:           "session",

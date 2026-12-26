@@ -3,5 +3,6 @@
 - Add NSGo Remote, an app for Windows, macOS, Linux and iOS that connects to saved servers. (#43, #44, #46, #62 by @oneo-me)
 - Share a computer from the app's settings, and keep it shared from the tray. (#46 by @oneo-me)
 - Scroll with one finger and right-click by holding it, with `OneFingerScrolls` on a client view. (#88 by @houko)
+- Use a touch screen as a trackpad for the server's pointer, with `Trackpad` on a client view. (#112 by @houko)
 - Keep the picture sharp on a slow link, at fewer frames a second, with `PreferSharp` on a client view. (#109 by @houko)
 - Embed a server or client session in an NSGo app with the `host` and `client` packages. (#30, #51, #54 by @oneo-me)
