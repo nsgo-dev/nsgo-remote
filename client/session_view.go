@@ -137,6 +137,10 @@ type SessionView struct {
 	// Muted, when set and returning true, silences the sound while the
 	// session lasts, as the session's SetMuted does.
 	Muted func() bool
+	// PreferSharp, when set and returning true, has the server keep the
+	// picture sharp on a link that falls behind, as the session's PreferSharp
+	// does.
+	PreferSharp func() bool
 	// ReadOnly, when set and returning true, runs the session read-only:
 	// when true before connecting, the handshake announces CapReadOnly; while
 	// connected on a controllable session, it toggles local read-only mode.
@@ -394,6 +398,10 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 					s := session.GetUntracked()
 					if v.Muted != nil {
 						cx.Effect(func() { s.SetMuted(v.Muted()) })
+					}
+					if v.PreferSharp != nil && s.CanPreferSharp() {
+						// A session that is ending needs no answer.
+						cx.Effect(func() { _ = s.PreferSharp(v.PreferSharp()) })
 					}
 					view := View{
 						Session:          s,

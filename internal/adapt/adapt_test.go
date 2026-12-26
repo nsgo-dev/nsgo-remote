@@ -404,3 +404,44 @@ func TestThrottledLink(t *testing.T) {
 		t.Errorf("median latency %v without adapting; the simulated link is too fast to test", pct(lat, 50))
 	}
 }
+
+// A sharp controller lowers the frame rate alone, and one that turns sharp on
+// a busy link trades the bit rate it lowered for frames.
+func TestSharpKeepsTheBitRate(t *testing.T) {
+	dropping := wire.Stats{Pictures: 5, Dropped: 10, Bytes: 5 << 10}
+	k := newClock(t, 8*mbps)
+	k.c.SetSharp(true)
+	for range 80 {
+		k.window(dropping)
+		if k.c.BitRate() != 8*mbps {
+			t.Fatalf("bit rate %d while sharp, want full", k.c.BitRate())
+		}
+	}
+	if k.c.FPS() != 5 {
+		t.Errorf("%g fps on a link that stays full, want the least, 5", k.c.FPS())
+	}
+	for range 80 {
+		k.window(clear)
+	}
+	if k.c.FPS() != 60 {
+		t.Errorf("%g fps on a clear link, want 60", k.c.FPS())
+	}
+
+	k = newClock(t, 8*mbps)
+	k.window(clear)
+	k.window(dropping)
+	if k.c.BitRate() == 8*mbps || k.c.FPS() != 60 {
+		t.Fatalf("%d bps at %g fps, want a lower bit rate", k.c.BitRate(), k.c.FPS())
+	}
+	k.c.SetSharp(true)
+	if k.c.BitRate() != 8*mbps || k.c.FPS() != 30 {
+		t.Errorf("%d bps at %g fps once sharp, want full at 30", k.c.BitRate(), k.c.FPS())
+	}
+	k.c.SetSharp(false)
+	for range 80 {
+		k.window(dropping)
+	}
+	if k.c.BitRate() != int(8*mbps*floor) {
+		t.Errorf("bit rate %d, want the floor once no longer sharp", k.c.BitRate())
+	}
+}

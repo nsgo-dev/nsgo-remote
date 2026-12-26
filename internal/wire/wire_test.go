@@ -72,6 +72,7 @@ func everyMessage() []Message {
 		}, Shown: AllDisplays},
 		&DisplayList{Displays: []DisplayInfo{}, Shown: ""},
 		&SelectDisplay{ID: "HDMI-A-1"},
+		&PreferSharp{On: true},
 		&Audio{Time: 1_234_567_890, Data: []byte{0xfc, 0xff, 0xfe}},
 		&Audio{Time: -1, Data: []byte{}},
 	}
