@@ -445,3 +445,45 @@ func TestSharpKeepsTheBitRate(t *testing.T) {
 		t.Errorf("bit rate %d, want the floor once no longer sharp", k.c.BitRate())
 	}
 }
+
+// A saving controller stays at a part of what a clear link would take, gives
+// way to a busy one below that, and rises again once it no longer saves.
+func TestSavingStaysLow(t *testing.T) {
+	dropping := wire.Stats{Pictures: 5, Dropped: 10, Bytes: 5 << 10}
+	low := int(8 * mbps * savingFrac)
+	k := newClock(t, 8*mbps)
+	k.c.SetSaving(true)
+	for range 80 {
+		k.window(clear)
+	}
+	if k.c.BitRate() != low || k.c.FPS() != 20 {
+		t.Fatalf("%d bps at %g fps while saving, want %d at 20", k.c.BitRate(), k.c.FPS(), low)
+	}
+	for range 80 {
+		k.window(dropping)
+	}
+	if k.c.BitRate() != int(8*mbps*floor) || k.c.FPS() != 5 {
+		t.Errorf("%d bps at %g fps on a link that stays full, want the least of both", k.c.BitRate(), k.c.FPS())
+	}
+	for range 80 {
+		k.window(clear)
+	}
+	if k.c.BitRate() != low || k.c.FPS() != 20 {
+		t.Errorf("%d bps at %g fps on a clear link again, want %d at 20", k.c.BitRate(), k.c.FPS(), low)
+	}
+	k.c.SetSharp(true)
+	if k.c.BitRate() != 8*mbps || k.c.FPS() != 10 {
+		t.Errorf("%d bps at %g fps, saving and sharp, want full at 10", k.c.BitRate(), k.c.FPS())
+	}
+	k.c.SetSharp(false)
+	if k.c.BitRate() != low {
+		t.Errorf("%d bps once no longer sharp, want %d", k.c.BitRate(), low)
+	}
+	k.c.SetSaving(false)
+	for range 80 {
+		k.window(clear)
+	}
+	if k.c.BitRate() != 8*mbps || k.c.FPS() != 60 {
+		t.Errorf("%d bps at %g fps once no longer saving, want all of it", k.c.BitRate(), k.c.FPS())
+	}
+}

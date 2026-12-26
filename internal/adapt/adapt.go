@@ -10,7 +10,8 @@
 // while the picture sends well below the link's rate, so it keeps lowering
 // while they stay full. Once the link has stayed clear for a while, it
 // raises the frame rate back a step at a time, then the bit rate. A sharp
-// controller lowers the frame rate alone.
+// controller lowers the frame rate alone. A saving one stays below a part of
+// both, whatever the link carries.
 package adapt
 
 import (
@@ -48,6 +49,14 @@ const (
 	// rttBase is how long a round trip counts toward the recent least, so a
 	// route that grows slower becomes the new normal.
 	rttBase = 10 * time.Second
+
+	// savingFrac is the most of the encoder's bit rate a saving controller
+	// sets and savingLevel its highest frame rate, 20 of 60, which together
+	// send about a ninth. One that is sharp too keeps the bit rate and goes
+	// no higher than savingSharpLevel, 10 of 60.
+	savingFrac       = 0.35
+	savingLevel      = 2
+	savingSharpLevel = 4
 )
 
 // divisors divide the nominal frame rate at each level of the cap: at 60
@@ -71,6 +80,8 @@ type Controller struct {
 	level int
 	// sharp keeps frac at 1.
 	sharp bool
+	// saving keeps frac and level within most and least.
+	saving bool
 
 	started  bool
 	last     wire.Stats // the counters as the window began
@@ -121,6 +132,37 @@ func (c *Controller) SetSharp(on bool) {
 			c.level++
 		}
 	}
+	c.bound()
+}
+
+// SetSaving keeps the stream at a part of the bit rate and frame rate also
+// while the link is clear, or lets it rise again as the link allows.
+func (c *Controller) SetSaving(on bool) {
+	c.saving = on
+	c.bound()
+}
+
+// most and least bound frac from above and level from below.
+func (c *Controller) most() float64 {
+	if c.saving && !c.sharp {
+		return savingFrac
+	}
+	return 1
+}
+
+func (c *Controller) least() int {
+	switch {
+	case !c.saving:
+		return 0
+	case c.sharp:
+		return savingSharpLevel
+	}
+	return savingLevel
+}
+
+func (c *Controller) bound() {
+	c.frac = min(c.frac, c.most())
+	c.level = max(c.level, c.least())
 }
 
 // BitRate is the bit rate to set, in bits per second, or zero when it
@@ -184,10 +226,10 @@ func (c *Controller) Update(now time.Time, st wire.Stats) (changed bool) {
 		return false
 	}
 	switch {
-	case c.level > 0:
+	case c.level > c.least():
 		c.level--
-	case c.max > 0 && c.frac < 1:
-		c.frac = min(1, c.frac*increase)
+	case c.max > 0 && c.frac < c.most():
+		c.frac = min(c.most(), c.frac*increase)
 	default:
 		return false
 	}

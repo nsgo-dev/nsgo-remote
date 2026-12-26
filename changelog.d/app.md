@@ -6,4 +6,5 @@
 - Use a touch screen as a trackpad for the server's pointer, with `Trackpad` on a client view. (#112 by @houko)
 - Keep the picture sharp on a slow link, at fewer frames a second, with `PreferSharp` on a client view. (#109 by @houko)
 - Read the last picture of a session, also after it ended, with `Session.Picture`. (#114 by @houko)
+- Take less data over a mobile connection, with `SaveData` on a client view. (#116 by @houko)
 - Embed a server or client session in an NSGo app with the `host` and `client` packages. (#30, #51, #54 by @oneo-me)

@@ -501,6 +501,7 @@ func (h *captureHub) encodeCodec(ac activeCodec, frame Frame, capturedAt time.Ti
 
 	if len(sessions) == 1 {
 		cs.ctrl.SetSharp(sessions[0].sharp.Load())
+		cs.ctrl.SetSaving(sessions[0].saving.Load())
 		cs.ctrl.Update(time.Now(), sessions[0].conn.Stats())
 		if b := cs.ctrl.BitRate(); cs.rate != nil && b != cs.bitRate {
 			if cs.rate.SetBitRate(b) == nil {

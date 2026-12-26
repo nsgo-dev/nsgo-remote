@@ -77,6 +77,7 @@ Runtime methods include `State()`, `Sessions()`, `EndSession()`, `EndSessionByID
 | `Trackpad` | Makes a touch screen a trackpad: one finger moves the server's pointer, a tap clicks where it is, a finger that first held still drags, and two scroll or right-click there. |
 | `PictureScale`, `InvertScroll` | Scales requested server resolution relative to the view, or inverts wheel direction. |
 | `PreferSharp` | On a link that falls behind, sends fewer pictures instead of blurrier ones. |
+| `SaveData` | Has the server send fewer and smaller pictures, also where the link would carry more. |
 | `PrivacyScreen`, `OnPrivacy` | Covers the server's own displays while true, and hears whether they are, or that somebody there lifted the cover by holding Esc. Only macOS servers have a cover. |
 | `ShowStats`, `Overlay`, `Shortcuts` | Toggles the statistics overlay, renders custom nodes above the picture, and reserves keyboard shortcuts for the host app. |
 | `Labels`, `Describe` | Overrides default English UI strings and error descriptions. |

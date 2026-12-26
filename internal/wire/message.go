@@ -196,6 +196,8 @@ func newMessage(t Type) Message {
 		return new(Audio)
 	case TypePreferSharp:
 		return new(PreferSharp)
+	case TypeSaveData:
+		return new(SaveData)
 	case TypePrivacyScreen:
 		return new(PrivacyScreen)
 	case TypePrivacyScreenState:

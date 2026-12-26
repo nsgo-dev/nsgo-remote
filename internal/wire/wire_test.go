@@ -73,6 +73,7 @@ func everyMessage() []Message {
 		&DisplayList{Displays: []DisplayInfo{}, Shown: ""},
 		&SelectDisplay{ID: "HDMI-A-1"},
 		&PreferSharp{On: true},
+		&SaveData{On: true},
 		&PrivacyScreen{On: true},
 		&PrivacyScreenState{State: PrivacyUnavailable, Reason: "no display"},
 		&Audio{Time: 1_234_567_890, Data: []byte{0xfc, 0xff, 0xfe}},
