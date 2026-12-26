@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/color"
@@ -540,17 +541,21 @@ func expectWheel(t *testing.T, ch <-chan wire.Message, dx, dy int32) {
 	}
 }
 
-func startViewWithPicture(t *testing.T, env core.Environment) (*nsgotest.App, *Session, *wirePeer) {
+func startViewWithPicture(t *testing.T, env core.Environment, set ...func(*View)) (*nsgotest.App, *Session, *wirePeer) {
 	t.Helper()
 	dec := &fakeDecoders{codecs: []string{"h264"}}
 	s, peer := connectPipe(t, dec, Config{Width: 400, Height: 200, Scale: 1})
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return View{
+		v := View{
 			Session: s,
 			TestID:  "remote",
 			Style:   core.Style{Width: core.Pt(400), Height: core.Pt(200)},
 		}
+		for _, f := range set {
+			f(&v)
+		}
+		return v
 	}, nsgotest.Size(400, 200), nsgotest.Environment(env))
 
 	// Picture 160x100 fits into 400x200 at x=[40, 360], y=[0, 200] (scale 2).
@@ -675,6 +680,66 @@ func TestViewTouchTapByPlatform(t *testing.T) {
 			expectPointer(t, peer.received, 80, 50, 0)
 			expectNoInput(t, peer.received, 50*time.Millisecond)
 		})
+	}
+}
+
+// TestViewTrackpad moves the server's pointer from where it is and clicks
+// there, wherever the finger is, and shows it large enough to follow.
+func TestViewTrackpad(t *testing.T) {
+	on := true
+	app, _, peer := startViewWithPicture(t, core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}, func(v *View) {
+		v.Trackpad = func() bool { return on }
+	})
+	peer.conn.Send(&wire.CursorShape{Width: 4, Height: 4, Pixels: bytes.Repeat([]byte{0, 0, 0, 255}, 16)})
+	peer.conn.Send(&wire.CursorPosition{X: 80, Y: 50, Visible: true})
+	// The hot spot is the image's corner: 80,50 of the picture is 200,100.
+	at := func(x, y, size core.Points) {
+		t.Helper()
+		app.WaitUntil(2*time.Second, func() bool {
+			app.Advance(16 * time.Millisecond)
+			c := app.FindMounted("id:remote-cursor")
+			return c.Frame.Origin == core.Point{X: x, Y: y} && c.Frame.Size == core.Size{Width: size, Height: size}
+		})
+	}
+	at(200, 100, padCursor)
+
+	f := app.Touch("id:remote", core.Point{X: 60, Y: 40})
+	f.Move(core.Point{X: 80, Y: 40})
+	expectPointer(t, peer.received, 90, 50, 0)
+	at(220, 100, padCursor) // before the server says so
+	f.Lift()
+	app.Touch("id:remote", core.Point{X: 300, Y: 180}).Lift()
+	expectPointer(t, peer.received, 90, 50, wire.ButtonLeft)
+	expectPointer(t, peer.received, 90, 50, 0)
+
+	// The pointer stops at the picture's edge.
+	f = app.Touch("id:remote", core.Point{X: 0, Y: 0})
+	f.Move(core.Point{X: 390, Y: 190})
+	expectPointer(t, peer.received, 159, 99, 0)
+	f.Lift()
+
+	// Moved at the computer, it starts from there.
+	peer.conn.Send(&wire.CursorPosition{X: 10, Y: 10, Visible: true})
+	app.Advance(padLead + 100*time.Millisecond)
+	at(60, 20, padCursor)
+
+	on = false
+	app.Touch("id:remote", core.Point{X: 200, Y: 100}).Lift()
+	expectPointer(t, peer.received, 80, 50, 0)
+	expectPointer(t, peer.received, 80, 50, wire.ButtonLeft)
+}
+
+func TestKeepInView(t *testing.T) {
+	box := core.Size{Width: 400, Height: 200}
+	pic := core.Bounds{Origin: core.Point{X: -100, Y: -50}, Size: core.Size{Width: 800, Height: 400}}
+	for _, c := range []struct{ at, want core.Point }{
+		{core.Point{X: 200, Y: 100}, core.Point{X: -100, Y: -50}},
+		{core.Point{X: 370, Y: 100}, core.Point{X: -150, Y: -50}},
+		{core.Point{X: 30, Y: 190}, core.Point{X: -50, Y: -80}},
+	} {
+		if got := keepInView(box, pic, c.at); got != c.want {
+			t.Errorf("the picture goes to %v for a pointer at %v, want %v", got, c.at, c.want)
+		}
 	}
 }
 

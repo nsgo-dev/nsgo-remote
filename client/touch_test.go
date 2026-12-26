@@ -16,6 +16,7 @@ type touchLog struct {
 	// oneScrolls and zoomedIn are what the view answers; hold is the wait it
 	// was asked for, nil once stopped.
 	oneScrolls, zoomedIn bool
+	onPad                bool
 	hold                 func()
 	at                   time.Duration
 }
@@ -31,6 +32,10 @@ func newTouchLog() *touchLog {
 		zoomEnd:    func() { l.add("zoomEnd") },
 		oneScrolls: func() bool { return l.oneScrolls },
 		zoomedIn:   func() bool { return l.zoomedIn },
+		onPad:      func() bool { return l.onPad },
+		slide:      func(dx, dy float64) { l.add("slide %.1f,%.1f", dx, dy) },
+		here:       func(b Buttons) { l.add("here %d", b) },
+		buzz:       func() { l.add("buzz") },
 		after: func(_ time.Duration, f func()) func() bool {
 			l.hold = f
 			return func() bool { l.hold = nil; return true }
@@ -216,4 +221,50 @@ func TestPlaceRectZoom(t *testing.T) {
 	if x, y, _ := mapPointer(core.Point{X: 200, Y: 100}, placeRect(box, 160, 100, z), 160, 100); x != 80 || y != 50 {
 		t.Errorf("zoomed pointer = (%d,%d), want (80,50)", x, y)
 	}
+}
+
+// On a trackpad nothing happens under the finger: it all does where the
+// pointer is.
+func TestTouchTrackpad(t *testing.T) {
+	l := newTouchLog()
+	l.onPad, l.oneScrolls = true, true
+	l.send(core.TouchStart, [3]float64{-1, 10, 20})
+	l.send(core.TouchMove, [3]float64{-1, 12, 20})
+	l.send(core.TouchEnd, [3]float64{-1, 12, 20})
+	l.take(t, "here 1", "here 0")
+
+	// A slow finger moves the pointer by less than itself, a fast one by more.
+	l.send(core.TouchStart, [3]float64{-1, 10, 20})
+	l.at = 100 * time.Millisecond
+	l.send(core.TouchMove, [3]float64{-1, 20, 20})
+	l.at = 200 * time.Millisecond
+	l.send(core.TouchMove, [3]float64{-1, 30, 20})
+	l.at = 210 * time.Millisecond
+	l.send(core.TouchMove, [3]float64{-1, 30, 0})
+	l.at = 220 * time.Millisecond
+	l.send(core.TouchEnd, [3]float64{-1, 30, 0})
+	l.take(t, "slide 10.0,0.0", "slide 6.2,0.0", "slide 0.0,-50.0")
+	if l.hold != nil {
+		t.Error("a finger that slid still waits to hold")
+	}
+
+	// Held still, it takes hold of what is under the pointer until it lifts.
+	l.send(core.TouchStart, [3]float64{-1, 10, 20})
+	l.hold()
+	l.at = 320 * time.Millisecond
+	l.send(core.TouchMove, [3]float64{-1, 20, 20})
+	l.send(core.TouchEnd, [3]float64{-1, 20, 20})
+	l.take(t, "here 1", "buzz", "slide 6.2,0.0", "here 0")
+
+	// Two fingers right-click and scroll where it is, and still zoom.
+	l.send(core.TouchStart, [3]float64{-1, 0, 0})
+	l.send(core.TouchStart, [3]float64{1, 0, 0}, [3]float64{-2, 100, 0})
+	l.send(core.TouchEnd, [3]float64{1, 0, 0}, [3]float64{-2, 100, 0})
+	l.send(core.TouchEnd, [3]float64{-1, 0, 0})
+	l.take(t, "here 2", "here 0")
+	l.send(core.TouchStart, [3]float64{-1, 0, 0})
+	l.send(core.TouchStart, [3]float64{1, 0, 0}, [3]float64{-2, 100, 0})
+	l.send(core.TouchMove, [3]float64{-1, 0, 50}, [3]float64{-2, 100, 50})
+	l.send(core.TouchEnd, [3]float64{-1, 0, 50}, [3]float64{-2, 100, 50})
+	l.take(t, "wheel 0,120")
 }

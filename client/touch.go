@@ -24,6 +24,9 @@ const (
 	// holdTime is how long a still finger right-clicks after, where one
 	// finger scrolls.
 	holdTime = 500 * time.Millisecond
+	// padSlop is touchSlop where a finger moves the pointer: small moves
+	// must reach it.
+	padSlop = 4.0
 )
 
 // touchState is what the fingers on the view are doing.
@@ -35,6 +38,8 @@ const (
 	touchDrag                 // one finger holding the left button
 	touchOneScroll            // one finger scrolling
 	touchPan                  // one finger moving the zoomed picture
+	touchSlide                // one finger moving the pointer, as on a trackpad
+	touchCarry                // the same with the left button held
 	touchTwo                  // two fingers down that have not moved
 	touchScroll               // two fingers scrolling
 	touchPinch                // two fingers zooming the view
@@ -56,6 +61,13 @@ type touchActions struct {
 	// oneScrolls reports whether one finger scrolls rather than drags, and
 	// zoomedIn whether a pinch zoomed the picture in.
 	oneScrolls, zoomedIn func() bool
+	// onPad reports whether the view is a trackpad: slide then moves the
+	// pointer by points of the view, and here holds the buttons where it is.
+	onPad func() bool
+	slide func(dx, dy float64)
+	here  func(buttons Buttons)
+	// buzz tells the finger that it holds the button now.
+	buzz func()
 	// after runs f once d passes, unless stopped first.
 	after func(d time.Duration, f func()) (stop func() bool)
 }
@@ -63,7 +75,9 @@ type touchActions struct {
 // touchGestures turns the fingers on a view into mouse actions: a tap
 // clicks, a two-finger tap right-clicks, a drag holds the left button, two
 // fingers scroll and a pinch zooms the view. Where one finger scrolls, it
-// moves a zoomed picture instead, and holding it still right-clicks.
+// moves a zoomed picture instead, and holding it still right-clicks. On a
+// trackpad every action is where the pointer is: a finger moves it, a tap
+// clicks there, and a finger that first held still drags.
 type touchGestures struct {
 	do      touchActions
 	state   touchState
@@ -81,6 +95,9 @@ type touchGestures struct {
 	lastTap      core.Point
 	lastTapAt    time.Duration
 	tapped       bool
+	// now is when the event being handled happened, and slidAt when the
+	// pointer last moved.
+	now, slidAt time.Duration
 	// stopHold stops the wait for the first finger to have held still.
 	stopHold func() bool
 }
@@ -91,6 +108,7 @@ func newTouchGestures(do touchActions) *touchGestures {
 
 // handle follows e.
 func (g *touchGestures) handle(e core.TouchEvent) {
+	g.now = e.Time
 	for _, t := range e.Touches {
 		if _, down := g.fingers[t.ID]; down || e.Phase == core.TouchStart && t.Changed {
 			g.fingers[t.ID] = t.Position
@@ -122,7 +140,7 @@ func (g *touchGestures) down(e core.TouchEvent) {
 		switch g.state {
 		case touchIdle:
 			g.state, g.first, g.start = touchTap, t.ID, t.Position
-			if g.do.oneScrolls() {
+			if g.do.onPad() || g.do.oneScrolls() {
 				g.stopHold = g.do.after(holdTime, g.held)
 			}
 		case touchTap:
@@ -138,11 +156,18 @@ func (g *touchGestures) move() {
 	switch g.state {
 	case touchTap:
 		at := g.fingers[g.first]
-		if dist(at, g.start) <= touchSlop {
+		slop := touchSlop
+		if g.do.onPad() {
+			slop = padSlop
+		}
+		if dist(at, g.start) <= slop {
 			return
 		}
 		g.endHold()
 		switch {
+		case g.do.onPad():
+			g.state, g.last, g.slidAt = touchSlide, g.start, g.now
+			g.slideTo(at)
 		case !g.do.oneScrolls():
 			g.state = touchDrag
 			g.do.pointer(g.start, 0)
@@ -163,6 +188,8 @@ func (g *touchGestures) move() {
 		g.do.zoom(1, g.start, g.fingers[g.first])
 	case touchDrag:
 		g.do.pointer(g.fingers[g.first], ButtonLeft)
+	case touchSlide, touchCarry:
+		g.slideTo(g.fingers[g.first])
 	case touchTwo:
 		c := g.centroid()
 		if g.spread > 0 && math.Abs(g.distance()/g.spread-1) > pinchSlop {
@@ -171,7 +198,9 @@ func (g *touchGestures) move() {
 		} else if dist(c, g.from) > touchSlop {
 			// The wheel turns where the pointer is.
 			g.state = touchScroll
-			g.do.pointer(g.from, 0)
+			if !g.do.onPad() {
+				g.do.pointer(g.from, 0)
+			}
 			g.scroll(c)
 		}
 	case touchScroll:
@@ -193,6 +222,8 @@ func (g *touchGestures) up(id int, cancel bool, at time.Duration) {
 		}
 	case touchDrag:
 		g.do.pointer(g.fingers[g.first], 0)
+	case touchCarry:
+		g.do.here(0)
 	case touchTwo:
 		if !cancel {
 			g.click(g.from, ButtonRight)
@@ -203,10 +234,17 @@ func (g *touchGestures) up(id int, cancel bool, at time.Duration) {
 	g.state = touchDone
 }
 
-// held right-clicks under a finger that has stayed still.
+// held right-clicks under a finger that has stayed still, or takes hold of
+// what is under the pointer on a trackpad.
 func (g *touchGestures) held() {
 	g.stopHold = nil
 	if g.state != touchTap {
+		return
+	}
+	if g.do.onPad() {
+		g.state, g.last, g.slidAt = touchCarry, g.fingers[g.first], g.now
+		g.do.here(ButtonLeft)
+		g.do.buzz()
 		return
 	}
 	g.click(g.start, ButtonRight)
@@ -232,9 +270,33 @@ func (g *touchGestures) tap(at time.Duration) {
 }
 
 func (g *touchGestures) click(at core.Point, b Buttons) {
+	if g.do.onPad() {
+		g.do.here(b)
+		g.do.here(0)
+		return
+	}
 	g.do.pointer(at, 0)
 	g.do.pointer(at, b)
 	g.do.pointer(at, 0)
+}
+
+// slideTo moves the pointer by the finger's move to at.
+func (g *touchGestures) slideTo(at core.Point) {
+	dx, dy := float64(at.X-g.last.X), float64(at.Y-g.last.Y)
+	k := padGain(math.Hypot(dx, dy), g.now-g.slidAt)
+	g.last, g.slidAt = at, g.now
+	g.do.slide(dx*k, dy*k)
+}
+
+// padGain is how much farther than the finger the pointer goes for a move of
+// points in d: less than it when slow, to reach a small button of a shrunken
+// screen, and more when fast, to cross the screen in one go.
+func padGain(points float64, d time.Duration) float64 {
+	if d <= 0 {
+		return 1
+	}
+	perMillisecond := points / (float64(d) / float64(time.Millisecond))
+	return min(0.5+1.2*perMillisecond, 2.5)
 }
 
 // scroll sends the fingers' move to c as the wheel, the content following

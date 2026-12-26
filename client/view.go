@@ -37,7 +37,7 @@ var (
 // Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
 // drag holds the left button, two fingers scroll and a pinch zooms the
 // picture, which a pinch back out and a new view size restore;
-// OneFingerScrolls changes what one finger does. When the
+// OneFingerScrolls and Trackpad change what one finger does. When the
 // server hides its cursor after a press, as a game turning its camera does,
 // the view locks the pointer and sends its motion until the cursor shows
 // again, Escape is pressed or the view loses the focus.
@@ -54,6 +54,12 @@ type View struct {
 	// scroll, or move a zoomed picture, rather than hold the left button,
 	// and a finger held still right-click.
 	OneFingerScrolls func() bool
+	// Trackpad, when set and returning true, makes the view a trackpad for
+	// fingers, whatever OneFingerScrolls says: one moves the server's pointer
+	// from where it is, a tap clicks there, one that first held still drags,
+	// and two scroll or right-click there. A zoomed picture follows the
+	// pointer.
+	Trackpad func() bool
 	// ReadOnly, when set and returning true, puts the view in read-only mode,
 	// suppressing input, file drops, pointer lock, local cursor hiding, and
 	// Resize sends while keeping remote rendering and touch pinch-to-zoom.
@@ -80,6 +86,25 @@ type localCursorState struct {
 	pos    core.Point
 }
 
+// padPointer is where fingers on a trackpad have the pointer, in pixels of
+// the picture, for as long as the server's word on it may be older.
+type padPointer struct {
+	active bool
+	x, y   float64
+}
+
+const (
+	// padLead is how long after its last move the pointer of a trackpad is
+	// taken from the server again.
+	padLead = time.Second
+	// padMargin is the part of the view, from each edge, that a zoomed
+	// picture keeps the pointer out of.
+	padMargin = 0.2
+	// padCursor is the height, in points, a trackpad's cursor has at least:
+	// a shrunken screen's own could hardly be seen.
+	padCursor = 20.0
+)
+
 func sameCursorAppearance(a, b cursorSnapshot) bool {
 	return a.visible == b.visible &&
 		a.hidden == b.hidden &&
@@ -102,6 +127,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 	cursor := core.NewSignal(cx, cursorSnapshot{})
 	localCursor := core.NewSignal(cx, localCursorState{})
 	hideLocalCursor := core.NewSignal(cx, false)
+	pad := core.NewSignal(cx, padPointer{})
 	// zoom is how far a pinch zoomed the picture in, placed at origin.
 	zoom := core.NewSignal(cx, zoomed{scale: 1})
 	var ref core.Ref
@@ -120,6 +146,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		rel          relativePointer
 		unlockRel    func()
 		frameTime    time.Time
+		padMoved     time.Time
 	)
 
 	var lastW, lastH int
@@ -232,6 +259,38 @@ func (v View) Render(cx *core.Scope) core.Node {
 		_ = s.Pointer(px, py, buttons)
 	}
 
+	// padAt starts a trackpad's action where the pointer is.
+	padAt := func() padPointer {
+		p := pad.GetUntracked()
+		if !p.active && s != nil {
+			c := s.frames.cursor()
+			p = padPointer{active: true, x: float64(c.x), y: float64(c.y)}
+		}
+		padMoved = frameTime
+		return p
+	}
+
+	padSend := func(p padPointer) {
+		pad.Set(p)
+		lastPX, lastPY, hasLastPos = int(p.x), int(p.y), true
+		_ = s.Pointer(lastPX, lastPY, buttons)
+	}
+
+	padSlide := func(dx, dy float64) {
+		pw, ph := picSize(false)
+		pic := placed(false)
+		if s == nil || pw <= 0 || ph <= 0 || pic.Size.Width <= 0 || pic.Size.Height <= 0 {
+			return
+		}
+		p := padAt()
+		p.x = min(max(p.x+dx/float64(pic.Size.Width)*float64(pw), 0), float64(pw-1))
+		p.y = min(max(p.y+dy/float64(pic.Size.Height)*float64(ph), 0), float64(ph-1))
+		if z := zoom.GetUntracked(); z.scale > 1 {
+			zoom.Set(zoomed{scale: z.scale, origin: keepInView(box.GetUntracked(), pic, padPoint(pic, pw, ph, p))})
+		}
+		padSend(p)
+	}
+
 	syncModifiers := func(mods core.Modifiers, skipUsage uint16) {
 		if s == nil {
 			return
@@ -292,7 +351,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		endRelative()
 	}
 
-	tick := func() {
+	tick := func(t time.Time) {
 		if s == nil {
 			return
 		}
@@ -320,6 +379,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 			cursor.Set(curCursor)
 			localCursor.Set(localCursorState{})
 		}
+		if pad.GetUntracked().active && buttons == 0 && t.Sub(padMoved) > padLead {
+			cursor.Set(curCursor)
+			pad.Set(padPointer{})
+		}
 		pw, ph := picSize(false)
 		wantHide := !ro && curCursor.visible && curCursor.img != nil && pw > 0 && ph > 0
 		if hideLocalCursor.GetUntracked() != wantHide {
@@ -344,7 +407,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 				return
 			}
 			frameTime = t
-			tick()
+			tick(t)
 			stopFrame = cx.RequestAnimationFrame(loop)
 		}
 		stopFrame = cx.RequestAnimationFrame(loop)
@@ -473,7 +536,18 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		oneScrolls: func() bool { return v.OneFingerScrolls != nil && core.Untracked(cx, v.OneFingerScrolls) },
 		zoomedIn:   func() bool { return zoom.GetUntracked().scale > 1 },
-		after:      cx.AfterFunc,
+		onPad: func() bool {
+			return v.Trackpad != nil && core.Untracked(cx, v.Trackpad) && !isReadOnly(false)
+		},
+		slide: padSlide,
+		here: func(b Buttons) {
+			buttons = b
+			if s != nil {
+				padSend(padAt())
+			}
+		},
+		buzz:  func() { cx.PlayHaptic(core.HapticMedium) },
+		after: cx.AfterFunc,
 	})
 
 	baseStyle := v.Style
@@ -553,10 +627,17 @@ func (v View) Render(cx *core.Scope) core.Node {
 				return core.Style{Position: core.Absolute, Width: core.Pt(0), Height: core.Pt(0)}
 			}
 			var cb core.Bounds
+			pic := placed(true)
 			if lc := localCursor.Get(); lc.active {
-				cb = cursorBoundsAt(placed(true), pw, ph, c, lc.pos)
+				cb = cursorBoundsAt(pic, pw, ph, c, lc.pos)
+			} else if v.Trackpad != nil && v.Trackpad() {
+				p := pad.Get()
+				if !p.active {
+					p = padPointer{x: float64(c.x), y: float64(c.y)}
+				}
+				cb = atLeastHigh(cursorBoundsAt(pic, pw, ph, c, padPoint(pic, pw, ph, p)), c, padCursor)
 			} else {
-				cb = cursorBounds(placed(true), pw, ph, c)
+				cb = cursorBounds(pic, pw, ph, c)
 			}
 			return core.Style{
 				Position: core.Absolute,
@@ -838,6 +919,39 @@ func pinchZoom(start zoomed, scale float64, from, to core.Point) zoomed {
 		X: to.X - (from.X-start.origin.X)*k,
 		Y: to.Y - (from.Y-start.origin.Y)*k,
 	}}
+}
+
+// padPoint is where p is in the view, for a picture placed at pic.
+func padPoint(pic core.Bounds, picW, picH int, p padPointer) core.Point {
+	return core.Point{
+		X: pic.Origin.X + core.Points(p.x/float64(picW))*pic.Size.Width,
+		Y: pic.Origin.Y + core.Points(p.y/float64(picH))*pic.Size.Height,
+	}
+}
+
+// keepInView is where a picture placed at pic goes so that at stays padMargin
+// away from the edges of box.
+func keepInView(box core.Size, pic core.Bounds, at core.Point) core.Point {
+	shift := func(v, length core.Points) core.Points {
+		m := length * padMargin
+		return max(m-v, 0) - max(v-(length-m), 0)
+	}
+	return core.Point{X: pic.Origin.X + shift(at.X, box.Width), Y: pic.Origin.Y + shift(at.Y, box.Height)}
+}
+
+// atLeastHigh enlarges a cursor's bounds about its hot spot to height.
+func atLeastHigh(b core.Bounds, c cursorSnapshot, height core.Points) core.Bounds {
+	if b.Size.Height <= 0 || b.Size.Height >= height {
+		return b
+	}
+	k := height / b.Size.Height
+	hotX := b.Size.Width * core.Points(c.hotX) / core.Points(c.width)
+	hotY := b.Size.Height * core.Points(c.hotY) / core.Points(c.height)
+	b.Origin.X -= hotX * (k - 1)
+	b.Origin.Y -= hotY * (k - 1)
+	b.Size.Width *= k
+	b.Size.Height = height
+	return b
 }
 
 // mapPointer converts a point in the view into picture pixel coordinates
