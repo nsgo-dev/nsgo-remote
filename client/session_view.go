@@ -118,6 +118,10 @@ type SessionView struct {
 	Clipboard ClipboardMode
 	// NoClipboard leaves the clipboards apart, as ClipboardOff does.
 	NoClipboard bool
+	// OnClipboard, when set, is called on the UI goroutine with what is
+	// copied at the server, and leaves this end's clipboard to the app, as in
+	// Config. Send this end's with the session's SendClipboard.
+	OnClipboard func(c ClipboardContent)
 	// ReceiveDir and NoReceiveFiles say where files the server sends go,
 	// as in Config.
 	ReceiveDir     func() (string, error)
@@ -337,6 +341,15 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				cx.Post(func() {
 					if !a.isGone() {
 						v.OnPrivacy(p)
+					}
+				})
+			}
+		}
+		if v.OnClipboard != nil {
+			cfg.OnClipboard = func(c ClipboardContent) {
+				cx.Post(func() {
+					if !a.isGone() {
+						v.OnClipboard(c)
 					}
 				})
 			}

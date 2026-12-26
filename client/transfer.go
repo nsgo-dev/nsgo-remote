@@ -67,6 +67,13 @@ func (m ClipboardMode) sends() bool { return m == ClipboardBoth || m == Clipboar
 // receives reports whether m takes the server's copies.
 func (m ClipboardMode) receives() bool { return m == ClipboardBoth || m == ClipboardServerToClient }
 
+// ClipboardContent is what one copy put on a clipboard: text, a PNG picture,
+// or both.
+type ClipboardContent struct {
+	Text string
+	PNG  []byte
+}
+
 // clipboardContent is what a clipboard holds that the session carries.
 type clipboardContent = transfer.Content
 
@@ -136,10 +143,15 @@ func (s *Session) startTransfers(local wire.Capabilities) {
 	if !both.Has(wire.CapClipboard) {
 		return
 	}
+	apply := s.inbox.put
+	if on := s.cfg.OnClipboard; on != nil {
+		apply = func(c clipboardContent) { on(ClipboardContent{Text: c.Text, PNG: c.PNG}) }
+	}
 	s.clip = transfer.NewClipboardSync(s.files, transfer.ClipboardOptions{
 		NoSend:    !s.cfg.Clipboard.sends() || !s.CanControl() || s.caps.Has(wire.CapClipboardSendOnly),
 		NoReceive: !s.cfg.Clipboard.receives(),
-		Apply:     s.inbox.put,
+		Apply:     apply,
+		NoFiles:   s.cfg.OnClipboard != nil,
 		OnSkip: func(size int64, remote bool) {
 			if s.cfg.OnClipboardSkip != nil {
 				s.cfg.OnClipboardSkip(ClipboardSkip{Size: size, Remote: remote})
@@ -200,6 +212,16 @@ func (s *Session) SyncsClipboard() bool { return s.clip != nil }
 // the server.
 func (s *Session) SendsClipboard() bool {
 	return s.clip != nil && s.cfg.Clipboard.sends() && !s.ReadOnly() && !s.caps.Has(wire.CapClipboardSendOnly)
+}
+
+// SendClipboard puts c on the server's clipboard, for an app that keeps the
+// clipboards apart with Config.OnClipboard. It returns at once.
+func (s *Session) SendClipboard(c ClipboardContent) error {
+	if !s.SendsClipboard() {
+		return errors.ErrUnsupported
+	}
+	s.clip.Changed(clipboardContent{Text: c.Text, PNG: c.PNG}, false)
+	return nil
 }
 
 // SendFiles sends the local files and folders at paths, folders with
