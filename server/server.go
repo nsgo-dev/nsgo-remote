@@ -265,6 +265,9 @@ var (
 	ErrBusy = errors.New("server: a session is already running")
 	// ErrNoCodec reports a client that decodes none of the server's codecs.
 	ErrNoCodec = errors.New("server: no codec in common with the client")
+	// ErrEncoder reports a session that ended because its encoder did not open
+	// or refused a picture. What the client shows without video still works.
+	ErrEncoder = errors.New("server: the video encoder failed")
 	// ErrTimeout reports a client that missed its heartbeats.
 	ErrTimeout = wire.ErrTimeout
 	// ErrScreenSharingUnavailable reports a session that ended because the

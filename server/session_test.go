@@ -8,6 +8,7 @@ import (
 	"image"
 	"net"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -66,6 +67,8 @@ type encoders struct {
 	mu     sync.Mutex
 	asked  []bool // the key argument of every Encode
 	opened []string
+	fail   error // what New answers, when set
+	refuse error // what Encode answers, when set
 	seq    uint32
 }
 
@@ -75,6 +78,9 @@ func (e *encoders) New(codec string, w, h int) (server.Encoder, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.opened = append(e.opened, fmt.Sprintf("%s %dx%d", codec, w, h))
+	if e.fail != nil {
+		return nil, e.fail
+	}
 	return &encoder{e: e, first: true}, nil
 }
 
@@ -99,6 +105,9 @@ func (c *encoder) Encode(f server.Frame, key bool) ([]byte, bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.asked = append(e.asked, key)
+	if e.refuse != nil {
+		return nil, false, e.refuse
+	}
 	key = key || c.first
 	c.first = false
 	e.seq++
@@ -666,6 +675,31 @@ func TestEndByServer(t *testing.T) {
 	var closed *client.ClosedError
 	if !errors.As(s.Err(), &closed) || closed.Reason != "the server stopped" {
 		t.Errorf("the client's error: %v, want the server's reason", s.Err())
+	}
+}
+
+// TestEndByEncoder has the encoder of a running session fail: the server can
+// tell it from every other end, and the client reads why.
+func TestEndByEncoder(t *testing.T) {
+	broken := errors.New("no free encoder session")
+	for name, set := range map[string]func(e *encoders){
+		"does not open":     func(e *encoders) { e.fail = broken },
+		"refuses a picture": func(e *encoders) { e.refuse = broken },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture()
+			set(f.encoders)
+			s := f.connect(t, f.serve())
+			f.capture.frames <- &frame{n: 1, w: 64, h: 40, at: time.Now()}
+			if err := f.ended(t); !errors.Is(err, server.ErrEncoder) || !errors.Is(err, broken) {
+				t.Errorf("Serve: %v, want %v with %v", err, server.ErrEncoder, broken)
+			}
+			<-s.Done()
+			var closed *client.ClosedError
+			if !errors.As(s.Err(), &closed) || !strings.Contains(closed.Reason, broken.Error()) {
+				t.Errorf("the client's error: %v, want the encoder's", s.Err())
+			}
+		})
 	}
 }
 

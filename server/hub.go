@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -510,7 +511,7 @@ func (h *captureHub) encodeCodec(ac activeCodec, frame Frame, capturedAt time.Ti
 		if err != nil {
 			releaseFrame(frame)
 			for _, s := range sessions {
-				s.end(err)
+				s.end(fmt.Errorf("%w: %w", ErrEncoder, err))
 			}
 			return
 		}
@@ -542,7 +543,7 @@ func (h *captureHub) encodeCodec(ac activeCodec, frame Frame, capturedAt time.Ti
 	unit, key, err := cs.enc.Encode(frame, cs.keyframe.Swap(false) || ac.asked())
 	if err != nil {
 		for _, s := range sessions {
-			s.end(err)
+			s.end(fmt.Errorf("%w: %w", ErrEncoder, err))
 		}
 		return
 	}
