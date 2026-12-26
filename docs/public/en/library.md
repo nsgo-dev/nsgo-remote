@@ -53,6 +53,8 @@ A zero `host.Host` is ready to use. Call `Start(address)` to listen on TCP (defa
 | `NoAudio`, `NoClipboard`, `NoFiles` | Disables sound capture, clipboard sync, or client file drops. |
 | `DropDir`, `TempDir`, `AdjustFile` | Customizes where dropped files and clipboard temp files are written, and adjusts ownership/permissions on received files. |
 | `SendSAS` | Handles a client's Ctrl+Alt+Del (`SendSAS`) request instead of the platform injector. |
+| `PrivacyText` | What the privacy screen says on the server's displays. A program without NSGo runs its server inside `host.RunMain` so macOS can show it. |
+| `OnPrivacyStuck` | Called when the privacy screen stays up seconds after it was to go, because the app's main thread is stuck: end the process, as nothing else shows the displays. `host.RunMain` does it by itself. |
 | `Platform` | Replaces the system capture, encoder, injector, cursor, and display backends. |
 | `OnChange`, `OnError`, `OnDisplayError`, `OnTransfer` | Callbacks for host state changes, session errors, display-follow errors, and file transfer progress. |
 
@@ -73,6 +75,7 @@ Runtime methods include `State()`, `Sessions()`, `EndSession()`, `EndSessionByID
 | `OneFingerScrolls` | On a touch screen, makes a one-finger drag scroll, or move a zoomed picture, instead of holding the left button, and a finger held still right-click. |
 | `PictureScale`, `InvertScroll` | Scales requested server resolution relative to the view, or inverts wheel direction. |
 | `PreferSharp` | On a link that falls behind, sends fewer pictures instead of blurrier ones. |
+| `PrivacyScreen`, `OnPrivacy` | Covers the server's own displays while true, and hears whether they are, or that somebody there lifted the cover by holding Esc. Only macOS servers have a cover. |
 | `ShowStats`, `Overlay`, `Shortcuts` | Toggles the statistics overlay, renders custom nodes above the picture, and reserves keyboard shortcuts for the host app. |
 | `Labels`, `Describe` | Overrides default English UI strings and error descriptions. |
 | `OnState`, `OnAuth`, `OnClose`, `OnDisplays`, `OnTransfer`, `OnClipboardSkip` | UI-goroutine callbacks for lifecycle, locked-screen auth, display lists, and file/clipboard events. |

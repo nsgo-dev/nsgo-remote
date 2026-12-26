@@ -109,6 +109,11 @@ var (
 	selStartCapture          objc.SEL
 	selStopCapture           objc.SEL
 	selUpdateConfiguration   objc.SEL
+	selUpdateFilter          objc.SEL
+	selWindows               objc.SEL
+	selWindowID              objc.SEL
+	selAddObject             objc.SEL
+	selSetSourceRect         objc.SEL
 	selDidOutputSampleBuffer objc.SEL
 	selDidStopWithError      objc.SEL
 
@@ -228,6 +233,11 @@ func load() error {
 		selStartCapture = objc.RegisterName("startCaptureWithCompletionHandler:")
 		selStopCapture = objc.RegisterName("stopCaptureWithCompletionHandler:")
 		selUpdateConfiguration = objc.RegisterName("updateConfiguration:completionHandler:")
+		selUpdateFilter = objc.RegisterName("updateContentFilter:completionHandler:")
+		selWindows = objc.RegisterName("windows")
+		selWindowID = objc.RegisterName("windowID")
+		selAddObject = objc.RegisterName("addObject:")
+		selSetSourceRect = objc.RegisterName("setSourceRect:")
 		selDidOutputSampleBuffer = objc.RegisterName("stream:didOutputSampleBuffer:ofType:")
 		selDidStopWithError = objc.RegisterName("stream:didStopWithError:")
 
@@ -259,7 +269,9 @@ func load() error {
 
 type macCapturer struct {
 	// display is the UUID of the display captured, the main one for "".
-	display       string
+	display string
+	// patch, when set, is the only part of display id captured, for Patch.
+	patch         *patch
 	mu            sync.Mutex
 	stream        objc.ID
 	delegate      objc.ID
@@ -587,24 +599,41 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 
 	_ = macos.WakeDisplay()
 
-	dispID, ok := display.DisplayID(c.display)
-	if !ok {
-		return fmt.Errorf("capture: no display %s", c.display)
+	var dispID uint32
+	if c.patch != nil {
+		dispID = c.patch.display
+	} else {
+		var ok bool
+		if dispID, ok = display.DisplayID(c.display); !ok {
+			return fmt.Errorf("capture: no display %s", c.display)
+		}
 	}
-	scDisp, err := findSCDisplay(ctx, dispID)
+	// What Exclude leaves out must not change between the filter and the
+	// stream it can update.
+	excluded.mu.RLock()
+	defer excluded.mu.RUnlock()
+	content, _, err := shareable(ctx, excluded.ids)
 	if err != nil {
 		return err
 	}
-	defer objc.Send[struct{}](scDisp, selRelease)
+	defer objc.Send[struct{}](content, selRelease)
+	scDisp, found := scDisplay(content, dispID)
+	if scDisp == 0 {
+		return errors.New("capture: ScreenCaptureKit found no displays")
+	}
+	if c.patch != nil && !found {
+		return fmt.Errorf("capture: ScreenCaptureKit does not list display %d", dispID)
+	}
 
 	w, h := evenPixelSize(dispID)
+	if c.patch != nil {
+		w, h = c.patch.side, c.patch.side
+	}
 	if w <= 0 || h <= 0 {
 		return errors.New("capture: the display has no active pixel mode")
 	}
 
-	emptyArr := objc.Send[objc.ID](objc.ID(objc.GetClass("NSArray")), selArray)
-	filter := objc.Send[objc.ID](objc.ID(objc.GetClass("SCContentFilter")), selAlloc)
-	filter = objc.Send[objc.ID](filter, selInitWithDisplay, scDisp, emptyArr)
+	filter := displayFilter(content, scDisp, excluded.ids)
 	if filter == 0 {
 		return errors.New("capture: failed to create SCContentFilter")
 	}
@@ -612,6 +641,10 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 
 	cfg := makeStreamConfig(w, h)
 	defer objc.Send[struct{}](cfg, selRelease)
+	if c.patch != nil {
+		objc.Send[struct{}](cfg, selSetSourceRect, c.patch.at)
+		objc.Send[struct{}](cfg, selSetPixelFormat, pixFmtBGRA)
+	}
 
 	del := objc.Send[objc.ID](objc.ID(delegateClass), selAlloc)
 	del = objc.Send[objc.ID](del, selInit)
@@ -632,7 +665,7 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 	queue := dispatchQueueCreate(&label[0], 0)
 
 	var nsErr objc.ID
-	ok = objc.Send[bool](stream, selAddStreamOutput, del, scStreamOutputTypeScreen, queue, &nsErr)
+	ok := objc.Send[bool](stream, selAddStreamOutput, del, scStreamOutputTypeScreen, queue, &nsErr)
 	if !ok {
 		err := nsError(nsErr, "addStreamOutput")
 		objc.Send[struct{}](stream, selRelease)
@@ -642,16 +675,8 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 		return err
 	}
 
-	if err := callWithErrorBlock(ctx, func(blk objc.Block) {
-		objc.Send[struct{}](stream, selStartCapture, blk)
-	}); err != nil {
-		objc.Send[struct{}](stream, selRelease)
-		dispatchRelease(queue)
-		unregisterDelegate(del)
-		objc.Send[struct{}](del, selRelease)
-		return err
-	}
-
+	// The first picture may come before the start is reported, and none
+	// follows it while the screen is still.
 	c.mu.Lock()
 	c.stream = stream
 	c.delegate = del
@@ -662,6 +687,24 @@ func (c *macCapturer) ensureStarted(ctx context.Context) error {
 	c.streamEr = nil
 	c.running = true
 	c.mu.Unlock()
+
+	if err := callWithErrorBlock(ctx, func(blk objc.Block) {
+		objc.Send[struct{}](stream, selStartCapture, blk)
+	}); err != nil {
+		c.mu.Lock()
+		if c.latest != nil {
+			c.latest.Done()
+			c.latest = nil
+		}
+		c.stream, c.delegate, c.queue, c.streamEr, c.running = 0, 0, 0, nil, false
+		c.mu.Unlock()
+		objc.Send[struct{}](stream, selRelease)
+		dispatchRelease(queue)
+		unregisterDelegate(del)
+		objc.Send[struct{}](del, selRelease)
+		return err
+	}
+
 	return nil
 }
 
@@ -723,7 +766,7 @@ func (c *macCapturer) stopSCStream() {
 // display's mode changes, without restarting the session.
 func (c *macCapturer) maybeReconfigure(ctx context.Context) {
 	c.mu.Lock()
-	if !c.running || c.stream == 0 {
+	if !c.running || c.stream == 0 || c.patch != nil {
 		c.mu.Unlock()
 		return
 	}
@@ -778,10 +821,36 @@ func makeStreamConfig(w, h int) objc.ID {
 	return cfg
 }
 
-func findSCDisplay(ctx context.Context, targetID uint32) (objc.ID, error) {
+// shareable returns what ScreenCaptureKit can capture now, which the caller
+// releases, once that lists the windows, as one just shown may take a moment,
+// and how many of them it still does not after a while.
+func shareable(ctx context.Context, windows []uint32) (content objc.ID, missing int, err error) {
+	deadline := time.Now().Add(shareableWait)
+	for {
+		content, err := shareableNow(ctx)
+		if err != nil {
+			return 0, 0, err
+		}
+		missing := len(windows) - len(scWindows(content, windows))
+		if missing == 0 || time.Now().After(deadline) {
+			return content, missing, nil
+		}
+		objc.Send[struct{}](content, selRelease)
+		select {
+		case <-time.After(shareableWait / 20):
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		}
+	}
+}
+
+// shareableWait bounds how long shareable waits for windows.
+const shareableWait = 2 * time.Second
+
+func shareableNow(ctx context.Context) (objc.ID, error) {
 	type result struct {
-		disp objc.ID
-		err  error
+		content objc.ID
+		err     error
 	}
 	ch := make(chan result, 1)
 	blk := objc.NewBlock(func(_ objc.Block, content, errObj objc.ID) {
@@ -793,25 +862,8 @@ func findSCDisplay(ctx context.Context, targetID uint32) (objc.ID, error) {
 			ch <- result{err: errors.New("capture: SCShareableContent returned nil")}
 			return
 		}
-		displays := objc.Send[objc.ID](content, selDisplays)
-		n := objc.Send[uint](displays, selCount)
-		if n == 0 {
-			ch <- result{err: errors.New("capture: ScreenCaptureKit found no displays")}
-			return
-		}
-		var chosen objc.ID
-		for i := range n {
-			d := objc.Send[objc.ID](displays, selObjectAtIndex, i)
-			if objc.Send[uint32](d, selDisplayID) == targetID {
-				chosen = d
-				break
-			}
-		}
-		if chosen == 0 {
-			chosen = objc.Send[objc.ID](displays, selObjectAtIndex, uint(0))
-		}
-		objc.Send[objc.ID](chosen, selRetain)
-		ch <- result{disp: chosen}
+		objc.Send[objc.ID](content, selRetain)
+		ch <- result{content: content}
 	})
 	defer blk.Release()
 
@@ -819,19 +871,35 @@ func findSCDisplay(ctx context.Context, targetID uint32) (objc.ID, error) {
 
 	select {
 	case r := <-ch:
-		return r.disp, r.err
+		return r.content, r.err
 	case <-ctx.Done():
 		// Wait briefly so the block is not released while ScreenCaptureKit
 		// is still invoking it.
 		select {
 		case r := <-ch:
-			if r.disp != 0 {
-				objc.Send[struct{}](r.disp, selRelease)
+			if r.content != 0 {
+				objc.Send[struct{}](r.content, selRelease)
 			}
 		case <-time.After(2 * time.Second):
 		}
 		return 0, ctx.Err()
 	}
+}
+
+// scDisplay returns content's display of ID target, or its first without it,
+// and whether it found that one.
+func scDisplay(content objc.ID, target uint32) (disp objc.ID, found bool) {
+	displays := objc.Send[objc.ID](content, selDisplays)
+	for i := range objc.Send[uint](displays, selCount) {
+		d := objc.Send[objc.ID](displays, selObjectAtIndex, i)
+		if objc.Send[uint32](d, selDisplayID) == target {
+			return d, true
+		}
+		if i == 0 {
+			disp = d
+		}
+	}
+	return disp, false
 }
 
 func callWithErrorBlock(ctx context.Context, invoke func(objc.Block)) error {

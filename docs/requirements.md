@@ -32,6 +32,7 @@ Remote desktops tie their picture to a network stack of their own: accounts, rel
 | Display | Size and scale follow the controlling client's view, exactly where a virtual display can match it |
 | Multiple displays | One of them, or all in one picture |
 | Input | Keys by position and text by character, mouse, wheel, and touch mapped to the mouse |
+| Privacy screen | Covers the server's own displays while the controlling client asks for it; macOS only so far |
 | Locked screens | Unlocking a Mac from the client; Windows' secure desktop only for an embedding host with the rights to it |
 | Sound | The server's, played by the client |
 | Clipboard | Text, images and files, both ways or one |

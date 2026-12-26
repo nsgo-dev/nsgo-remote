@@ -102,6 +102,10 @@ type Config struct {
 	// each time it lists them, from the session's receive worker; it must
 	// not block.
 	OnDisplays func(DisplayList)
+	// OnPrivacy, when set, hears what became of SetPrivacyScreen, and when
+	// the server's privacy screen goes by itself, from the session's receive
+	// worker; it must not block.
+	OnPrivacy func(Privacy)
 	// Codec, when set, forces the picture's codec, by FFmpeg's name such as
 	// hevc: the session offers the server only it, in software too where
 	// this device has no hardware for it, and fails with a CodecError when
@@ -499,6 +503,8 @@ func (s *Session) receive() {
 			}
 		case *wire.DisplayList:
 			s.displayList(m)
+		case *wire.PrivacyScreenState:
+			s.privacy(m)
 		case *wire.AuthRequest:
 			if s.cfg.OnAuth != nil {
 				s.cfg.OnAuth(AuthRequest{NeedUsername: m.NeedUsername, Message: m.Message})

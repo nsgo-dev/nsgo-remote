@@ -55,6 +55,10 @@ Either end can make a session read-only by announcing it. The server never relie
 
 A server sends its display list to clients that ask for it, and again when it changes. The controlling session, a sole viewer or the host may switch the one shown. Several viewers without a controller cannot, so none overrides another. Sessions start on the primary display, since the one shown last may be gone.
 
+## Privacy screen
+
+The controlling client asks the server to cover its own displays, so that nobody at them sees what it does. The server answers with the state, and says so when the cover goes by itself: somebody at the computer lifted it, or it could no longer be kept out of the picture. A server that takes the request but has no cover says that it is not available, so a client can offer it before it knows. The cover belongs to the session and ends with it; a client that reconnects asks again.
+
 ## Locked screens
 
 On Windows, the client can ask for Ctrl+Alt+Del, which no injected key can press. On macOS, the server asks the controlling client for the Mac's credentials and shows its Screen Sharing over the same stream until the screen unlocks.

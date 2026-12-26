@@ -57,6 +57,13 @@ var (
 	KCFPreferencesAnyApp    uintptr
 )
 
+// InjectedEvent marks the events the server posts, in their EventUserData
+// field, apart from those of whoever is at the computer.
+const (
+	EventUserData = 42 // kCGEventSourceUserData
+	InjectedEvent = 0x4e5347_4f52454d
+)
+
 const (
 	utf8                = 0x08000100 // kCFStringEncodingUTF8
 	ioPMUserActiveLocal = 0          // kIOPMUserActiveLocal

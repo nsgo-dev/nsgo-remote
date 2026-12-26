@@ -196,6 +196,10 @@ func newMessage(t Type) Message {
 		return new(Audio)
 	case TypePreferSharp:
 		return new(PreferSharp)
+	case TypePrivacyScreen:
+		return new(PrivacyScreen)
+	case TypePrivacyScreenState:
+		return new(PrivacyScreenState)
 	}
 	if m := newFileMessage(t); m != nil {
 		return m

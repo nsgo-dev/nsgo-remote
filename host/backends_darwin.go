@@ -6,6 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo-remote/internal/audio"
 	"github.com/nsgo-dev/nsgo-remote/internal/capture"
 	sysclip "github.com/nsgo-dev/nsgo-remote/internal/clipboard"
+	"github.com/nsgo-dev/nsgo-remote/internal/cover"
 	"github.com/nsgo-dev/nsgo-remote/internal/cursor"
 	"github.com/nsgo-dev/nsgo-remote/internal/display"
 	"github.com/nsgo-dev/nsgo-remote/internal/encode"
@@ -56,8 +57,9 @@ func backends() (server.Config, display.Backend, error) {
 		Cursor:   cur,
 		Displays: shownDisplays{sel},
 		// A clipboard out of reach leaves the session without one.
-		Clipboard: clipboardOrNil(sysclip.New()),
-		Audio:     audioOrNil(audio.New()),
+		Clipboard:     clipboardOrNil(sysclip.New()),
+		Audio:         audioOrNil(audio.New()),
+		PrivacyScreen: cover.Shared(),
 	}, modes, nil
 }
 

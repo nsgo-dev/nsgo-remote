@@ -141,6 +141,14 @@ type SessionView struct {
 	// picture sharp on a link that falls behind, as the session's PreferSharp
 	// does.
 	PreferSharp func() bool
+	// PrivacyScreen, when set and returning true, has the server cover its
+	// own displays, as the session's SetPrivacyScreen does. A session that
+	// starts while it returns true asks again, so return false once OnPrivacy
+	// hears PrivacyLifted.
+	PrivacyScreen func() bool
+	// OnPrivacy, when set, is called on the UI goroutine with what became of
+	// PrivacyScreen, and when the server's cover goes by itself.
+	OnPrivacy func(p Privacy)
 	// ReadOnly, when set and returning true, runs the session read-only:
 	// when true before connecting, the handshake announces CapReadOnly; while
 	// connected on a controllable session, it toggles local read-only mode.
@@ -321,6 +329,15 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 				})
 			}
 		}
+		if v.OnPrivacy != nil {
+			cfg.OnPrivacy = func(p Privacy) {
+				cx.Post(func() {
+					if !a.isGone() {
+						v.OnPrivacy(p)
+					}
+				})
+			}
+		}
 		if v.OnClipboardSkip != nil {
 			cfg.OnClipboardSkip = func(skip ClipboardSkip) {
 				cx.Post(func() {
@@ -402,6 +419,16 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 					if v.PreferSharp != nil && s.CanPreferSharp() {
 						// A session that is ending needs no answer.
 						cx.Effect(func() { _ = s.PreferSharp(v.PreferSharp()) })
+					}
+					if v.PrivacyScreen != nil && s.CanPrivacyScreen() {
+						asked := false
+						cx.Effect(func() {
+							// A session starts without one.
+							if on := v.PrivacyScreen(); on || asked {
+								asked = true
+								_ = s.SetPrivacyScreen(on)
+							}
+						})
 					}
 					view := View{
 						Session:          s,

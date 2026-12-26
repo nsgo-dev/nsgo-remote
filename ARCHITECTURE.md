@@ -18,6 +18,7 @@ The [requirements](docs/requirements.md) set the scope. What a document here mar
 | `internal/encode`, `internal/adapt` | Low-latency encoders on NSGo Media, and the rates that follow the link |
 | `internal/inject`, `internal/clipboard` | Input into the server's desktop, and its clipboard |
 | `internal/display` | Listing displays, following the client's view, virtual displays and the journal |
+| `internal/cover` | The privacy screen: windows over the displays that captures leave out |
 | `internal/portal` | GNOME and KDE through the desktop portal, which carries picture, cursor and input in one session |
 | `internal/rfb` | macOS's locked screen, through the Mac's own Screen Sharing |
 | `internal/macos`, `internal/windows` | System calls the backends share, through purego and `syscall` |
@@ -46,7 +47,8 @@ NSGo Media owns the FFmpeg binding, the libraries' builds and their packaging.
 **Displays**
 
 - Write a display's old mode to the journal before changing it, and a virtual display before adding it, so even a killed server restores them.
-- Let only the controlling session change a display's mode, inject input or write to the server's clipboard and files.
+- Darken a display only once a capture is proven to leave the cover out, and never put up one that nobody at the computer could lift: the lift key is watched on a thread of its own, and a cover that does not go ends the process that shows it.
+- Let only the controlling session change a display's mode, cover the displays, inject input or write to the server's clipboard and files.
 
 **Latency**
 
