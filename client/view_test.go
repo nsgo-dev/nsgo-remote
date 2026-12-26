@@ -229,6 +229,38 @@ func TestFramePoolCommitLifecycle(t *testing.T) {
 	if fs.shown != nil || fs.retired != nil {
 		t.Fatal("detach did not release shown and retired frames")
 	}
+	if img, changed := fs.present(); !changed || img != img3 {
+		t.Fatal("the next view does not start with the newest picture")
+	}
+}
+
+// TestSessionPicture reads the newest picture while a view shows it and
+// after the session ended and the view went.
+func TestSessionPicture(t *testing.T) {
+	s, peer := connectPipe(t, &fakeDecoders{codecs: []string{"h264"}}, Config{Width: 400, Height: 200, Scale: 1})
+	if img := s.Picture(); img != nil {
+		t.Fatalf("a picture of %v before the first", img.Rect)
+	}
+	var open *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open = core.NewSignal(cx, true)
+		return core.Show{When: open.Get, Then: func(*core.Scope) core.Node {
+			return View{Session: s, TestID: "remote", Style: core.Style{Width: core.Pt(400), Height: core.Pt(200)}}
+		}}
+	}, nsgotest.Size(400, 200), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	peer.conn.SendPicture(&wire.AccessUnit{Width: 160, Height: 100, Key: true, Data: []byte{1}})
+	size := image.Pt(160, 100)
+	app.WaitUntil(2*time.Second, func() bool {
+		app.Advance(16 * time.Millisecond)
+		img := s.Picture()
+		return img != nil && img.Rect.Size() == size
+	})
+	s.Close()
+	open.Set(false)
+	app.Settle()
+	if img := s.Picture(); img == nil || img.Rect.Size() != size {
+		t.Fatalf("the last picture of an ended session is %v", img)
+	}
 }
 
 func TestViewPresentsPictureAndCursor(t *testing.T) {

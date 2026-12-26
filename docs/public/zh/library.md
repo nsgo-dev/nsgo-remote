@@ -62,7 +62,7 @@ func remoteView() client.SessionView {
 
 ## 嵌入 `client.SessionView`
 
-`client.SessionView` 实现了 `core.Node`。它会在获取首个非零布局尺寸后自动拨号，展示连接中提示、渲染实时画面与自定义浮层、在 Mac 锁屏时弹出内联解锁框，并在断开或出错时显示重连与关闭按钮。
+`client.SessionView` 实现了 `core.Node`。它会在获取首个非零布局尺寸后自动拨号，展示连接中提示、渲染实时画面与自定义浮层、在 Mac 锁屏时弹出内联解锁框，并在断开或出错时显示重连与关闭按钮。如果应用自行重连，可用 `Session.Picture` 取得最后一帧画面，在重连完成前显示。
 
 | 字段 | 用途 |
 | --- | --- |
