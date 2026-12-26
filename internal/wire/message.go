@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
+	"slices"
 )
 
 // Type is a message's type. Its value is part of the protocol: never
@@ -249,6 +251,7 @@ func (m *View) decode(d *decoder) {
 }
 
 func (m *AccessUnit) appendTo(b []byte) []byte {
+	b = slices.Grow(b, 17+uvarintLen(uint64(len(m.Data)))+len(m.Data))
 	b = binary.BigEndian.AppendUint32(b, m.Width)
 	b = binary.BigEndian.AppendUint32(b, m.Height)
 	b = binary.BigEndian.AppendUint64(b, uint64(m.Time))
@@ -264,6 +267,7 @@ func (*KeyframeRequest) appendTo(b []byte) []byte { return b }
 func (*KeyframeRequest) decode(*decoder)          {}
 
 func (m *CursorShape) appendTo(b []byte) []byte {
+	b = slices.Grow(b, 16+uvarintLen(uint64(len(m.Pixels)))+len(m.Pixels))
 	for _, v := range [...]uint32{m.Width, m.Height, m.HotX, m.HotY} {
 		b = binary.BigEndian.AppendUint32(b, v)
 	}
@@ -337,6 +341,13 @@ func (m *AuthResponse) appendTo(b []byte) []byte {
 
 func (m *AuthResponse) decode(d *decoder) {
 	m.Username, m.Password = d.string(), d.string()
+}
+
+func uvarintLen(v uint64) int {
+	if v < 1<<7 {
+		return 1
+	}
+	return (bits.Len64(v) + 6) / 7
 }
 
 func appendBool(b []byte, v bool) []byte {

@@ -417,71 +417,171 @@ func (c *Conn) Close(reason string) {
 // starve transfers.
 func (c *Conn) write() {
 	defer c.workers.Done()
-	var buf, picture, bulk []byte
-	// queued is when the picture being written was queued.
-	var queued int64
-	// controlled says control was written since the last flush, and
-	// bulkTurn that a picture just ended.
-	var controlled, bulkTurn bool
-	put := func(b []byte, flush bool) bool {
-		_, err := c.w.Write(b)
-		if err == nil && flush {
-			err = c.w.Flush()
-		}
-		if err != nil {
+	var (
+		msgBuf     []byte
+		bulkBuf    []byte
+		bulkType   Type
+		bulkOff    int
+		bulkActive bool
+
+		// Active AccessUnit streamed directly from picAU.Data without copying.
+		picAU     *AccessUnit
+		picHdr    [17 + binary.MaxVarintLen64]byte
+		picHdrLen int
+		picOff    int
+
+		// queued is when the picture being written was queued.
+		queued int64
+		// controlled says control was written since the last flush, and
+		// bulkTurn that a picture just ended.
+		controlled, bulkTurn bool
+		fh                   [headerSize]byte
+	)
+	flush := func() bool {
+		if err := c.w.Flush(); err != nil {
 			c.fail(err)
+			return false
 		}
-		return err == nil
+		return true
 	}
-	// next cuts b's first frame, returning it and the rest.
-	next := func(b []byte) ([]byte, []byte) {
-		n := headerSize + int(binary.BigEndian.Uint32(b[1:headerSize]))
-		if n == len(b) {
-			return b, nil
+	writeFrame := func(t byte, payload []byte, doFlush bool) bool {
+		fh[0] = t
+		binary.BigEndian.PutUint32(fh[1:], uint32(len(payload)))
+		if _, err := c.w.Write(fh[:]); err != nil {
+			c.fail(err)
+			return false
 		}
-		return b[:n], b[n:]
+		if len(payload) > 0 {
+			if _, err := c.w.Write(payload); err != nil {
+				c.fail(err)
+				return false
+			}
+		}
+		if doFlush {
+			return flush()
+		}
+		return true
 	}
+	writeFrames := func(t Type, payload []byte, doFlush bool) bool {
+		for len(payload) > chunkSize {
+			if !writeFrame(byte(t)|moreFlag, payload[:chunkSize], false) {
+				return false
+			}
+			payload = payload[chunkSize:]
+		}
+		return writeFrame(byte(t), payload, doFlush)
+	}
+	writePictureChunk := func() (int, bool, bool) {
+		total := picHdrLen + len(picAU.Data)
+		rem := total - picOff
+		n := min(rem, chunkSize)
+		more := rem > chunkSize
+		fh[0] = byte(TypeAccessUnit)
+		if more {
+			fh[0] |= moreFlag
+		}
+		binary.BigEndian.PutUint32(fh[1:], uint32(n))
+		if _, err := c.w.Write(fh[:]); err != nil {
+			c.fail(err)
+			return 0, false, false
+		}
+		if picOff < picHdrLen {
+			hTake := min(n, picHdrLen-picOff)
+			if _, err := c.w.Write(picHdr[picOff : picOff+hTake]); err != nil {
+				c.fail(err)
+				return 0, false, false
+			}
+			if dTake := n - hTake; dTake > 0 {
+				if _, err := c.w.Write(picAU.Data[:dTake]); err != nil {
+					c.fail(err)
+					return 0, false, false
+				}
+			}
+		} else if n > 0 {
+			dOff := picOff - picHdrLen
+			if _, err := c.w.Write(picAU.Data[dOff : dOff+n]); err != nil {
+				c.fail(err)
+				return 0, false, false
+			}
+		}
+		if !flush() {
+			return 0, false, false
+		}
+		picOff += n
+		last := !more
+		if last {
+			picAU = nil
+		}
+		return headerSize + n, last, true
+	}
+
+	const maxRetainBuf = 256 << 10
 	for {
-		m := c.q.pop(picture == nil, bulk == nil)
+		m := c.q.pop(picAU == nil, !bulkActive)
 		switch {
 		case m != nil && m.Type() == TypeAccessUnit:
-			picture = appendFrames(nil, TypeAccessUnit, marshal(m))
+			au := m.(*AccessUnit)
+			h := picHdr[:0]
+			h = binary.BigEndian.AppendUint32(h, au.Width)
+			h = binary.BigEndian.AppendUint32(h, au.Height)
+			h = binary.BigEndian.AppendUint64(h, uint64(au.Time))
+			h = appendBool(h, au.Key)
+			h = binary.AppendUvarint(h, uint64(len(au.Data)))
+			picHdrLen = len(h)
+			picAU = au
+			picOff = 0
 			queued = c.q.poppedAt
 		case m != nil && isBulk(m.Type()):
-			bulk = appendFrames(nil, m.Type(), marshal(m))
+			bulkType = m.Type()
+			bulkBuf = m.appendTo(bulkBuf[:0])
+			bulkOff = 0
+			bulkActive = true
 		case m != nil:
-			buf = appendFrames(buf[:0], m.Type(), marshal(m))
+			msgBuf = m.appendTo(msgBuf[:0])
 			_, bye := m.(*Bye)
-			if !put(buf, bye) {
+			if !writeFrames(m.Type(), msgBuf, bye) {
 				return
+			}
+			if cap(msgBuf) > maxRetainBuf {
+				msgBuf = nil
 			}
 			if bye {
 				close(c.byeSent)
 				return
 			}
 			controlled = true
-		case picture != nil && (bulk == nil || !bulkTurn):
+		case picAU != nil && (!bulkActive || !bulkTurn):
 			start := c.now()
-			var f []byte
-			f, picture = next(picture)
-			if !put(f, true) {
+			writtenBytes, last, ok := writePictureChunk()
+			if !ok {
 				return
 			}
-			controlled, bulkTurn = false, picture == nil
-			c.written(len(f), start, queued, picture == nil)
-		case bulk != nil:
+			controlled, bulkTurn = false, last
+			c.written(writtenBytes, start, queued, last)
+		case bulkActive:
 			// Control waiting in the buffer goes now, not after the bulk.
-			if controlled && !put(nil, true) {
+			if controlled && !flush() {
 				return
 			}
-			var f []byte
-			f, bulk = next(bulk)
-			if !put(f, false) {
+			rem := len(bulkBuf) - bulkOff
+			n := min(rem, chunkSize)
+			t := byte(bulkType)
+			if rem > chunkSize {
+				t |= moreFlag
+			}
+			if !writeFrame(t, bulkBuf[bulkOff:bulkOff+n], false) {
 				return
+			}
+			bulkOff += n
+			if bulkOff >= len(bulkBuf) {
+				bulkActive = false
+				if cap(bulkBuf) > maxRetainBuf {
+					bulkBuf = nil
+				}
 			}
 			controlled, bulkTurn = false, false
 		default:
-			if !put(nil, true) {
+			if !flush() {
 				return
 			}
 			controlled = false

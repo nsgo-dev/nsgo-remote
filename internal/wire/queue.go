@@ -26,12 +26,17 @@ type sendQueue struct {
 	wake    chan struct{}
 	bye     *Bye
 	control []Message
-	audio   []*Audio
-	picture *AccessUnit
+	// controlBacking retains control's backing array across drain cycles so
+	// steady-state pushes avoid heap allocations while preserving len(control).
+	controlBacking []Message
+	audio          []*Audio
+	audioBacking   [maxAudio]*Audio
+	picture        *AccessUnit
 	// pictureAt is when the waiting picture was queued, and poppedAt when
 	// the one pop last returned was; only the writer reads poppedAt.
 	pictureAt, poppedAt int64
 	bulk                []Message
+	bulkBacking         [maxBulk]Message
 	// room is closed when a bulk message leaves, waking senders waiting
 	// for room.
 	room chan struct{}
@@ -88,6 +93,22 @@ func (q *sendQueue) push(m Message) error {
 	if len(q.control) >= maxControl {
 		return ErrQueueFull
 	}
+	if len(q.control) == cap(q.control) {
+		if q.controlBacking == nil {
+			q.controlBacking = make([]Message, 0, 16)
+			q.control = q.controlBacking[:0]
+		} else if len(q.control) < cap(q.controlBacking) {
+			n := copy(q.controlBacking[:cap(q.controlBacking)], q.control)
+			clear(q.controlBacking[n:cap(q.controlBacking)])
+			q.control = q.controlBacking[:n]
+		} else {
+			newCap := min(maxControl, cap(q.controlBacking)*2)
+			nb := make([]Message, len(q.control), newCap)
+			copy(nb, q.control)
+			q.controlBacking = nb[:0]
+			q.control = nb
+		}
+	}
 	q.control = append(q.control, m)
 	q.signal()
 	return nil
@@ -132,6 +153,11 @@ func (q *sendQueue) pushAudio(m *Audio) (dropped int) {
 		q.audio = q.audio[1:]
 		dropped = 1
 	}
+	if len(q.audio) == cap(q.audio) {
+		n := copy(q.audioBacking[:], q.audio)
+		clear(q.audioBacking[n:])
+		q.audio = q.audioBacking[:n]
+	}
 	q.audio = append(q.audio, m)
 	q.signal()
 	return dropped
@@ -144,6 +170,11 @@ func (q *sendQueue) pushBulk(m Message) (wait <-chan struct{}) {
 	defer q.mu.Unlock()
 	if len(q.bulk) >= maxBulk {
 		return q.room
+	}
+	if len(q.bulk) == cap(q.bulk) {
+		n := copy(q.bulkBacking[:], q.bulk)
+		clear(q.bulkBacking[n:])
+		q.bulk = q.bulkBacking[:n]
 	}
 	q.bulk = append(q.bulk, m)
 	q.signal()
@@ -167,7 +198,7 @@ func (q *sendQueue) pop(picture, bulk bool) Message {
 		q.control[0] = nil
 		q.control = q.control[1:]
 		if len(q.control) == 0 {
-			q.control = nil
+			q.control = q.controlBacking[:0]
 		}
 		return m
 	case len(q.audio) > 0:
@@ -175,7 +206,7 @@ func (q *sendQueue) pop(picture, bulk bool) Message {
 		q.audio[0] = nil
 		q.audio = q.audio[1:]
 		if len(q.audio) == 0 {
-			q.audio = nil
+			q.audio = q.audioBacking[:0]
 		}
 		return m
 	case picture && q.picture != nil:
@@ -186,6 +217,9 @@ func (q *sendQueue) pop(picture, bulk bool) Message {
 		m := q.bulk[0]
 		q.bulk[0] = nil
 		q.bulk = q.bulk[1:]
+		if len(q.bulk) == 0 {
+			q.bulk = q.bulkBacking[:0]
+		}
 		close(q.room)
 		q.room = make(chan struct{})
 		return m

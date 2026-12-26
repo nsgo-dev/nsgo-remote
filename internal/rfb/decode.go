@@ -24,40 +24,58 @@ const (
 // implementing io.ByteReader so compress/flate never reads ahead past the
 // current chunk boundary.
 type byteQueue struct {
-	data []byte
+	buf []byte
+	off int
 }
 
 func (q *byteQueue) appendFrom(r io.Reader, n int) error {
-	if len(q.data) == 0 {
-		q.data = q.data[:0]
+	if q.off == len(q.buf) {
+		q.buf = q.buf[:0]
+		q.off = 0
 	}
-	if cap(q.data)-len(q.data) < n {
-		// Compact unread tail to the front before growing.
-		fresh := make([]byte, len(q.data), len(q.data)+n)
-		copy(fresh, q.data)
-		q.data = fresh
+	if cap(q.buf)-len(q.buf) < n {
+		rem := len(q.buf) - q.off
+		if cap(q.buf) >= rem+n {
+			copy(q.buf, q.buf[q.off:])
+			q.buf = q.buf[:rem]
+			q.off = 0
+		} else {
+			newCap := max(rem+n, cap(q.buf)*2)
+			fresh := make([]byte, rem, newCap)
+			copy(fresh, q.buf[q.off:])
+			q.buf = fresh
+			q.off = 0
+		}
 	}
-	off := len(q.data)
-	q.data = q.data[:off+n]
-	_, err := io.ReadFull(r, q.data[off:])
+	start := len(q.buf)
+	q.buf = q.buf[:start+n]
+	_, err := io.ReadFull(r, q.buf[start:])
 	return err
 }
 
 func (q *byteQueue) Read(p []byte) (int, error) {
-	if len(q.data) == 0 {
+	if q.off >= len(q.buf) {
 		return 0, io.EOF
 	}
-	n := copy(p, q.data)
-	q.data = q.data[n:]
+	n := copy(p, q.buf[q.off:])
+	q.off += n
+	if q.off == len(q.buf) {
+		q.buf = q.buf[:0]
+		q.off = 0
+	}
 	return n, nil
 }
 
 func (q *byteQueue) ReadByte() (byte, error) {
-	if len(q.data) == 0 {
+	if q.off >= len(q.buf) {
 		return 0, io.EOF
 	}
-	b := q.data[0]
-	q.data = q.data[1:]
+	b := q.buf[q.off]
+	q.off++
+	if q.off == len(q.buf) {
+		q.buf = q.buf[:0]
+		q.off = 0
+	}
 	return b, nil
 }
 
@@ -86,7 +104,8 @@ func (z *zlibStream) close() {
 		_ = z.zr.Close()
 		z.zr = nil
 	}
-	z.q.data = nil
+	z.q.buf = z.q.buf[:0]
+	z.q.off = 0
 }
 
 // framebuffer maintains the server's 32bpp BGRA image and persistent decoders.
@@ -98,6 +117,8 @@ type framebuffer struct {
 	zlibDec zlibStream
 	zrleDec zlibStream
 	scratch []byte
+	tile    [64 * 64 * 4]byte
+	rawTile [64 * 64 * 3]byte
 }
 
 func newFramebuffer(w, h int) *framebuffer {
@@ -187,6 +208,19 @@ func (fb *framebuffer) decodeRaw(r io.Reader, x, y, w, h int) error {
 		return nil
 	}
 	stride := fb.width * 4
+	if x >= 0 && y >= 0 && x+w <= fb.width && y+h <= fb.height {
+		if x == 0 && w == fb.width {
+			_, err := io.ReadFull(r, fb.pix[y*stride:(y+h)*stride])
+			return err
+		}
+		for dy := range h {
+			off := (y+dy)*stride + x*4
+			if _, err := io.ReadFull(r, fb.pix[off:off+rowBytes]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	row := fb.ensureScratch(rowBytes)
 	for dy := range h {
 		if _, err := io.ReadFull(r, row); err != nil {
@@ -266,10 +300,11 @@ func (fb *framebuffer) decodeCopyRect(r io.Reader, x, y, w, h int) error {
 }
 
 func (fb *framebuffer) decodeZlib(r io.Reader, x, y, w, h int) error {
-	var length uint32
-	if err := binary.Read(r, binary.BigEndian, &length); err != nil {
+	var lb [4]byte
+	if _, err := io.ReadFull(r, lb[:]); err != nil {
 		return err
 	}
+	length := binary.BigEndian.Uint32(lb[:])
 	if length == 0 {
 		return nil
 	}
@@ -283,10 +318,11 @@ func (fb *framebuffer) decodeZlib(r io.Reader, x, y, w, h int) error {
 // decodeZRLE decodes RFC 6143 §7.7.6 ZRLE tiles using 3-byte little-endian
 // CPixels ([B, G, R]) matching our 32bpp depth-24 BGRA SetPixelFormat.
 func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
-	var length uint32
-	if err := binary.Read(r, binary.BigEndian, &length); err != nil {
+	var lb [4]byte
+	if _, err := io.ReadFull(r, lb[:]); err != nil {
 		return err
 	}
+	length := binary.BigEndian.Uint32(lb[:])
 	if length == 0 {
 		return nil
 	}
@@ -298,17 +334,29 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 	var (
 		b1      [1]byte
 		cpix    [3]byte
-		palette [128][4]byte
-		tile    [64 * 64 * 4]byte
+		palette [128]uint32
 	)
+	tile := fb.tile[:]
+	rawTile := fb.rawTile[:]
 
 	readByte := func() (byte, error) {
 		_, err := io.ReadFull(zr, b1[:])
 		return b1[0], err
 	}
-	readCPixel := func() ([4]byte, error) {
+	readCPixel32 := func() (uint32, error) {
 		_, err := io.ReadFull(zr, cpix[:])
-		return [4]byte{cpix[0], cpix[1], cpix[2], 0xFF}, err
+		return uint32(cpix[0]) | uint32(cpix[1])<<8 | uint32(cpix[2])<<16 | 0xFF000000, err
+	}
+	readPalette := func(n int) error {
+		buf := rawTile[:n*3]
+		if _, err := io.ReadFull(zr, buf); err != nil {
+			return err
+		}
+		for i := range n {
+			o := i * 3
+			palette[i] = uint32(buf[o]) | uint32(buf[o+1])<<8 | uint32(buf[o+2])<<16 | 0xFF000000
+		}
+		return nil
 	}
 	readRunLen := func() (int, error) {
 		run := 1
@@ -337,31 +385,38 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 
 			switch {
 			case sub == 0: // Raw
-				for i := range pixels {
-					c, err := readCPixel()
-					if err != nil {
-						return err
+				buf := rawTile[:pixels*3]
+				if _, err := io.ReadFull(zr, buf); err != nil {
+					return err
+				}
+				dst := tile[:pixels*4]
+				if pixels > 0 {
+					_ = buf[pixels*3-1]
+					_ = dst[pixels*4-1]
+					for i := range pixels {
+						si := i * 3
+						di := i * 4
+						dst[di] = buf[si]
+						dst[di+1] = buf[si+1]
+						dst[di+2] = buf[si+2]
+						dst[di+3] = 0xFF
 					}
-					copy(tile[i*4:i*4+4], c[:])
 				}
 
 			case sub == 1: // Solid
-				c, err := readCPixel()
+				c, err := readCPixel32()
 				if err != nil {
 					return err
 				}
-				for i := range pixels {
-					copy(tile[i*4:i*4+4], c[:])
+				dst := tile[:pixels*4]
+				for i := 0; i < len(dst); i += 4 {
+					binary.LittleEndian.PutUint32(dst[i:], c)
 				}
 
 			case sub >= 2 && sub <= 16: // Packed palette
 				palSize := int(sub)
-				for i := range palSize {
-					c, err := readCPixel()
-					if err != nil {
-						return err
-					}
-					palette[i] = c
+				if err := readPalette(palSize); err != nil {
+					return err
 				}
 				bitsPerPix := 4
 				mask := byte(0x0F)
@@ -373,32 +428,56 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					bitsPerPix = 2
 					mask = 0x03
 				}
+				rowBytes := (tw*bitsPerPix + 7) / 8
+				packed := rawTile[:th*rowBytes]
+				if _, err := io.ReadFull(zr, packed); err != nil {
+					return err
+				}
+				dst := tile[:pixels*4]
 				for row := range th {
-					var cur byte
-					bitsLeft := 0
-					for col := range tw {
-						if bitsLeft == 0 {
-							b, err := readByte()
-							if err != nil {
-								return err
+					pRow := packed[row*rowBytes : (row+1)*rowBytes]
+					dRow := dst[row*tw*4 : (row+1)*tw*4]
+					switch bitsPerPix {
+					case 4:
+						for col := 0; col < tw; col += 2 {
+							b := pRow[col>>1]
+							hi := int(b >> 4)
+							if hi >= palSize {
+								return errors.New("rfb: ZRLE palette index out of range")
 							}
-							cur = b
-							bitsLeft = 8
+							binary.LittleEndian.PutUint32(dRow[col*4:], palette[hi])
+							if col+1 < tw {
+								lo := int(b & 0x0F)
+								if lo >= palSize {
+									return errors.New("rfb: ZRLE palette index out of range")
+								}
+								binary.LittleEndian.PutUint32(dRow[(col+1)*4:], palette[lo])
+							}
 						}
-						bitsLeft -= bitsPerPix
-						idx := int((cur >> bitsLeft) & mask)
-						if idx >= palSize {
-							return errors.New("rfb: ZRLE palette index out of range")
+					default:
+						var cur byte
+						bitsLeft := 0
+						pIdx := 0
+						for col := range tw {
+							if bitsLeft == 0 {
+								cur = pRow[pIdx]
+								pIdx++
+								bitsLeft = 8
+							}
+							bitsLeft -= bitsPerPix
+							idx := int((cur >> bitsLeft) & mask)
+							if idx >= palSize {
+								return errors.New("rfb: ZRLE palette index out of range")
+							}
+							binary.LittleEndian.PutUint32(dRow[col*4:], palette[idx])
 						}
-						off := (row*tw + col) * 4
-						copy(tile[off:off+4], palette[idx][:])
 					}
 				}
 
 			case sub == 128: // Plain RLE
 				pos := 0
 				for pos < pixels {
-					c, err := readCPixel()
+					c, err := readCPixel32()
 					if err != nil {
 						return err
 					}
@@ -409,20 +488,17 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					if pos+run > pixels {
 						return errors.New("rfb: ZRLE plain RLE overflow")
 					}
-					for range run {
-						copy(tile[pos*4:pos*4+4], c[:])
-						pos++
+					end := (pos + run) * 4
+					for off := pos * 4; off < end; off += 4 {
+						binary.LittleEndian.PutUint32(tile[off:], c)
 					}
+					pos += run
 				}
 
 			case sub >= 130: // Palette RLE
 				palSize := int(sub - 128)
-				for i := range palSize {
-					c, err := readCPixel()
-					if err != nil {
-						return err
-					}
-					palette[i] = c
+				if err := readPalette(palSize); err != nil {
+					return err
 				}
 				pos := 0
 				for pos < pixels {
@@ -445,10 +521,11 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 						return errors.New("rfb: ZRLE palette RLE overflow")
 					}
 					c := palette[idx]
-					for range run {
-						copy(tile[pos*4:pos*4+4], c[:])
-						pos++
+					end := (pos + run) * 4
+					for off := pos * 4; off < end; off += 4 {
+						binary.LittleEndian.PutUint32(tile[off:], c)
 					}
+					pos += run
 				}
 
 			default:

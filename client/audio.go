@@ -438,20 +438,27 @@ func (r *resampler) process(in []float32, step float64, out []float32) []float32
 		r.pos, r.started = 1, true
 	}
 	r.buf = append(r.buf, in...)
-	n := len(r.buf) / AudioChannels
+	buf := r.buf
+	n := len(buf) / AudioChannels
+	if avail := float64(n-2) - r.pos; avail > 0 && step > 0 {
+		out = slices.Grow(out, (int(avail/step)+2)*AudioChannels)
+	}
+	pos := r.pos
 	for {
-		i := int(r.pos)
+		i := int(pos)
 		if i+2 >= n {
 			break
 		}
-		f := float32(r.pos - float64(i))
-		for c := range AudioChannels {
-			out = append(out, hermite(
-				r.buf[(i-1)*AudioChannels+c], r.buf[i*AudioChannels+c],
-				r.buf[(i+1)*AudioChannels+c], r.buf[(i+2)*AudioChannels+c], f))
-		}
-		r.pos += step
+		f := float32(pos - float64(i))
+		base := i * 2
+		s := buf[base-2 : base+6]
+		out = append(out,
+			hermite(s[0], s[2], s[4], s[6], f),
+			hermite(s[1], s[3], s[5], s[7], f),
+		)
+		pos += step
 	}
+	r.pos = pos
 	// Keep the frame before the next one out and those after it.
 	keep := int(r.pos) - 1
 	if keep > 0 {

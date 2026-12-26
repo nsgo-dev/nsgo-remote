@@ -307,24 +307,121 @@ func newYUVMatrix(bt601, fullRange bool) yuvMatrix {
 
 // streamMatrix is the matrix of the server's streams, limited-range BT.709
 // as NSGo Media's encoders tag them.
-var streamMatrix = newYUVMatrix(false, false)
+var (
+	streamMatrix = newYUVMatrix(false, false)
+
+	// 16-bit fixed-point lookup tables derived from streamMatrix for fast
+	// CPU NV12-to-RGBA fallback conversion.
+	streamYTab  [256]int32
+	streamRVTab [256]int32
+	streamGUTab [256]int32
+	streamGVTab [256]int32
+	streamBUTab [256]int32
+)
+
+func init() {
+	m := &streamMatrix
+	for i := range 256 {
+		f := float64(i)
+		streamYTab[i] = int32(math.Round(float64(m[0][0])*f*65536)) + 32768
+		streamRVTab[i] = int32(math.Round((float64(m[0][2])*f + float64(m[0][3])*255) * 65536))
+		streamGUTab[i] = int32(math.Round((float64(m[1][1])*f + float64(m[1][3])*255) * 65536))
+		streamGVTab[i] = int32(math.Round(float64(m[1][2]) * f * 65536))
+		streamBUTab[i] = int32(math.Round((float64(m[2][1])*f + float64(m[2][3])*255) * 65536))
+	}
+}
+
+func clampUint8(v int32) uint8 {
+	if uint32(v) <= 255 {
+		return uint8(v)
+	}
+	if v < 0 {
+		return 0
+	}
+	return 255
+}
 
 // nv12ToRGBA converts planes to RGBA through streamMatrix, for the picture
 // a View falling back from the GPU shows until the next one.
 func nv12ToRGBA(f *codec.Frame) *image.RGBA {
 	w, h := f.Width, f.Height
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	m := &streamMatrix
-	for y := range h {
-		row := img.Pix[y*img.Stride:]
-		for x := range w {
-			uv := f.UV[(y/2)*f.UVStride+x/2*2:]
-			s := [4]float32{float32(f.Data[y*f.Stride+x]) / 255, float32(uv[0]) / 255, float32(uv[1]) / 255, 1}
-			for c := range 3 {
-				v := m[c][0]*s[0] + m[c][1]*s[1] + m[c][2]*s[2] + m[c][3]
-				row[x*4+c] = uint8(math.Round(float64(min(max(v, 0), 1) * 255)))
-			}
-			row[x*4+3] = 255
+	if w <= 0 || h <= 0 {
+		return img
+	}
+	evenW, evenH := w&^1, h&^1
+	for y := 0; y < evenH; y += 2 {
+		yrow0 := f.Data[y*f.Stride : y*f.Stride+w]
+		yrow1 := f.Data[(y+1)*f.Stride : (y+1)*f.Stride+w]
+		uvrow := f.UV[(y/2)*f.UVStride:]
+		drow0 := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		drow1 := img.Pix[(y+1)*img.Stride : (y+1)*img.Stride+w*4]
+		_ = drow0[w*4-1]
+		_ = drow1[w*4-1]
+		for x := 0; x < evenW; x += 2 {
+			u, v := uvrow[x], uvrow[x+1]
+			rv := streamRVTab[v]
+			guv := streamGUTab[u] + streamGVTab[v]
+			bu := streamBUTab[u]
+			o := x * 4
+
+			yy := streamYTab[yrow0[x]]
+			drow0[o] = clampUint8((yy + rv) >> 16)
+			drow0[o+1] = clampUint8((yy + guv) >> 16)
+			drow0[o+2] = clampUint8((yy + bu) >> 16)
+			drow0[o+3] = 255
+
+			yy = streamYTab[yrow0[x+1]]
+			drow0[o+4] = clampUint8((yy + rv) >> 16)
+			drow0[o+5] = clampUint8((yy + guv) >> 16)
+			drow0[o+6] = clampUint8((yy + bu) >> 16)
+			drow0[o+7] = 255
+
+			yy = streamYTab[yrow1[x]]
+			drow1[o] = clampUint8((yy + rv) >> 16)
+			drow1[o+1] = clampUint8((yy + guv) >> 16)
+			drow1[o+2] = clampUint8((yy + bu) >> 16)
+			drow1[o+3] = 255
+
+			yy = streamYTab[yrow1[x+1]]
+			drow1[o+4] = clampUint8((yy + rv) >> 16)
+			drow1[o+5] = clampUint8((yy + guv) >> 16)
+			drow1[o+6] = clampUint8((yy + bu) >> 16)
+			drow1[o+7] = 255
+		}
+		if evenW < w {
+			u, v := uvrow[evenW], uvrow[evenW+1]
+			rv := streamRVTab[v]
+			guv := streamGUTab[u] + streamGVTab[v]
+			bu := streamBUTab[u]
+			o := evenW * 4
+
+			yy := streamYTab[yrow0[evenW]]
+			drow0[o] = clampUint8((yy + rv) >> 16)
+			drow0[o+1] = clampUint8((yy + guv) >> 16)
+			drow0[o+2] = clampUint8((yy + bu) >> 16)
+			drow0[o+3] = 255
+
+			yy = streamYTab[yrow1[evenW]]
+			drow1[o] = clampUint8((yy + rv) >> 16)
+			drow1[o+1] = clampUint8((yy + guv) >> 16)
+			drow1[o+2] = clampUint8((yy + bu) >> 16)
+			drow1[o+3] = 255
+		}
+	}
+	if evenH < h {
+		yrow := f.Data[evenH*f.Stride : evenH*f.Stride+w]
+		uvrow := f.UV[(evenH/2)*f.UVStride:]
+		drow := img.Pix[evenH*img.Stride : evenH*img.Stride+w*4]
+		for x := 0; x < w; x++ {
+			uv := x &^ 1
+			u, v := uvrow[uv], uvrow[uv+1]
+			yy := streamYTab[yrow[x]]
+			o := x * 4
+			drow[o] = clampUint8((yy + streamRVTab[v]) >> 16)
+			drow[o+1] = clampUint8((yy + streamGUTab[u] + streamGVTab[v]) >> 16)
+			drow[o+2] = clampUint8((yy + streamBUTab[u]) >> 16)
+			drow[o+3] = 255
 		}
 	}
 	return img
@@ -336,32 +433,72 @@ func rgbaToNV12(img *image.RGBA) *codec.Frame {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	cw, ch := (w+1)/2, (h+1)/2
 	f := &codec.Frame{Format: codec.NV12, Width: w, Height: h, Data: make([]byte, w*h), Stride: w, UV: make([]byte, cw*2*ch), UVStride: cw * 2}
-	const kr, kb = 0.2126, 0.0722
-	luma := func(r, g, b float64) float64 { return kr*r + (1-kr-kb)*g + kb*b }
-	at := func(x, y int) (float64, float64, float64) {
-		p := img.Pix[y*img.Stride+x*4:]
-		return float64(p[0]) / 255, float64(p[1]) / 255, float64(p[2]) / 255
+	if w <= 0 || h <= 0 {
+		return f
 	}
-	for y := range h {
-		for x := range w {
-			f.Data[y*w+x] = uint8(math.Round(16 + 219*luma(at(x, y))))
+	evenW, evenH := w&^1, h&^1
+	for y := 0; y < evenH; y += 2 {
+		srow0 := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		srow1 := img.Pix[(y+1)*img.Stride : (y+1)*img.Stride+w*4]
+		yrow0 := f.Data[y*w : (y+1)*w]
+		yrow1 := f.Data[(y+1)*w : (y+2)*w]
+		uvrow := f.UV[(y/2)*f.UVStride : (y/2)*f.UVStride+cw*2]
+		_ = srow0[w*4-1]
+		_ = srow1[w*4-1]
+		for x := 0; x < evenW; x += 2 {
+			o := x * 4
+			r00, g00, b00 := int32(srow0[o]), int32(srow0[o+1]), int32(srow0[o+2])
+			r10, g10, b10 := int32(srow0[o+4]), int32(srow0[o+5]), int32(srow0[o+6])
+			r01, g01, b01 := int32(srow1[o]), int32(srow1[o+1]), int32(srow1[o+2])
+			r11, g11, b11 := int32(srow1[o+4]), int32(srow1[o+5]), int32(srow1[o+6])
+
+			yrow0[x] = byte((11966*r00+40255*g00+4064*b00+32768)>>16 + 16)
+			yrow0[x+1] = byte((11966*r10+40255*g10+4064*b10+32768)>>16 + 16)
+			yrow1[x] = byte((11966*r01+40255*g01+4064*b01+32768)>>16 + 16)
+			yrow1[x+1] = byte((11966*r11+40255*g11+4064*b11+32768)>>16 + 16)
+
+			sr := r00 + r10 + r01 + r11
+			sg := g00 + g10 + g01 + g11
+			sb := b00 + b10 + b01 + b11
+			uvrow[x] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
+			uvrow[x+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
+		}
+		if evenW < w {
+			o := evenW * 4
+			r00, g00, b00 := int32(srow0[o]), int32(srow0[o+1]), int32(srow0[o+2])
+			r01, g01, b01 := int32(srow1[o]), int32(srow1[o+1]), int32(srow1[o+2])
+			yrow0[evenW] = byte((11966*r00+40255*g00+4064*b00+32768)>>16 + 16)
+			yrow1[evenW] = byte((11966*r01+40255*g01+4064*b01+32768)>>16 + 16)
+			sr := (r00 + r01) << 1
+			sg := (g00 + g01) << 1
+			sb := (b00 + b01) << 1
+			uvrow[evenW] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
+			uvrow[evenW+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
 		}
 	}
-	for cy := range ch {
-		for cx := range cw {
-			var r, g, b float64
-			n := 0.0
-			for y := 2 * cy; y < min(2*cy+2, h); y++ {
-				for x := 2 * cx; x < min(2*cx+2, w); x++ {
-					pr, pg, pb := at(x, y)
-					r, g, b, n = r+pr, g+pg, b+pb, n+1
-				}
-			}
-			r, g, b = r/n, g/n, b/n
-			l := luma(r, g, b)
-			i := cy*f.UVStride + cx*2
-			f.UV[i] = uint8(math.Round(128 + 224*(b-l)/(2*(1-kb))))
-			f.UV[i+1] = uint8(math.Round(128 + 224*(r-l)/(2*(1-kr))))
+	if evenH < h {
+		srow := img.Pix[evenH*img.Stride : evenH*img.Stride+w*4]
+		yrow := f.Data[evenH*w : (evenH+1)*w]
+		uvrow := f.UV[(evenH/2)*f.UVStride : (evenH/2)*f.UVStride+cw*2]
+		for x := 0; x < evenW; x += 2 {
+			o := x * 4
+			r0, g0, b0 := int32(srow[o]), int32(srow[o+1]), int32(srow[o+2])
+			r1, g1, b1 := int32(srow[o+4]), int32(srow[o+5]), int32(srow[o+6])
+			yrow[x] = byte((11966*r0+40255*g0+4064*b0+32768)>>16 + 16)
+			yrow[x+1] = byte((11966*r1+40255*g1+4064*b1+32768)>>16 + 16)
+			sr := (r0 + r1) << 1
+			sg := (g0 + g1) << 1
+			sb := (b0 + b1) << 1
+			uvrow[x] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
+			uvrow[x+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
+		}
+		if evenW < w {
+			o := evenW * 4
+			r0, g0, b0 := int32(srow[o]), int32(srow[o+1]), int32(srow[o+2])
+			yrow[evenW] = byte((11966*r0+40255*g0+4064*b0+32768)>>16 + 16)
+			sr, sg, sb := r0<<2, g0<<2, b0<<2
+			uvrow[evenW] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
+			uvrow[evenW+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
 		}
 	}
 	return f

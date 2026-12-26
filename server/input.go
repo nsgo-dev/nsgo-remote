@@ -34,7 +34,9 @@ const maxInputQueue = 1024
 type inputQueue struct {
 	mu          sync.Mutex
 	cond        *sync.Cond
-	items       []inputEvent
+	buf         []inputEvent // power-of-2 ring buffer, up to maxInputQueue
+	head        int
+	count       int
 	hasButtons  bool
 	lastButtons Buttons
 	closed      bool
@@ -63,29 +65,41 @@ func (q *inputQueue) push(ev inputEvent) {
 		q.hasButtons = true
 		q.lastButtons = ev.buttons
 	}
-	if !ev.transition {
-		if n := len(q.items); n > 0 {
-			tail := &q.items[n-1]
-			if !tail.transition && tail.kind == ev.kind && tail.buttons == ev.buttons {
-				switch ev.kind {
-				case inputPointer:
-					tail.x, tail.y = ev.x, ev.y
-					return
-				case inputPointerDelta:
-					tail.x += ev.x
-					tail.y += ev.y
-					return
-				}
+	if !ev.transition && q.count > 0 {
+		tail := &q.buf[(q.head+q.count-1)&(len(q.buf)-1)]
+		if !tail.transition && tail.kind == ev.kind && tail.buttons == ev.buttons {
+			switch ev.kind {
+			case inputPointer:
+				tail.x, tail.y = ev.x, ev.y
+				return
+			case inputPointerDelta:
+				tail.x += ev.x
+				tail.y += ev.y
+				return
 			}
 		}
 	}
-	for len(q.items) >= maxInputQueue && !q.closed {
+	for q.count >= maxInputQueue && !q.closed {
 		q.cond.Wait()
 	}
 	if q.closed {
 		return
 	}
-	q.items = append(q.items, ev)
+	if q.count == len(q.buf) {
+		newCap := 16
+		if len(q.buf) > 0 {
+			newCap = min(maxInputQueue, len(q.buf)*2)
+		}
+		nb := make([]inputEvent, newCap)
+		if q.count > 0 {
+			n := copy(nb, q.buf[q.head:])
+			copy(nb[n:], q.buf[:q.head])
+		}
+		q.buf = nb
+		q.head = 0
+	}
+	q.buf[(q.head+q.count)&(len(q.buf)-1)] = ev
+	q.count++
 	q.cond.Signal()
 }
 
@@ -105,18 +119,18 @@ func (q *inputQueue) run(inj Injector, sendSAS func()) {
 	sasInj, _ := inj.(SASInjector)
 	for {
 		q.mu.Lock()
-		for len(q.items) == 0 && !q.closed {
+		for q.count == 0 && !q.closed {
 			q.cond.Wait()
 		}
-		if len(q.items) == 0 && q.closed {
+		if q.count == 0 && q.closed {
 			q.mu.Unlock()
 			return
 		}
-		ev := q.items[0]
-		copy(q.items, q.items[1:])
-		q.items[len(q.items)-1] = inputEvent{}
-		q.items = q.items[:len(q.items)-1]
-		if len(q.items) == maxInputQueue-1 {
+		ev := q.buf[q.head]
+		q.buf[q.head] = inputEvent{}
+		q.head = (q.head + 1) & (len(q.buf) - 1)
+		q.count--
+		if q.count == maxInputQueue-1 {
 			q.cond.Broadcast()
 		}
 		q.mu.Unlock()

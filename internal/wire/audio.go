@@ -1,6 +1,9 @@
 package wire
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"slices"
+)
 
 // The sound messages, which a server sends only to a client whose hello
 // lists CapAudio, numbered in the room 40 to 47 kept for sound.
@@ -28,6 +31,7 @@ type Audio struct {
 func (*Audio) Type() Type { return TypeAudio }
 
 func (m *Audio) appendTo(b []byte) []byte {
+	b = slices.Grow(b, 8+uvarintLen(uint64(len(m.Data)))+len(m.Data))
 	return appendBytes(binary.BigEndian.AppendUint64(b, uint64(m.Time)), m.Data)
 }
 

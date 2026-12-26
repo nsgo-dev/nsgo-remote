@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // A frame is a header of a type byte and a big-endian uint32 length, then
@@ -29,6 +30,11 @@ var errTooLarge = errors.New("wire: message too large")
 
 // appendFrames appends payload to b as frames of type t, in chunks.
 func appendFrames(b []byte, t Type, payload []byte) []byte {
+	chunks := 1
+	if len(payload) > chunkSize {
+		chunks = (len(payload) + chunkSize - 1) / chunkSize
+	}
+	b = slices.Grow(b, len(payload)+chunks*headerSize)
 	for len(payload) > chunkSize {
 		b = appendFrame(b, byte(t)|moreFlag, payload[:chunkSize])
 		payload = payload[chunkSize:]
@@ -42,10 +48,47 @@ func appendFrame(b []byte, t byte, payload []byte) []byte {
 	return append(b, payload...)
 }
 
+// aliasesPayload reports whether unmarshal for type t keeps a sub-slice of
+// payload in the returned Message rather than copying out of it.
+func aliasesPayload(t Type) bool {
+	switch t {
+	case TypeAccessUnit, TypeAudio, TypeCursorShape, TypeClipboard, TypeFileData:
+		return true
+	}
+	return false
+}
+
+// chunkHint estimates the full payload length from a multi-chunk message's
+// first chunk so reassembly allocates once instead of doubling.
+func chunkHint(t Type, first []byte, n int) int {
+	const maxHint = 2 << 20
+	var off int
+	switch t {
+	case TypeAccessUnit:
+		off = 17
+	case TypeCursorShape:
+		off = 16
+	case TypeFileData:
+		off = 4
+	default:
+		return min(max(n*2, chunkSize*2), maxMessage)
+	}
+	if len(first) > off {
+		if dlen, k := binary.Uvarint(first[off:]); k > 0 && dlen <= uint64(maxHint-off-k) {
+			if exact := off + k + int(dlen); exact >= n {
+				return exact
+			}
+		}
+	}
+	return min(max(n*2, chunkSize*2), maxMessage)
+}
+
 // frameReader reads frames and joins the chunks of each message.
 type frameReader struct {
 	r       *bufio.Reader
 	header  [headerSize]byte
+	scratch [256]byte
+	first   []byte
 	partial map[Type][]byte
 }
 
@@ -65,20 +108,66 @@ func (r *frameReader) next() (Type, []byte, error) {
 		if n > maxFrame {
 			return 0, nil, fmt.Errorf("%w: a frame of %d bytes", errTooLarge, n)
 		}
-		prev := r.partial[t]
-		if len(prev)+int(n) > maxMessage {
-			return 0, nil, fmt.Errorf("%w: a message over %d bytes", errTooLarge, maxMessage)
+		var prev []byte
+		if len(r.partial) > 0 {
+			prev = r.partial[t]
 		}
-		payload := append(prev, make([]byte, n)...)
-		if _, err := io.ReadFull(r.r, payload[len(prev):]); err != nil {
-			return 0, nil, noEOF(err)
-		}
-		if more {
+		if prev == nil {
+			if !more {
+				var payload []byte
+				if int(n) <= len(r.scratch) && !aliasesPayload(t) {
+					payload = r.scratch[:n]
+				} else {
+					payload = make([]byte, n)
+				}
+				if _, err := io.ReadFull(r.r, payload); err != nil {
+					return 0, nil, noEOF(err)
+				}
+				return t, payload, nil
+			}
+			if int(n) <= chunkSize && (t == TypeAccessUnit || t == TypeCursorShape || t == TypeFileData) {
+				if r.first == nil {
+					r.first = make([]byte, chunkSize)
+				}
+				if _, err := io.ReadFull(r.r, r.first[:n]); err != nil {
+					return 0, nil, noEOF(err)
+				}
+				capHint := chunkHint(t, r.first[:n], int(n))
+				payload := make([]byte, n, capHint)
+				copy(payload, r.first[:n])
+				r.partial[t] = payload
+				continue
+			}
+			capHint := min(max(int(n)*2, chunkSize*2), maxMessage)
+			payload := make([]byte, n, capHint)
+			if _, err := io.ReadFull(r.r, payload); err != nil {
+				return 0, nil, noEOF(err)
+			}
 			r.partial[t] = payload
 			continue
 		}
+		off := len(prev)
+		need := off + int(n)
+		if need > maxMessage {
+			return 0, nil, fmt.Errorf("%w: a message over %d bytes", errTooLarge, maxMessage)
+		}
+		if cap(prev) < need {
+			newCap := min(max(need, cap(prev)*2), maxMessage)
+			buf := make([]byte, need, newCap)
+			copy(buf, prev)
+			prev = buf
+		} else {
+			prev = prev[:need]
+		}
+		if _, err := io.ReadFull(r.r, prev[off:]); err != nil {
+			return 0, nil, noEOF(err)
+		}
+		if more {
+			r.partial[t] = prev
+			continue
+		}
 		delete(r.partial, t)
-		return t, payload, nil
+		return t, prev, nil
 	}
 }
 

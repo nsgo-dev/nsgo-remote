@@ -1,6 +1,9 @@
 package wire
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"slices"
+)
 
 // The clipboard and file transfer messages, which a sender sends only to a
 // peer whose Hello lists CapClipboard, CapFiles or CapServerFiles. They are
@@ -117,6 +120,7 @@ func isBulk(t Type) bool {
 }
 
 func (m *Clipboard) appendTo(b []byte) []byte {
+	b = slices.Grow(b, uvarintLen(uint64(len(m.Text)))+len(m.Text)+uvarintLen(uint64(len(m.PNG)))+len(m.PNG)+uvarintLen(m.Skipped))
 	b = appendString(b, m.Text)
 	b = appendBytes(b, m.PNG)
 	return binary.AppendUvarint(b, m.Skipped)
@@ -152,6 +156,7 @@ func (m *FileEntry) decode(d *decoder) {
 }
 
 func (m *FileData) appendTo(b []byte) []byte {
+	b = slices.Grow(b, 4+uvarintLen(uint64(len(m.Data)))+len(m.Data))
 	return appendBytes(binary.BigEndian.AppendUint32(b, m.ID), m.Data)
 }
 

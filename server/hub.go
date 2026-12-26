@@ -46,6 +46,9 @@ type captureHub struct {
 	running bool
 	cancel  context.CancelFunc
 	done    chan struct{}
+
+	// snap is reused by captureHub.run's sequential snapshot calls.
+	snap []activeCodec
 }
 
 type codecStream struct {
@@ -229,20 +232,43 @@ func (h *captureHub) snapshot() []activeCodec {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.streams) == 0 {
+		for i := range h.snap {
+			clear(h.snap[i].sessions)
+			h.snap[i].sessions = h.snap[i].sessions[:0]
+			h.snap[i].cs = nil
+		}
+		h.snap = h.snap[:0]
 		return nil
 	}
-	out := make([]activeCodec, 0, len(h.streams))
+	n := 0
 	for _, cs := range h.streams {
 		if len(cs.sessions) == 0 {
 			continue
 		}
-		ss := make([]*session, 0, len(cs.sessions))
+		var ss []*session
+		if n < cap(h.snap) {
+			h.snap = h.snap[:max(len(h.snap), n+1)]
+			ss = h.snap[n].sessions[:0]
+		} else {
+			h.snap = append(h.snap, activeCodec{})
+		}
+		if cap(ss) < len(cs.sessions) {
+			ss = make([]*session, 0, len(cs.sessions))
+		}
 		for s := range cs.sessions {
 			ss = append(ss, s)
 		}
-		out = append(out, activeCodec{cs: cs, sessions: ss, asks: cs.asks})
+		clear(ss[len(ss):cap(ss)])
+		h.snap[n] = activeCodec{cs: cs, sessions: ss, asks: cs.asks}
+		n++
 	}
-	return out
+	for i := n; i < len(h.snap); i++ {
+		clear(h.snap[i].sessions)
+		h.snap[i].sessions = h.snap[i].sessions[:0]
+		h.snap[i].cs = nil
+	}
+	h.snap = h.snap[:n]
+	return h.snap
 }
 
 func (h *captureHub) nextWait(active []activeCodec) time.Duration {

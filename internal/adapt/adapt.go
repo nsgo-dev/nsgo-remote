@@ -231,7 +231,10 @@ func (c *Controller) base(now time.Time) (least time.Duration, ok bool) {
 	for i < len(c.rtts) && now.Sub(c.rtts[i].at) > rttBase {
 		i++
 	}
-	c.rtts = c.rtts[i:]
+	if i > 0 {
+		n := copy(c.rtts, c.rtts[i:])
+		c.rtts = c.rtts[:n]
+	}
 	for j, s := range c.rtts {
 		if j == 0 || s.rtt < least {
 			least = s.rtt
