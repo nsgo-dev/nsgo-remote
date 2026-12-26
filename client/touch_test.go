@@ -121,7 +121,8 @@ func TestTouchTwoFingersScroll(t *testing.T) {
 	l.send(core.TouchMove, [3]float64{-1, 75, 50}, [3]float64{-2, 125, 50})
 	l.send(core.TouchEnd, [3]float64{-1, 75, 50}, [3]float64{2, 125, 50})
 	l.send(core.TouchEnd, [3]float64{-2, 125, 50})
-	l.take(t, "wheel 0,-60", "wheel 0,-60", "wheel 60,0")
+	// The wheel turns what is under the fingers.
+	l.take(t, "pointer 125,100 0", "wheel 0,-60", "wheel 0,-60", "wheel 60,0")
 }
 
 func TestTouchPinchZooms(t *testing.T) {

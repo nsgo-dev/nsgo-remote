@@ -169,7 +169,9 @@ func (g *touchGestures) move() {
 			g.state = touchPinch
 			g.do.zoom(g.distance()/g.spread, g.from, c)
 		} else if dist(c, g.from) > touchSlop {
+			// The wheel turns where the pointer is.
 			g.state = touchScroll
+			g.do.pointer(g.from, 0)
 			g.scroll(c)
 		}
 	case touchScroll:
