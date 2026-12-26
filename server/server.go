@@ -328,7 +328,7 @@ func (s *Server) maxSessions() int {
 }
 
 func (s *Server) helloCaps(readOnly bool) wire.Capabilities {
-	caps := s.cfg.caps(readOnly) | wire.CapPreferSharp
+	caps := s.cfg.caps(readOnly) | wire.CapPreferSharp | wire.CapSaveData
 	if readOnly {
 		caps |= wire.CapReadOnly
 	} else {
@@ -505,6 +505,7 @@ type session struct {
 	readOnly bool
 	onStart  func(readOnly bool)
 	sharp    atomic.Bool // the client's PreferSharp
+	saving   atomic.Bool // the client's SaveData
 	private  chan bool   // the client's last PrivacyScreen, until it is handled
 
 	endOnce sync.Once
@@ -675,6 +676,8 @@ func (s *session) receive(view wire.View) {
 			}
 		case *wire.PreferSharp:
 			s.sharp.Store(m.On)
+		case *wire.SaveData:
+			s.saving.Store(m.On)
 		case *wire.PrivacyScreen:
 			s.askPrivate(m.On)
 		case *wire.SelectDisplay:

@@ -148,6 +148,9 @@ type SessionView struct {
 	// picture sharp on a link that falls behind, as the session's PreferSharp
 	// does.
 	PreferSharp func() bool
+	// SaveData, when set and returning true, has the server send fewer and
+	// smaller pictures, as the session's SaveData does.
+	SaveData func() bool
 	// PrivacyScreen, when set and returning true, has the server cover its
 	// own displays, as the session's SetPrivacyScreen does. A session that
 	// starts while it returns true asks again, so return false once OnPrivacy
@@ -435,6 +438,9 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 					if v.PreferSharp != nil && s.CanPreferSharp() {
 						// A session that is ending needs no answer.
 						cx.Effect(func() { _ = s.PreferSharp(v.PreferSharp()) })
+					}
+					if v.SaveData != nil && s.CanSaveData() {
+						cx.Effect(func() { _ = s.SaveData(v.SaveData()) })
 					}
 					if v.PrivacyScreen != nil && s.CanPrivacyScreen() {
 						asked := false

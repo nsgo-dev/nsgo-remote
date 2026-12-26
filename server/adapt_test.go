@@ -345,3 +345,53 @@ func TestSharpOnASlowLink(t *testing.T) {
 		t.Errorf("the bit rate changed to %v while the client prefers a sharp picture", enc.rates)
 	}
 }
+
+// TestSaveData streams a busy screen over a clear link to a client that saves
+// data: a third of the pictures come, at a lower bit rate, and all of them
+// again once it no longer does.
+func TestSaveData(t *testing.T) {
+	useHeartbeats(t, wire.Heartbeats{Interval: 20 * time.Millisecond, Timeout: 10 * time.Second})
+	t.Cleanup(server.SetAdapt(adapt.Config{Window: 50 * time.Millisecond, Recover: 50 * time.Millisecond}))
+	scr := &screen{}
+	enc := &rateEncoders{max: 8_000_000}
+	a, b := net.Pipe()
+	srv := server.New(server.Config{Capturer: scr, Encoders: enc, Injector: &injector{events: make(chan string, 64)}, Display: &display{follows: make(chan string, 16)}})
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ctx, b) }()
+	got := &arrivals{s: scr}
+	s, err := client.Connect(a, client.Config{Decoders: &decoders{codecs: []string{"h264"}}, Presenter: got, Width: 64, Height: 40, Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		s.Close()
+		cancel()
+		<-served
+	}()
+	second := func() int {
+		time.Sleep(500 * time.Millisecond)
+		from := time.Now()
+		time.Sleep(time.Second)
+		lat, _ := got.since(from)
+		return len(lat)
+	}
+	if err := s.SaveData(true); err != nil {
+		t.Fatal(err)
+	}
+	if n := second(); n < 8 || n > 22 {
+		t.Errorf("%d pictures in a second while saving, want about 20", n)
+	}
+	enc.mu.Lock()
+	rates := slices.Clone(enc.rates)
+	enc.mu.Unlock()
+	if len(rates) == 0 || rates[len(rates)-1] > 3_000_000 {
+		t.Errorf("the bit rates were %v while saving, want about a third of 8 Mbit/s", rates)
+	}
+	if err := s.SaveData(false); err != nil {
+		t.Fatal(err)
+	}
+	if n := second(); n < 25 {
+		t.Errorf("%d pictures in a second once no longer saving", n)
+	}
+}
