@@ -1,7 +1,7 @@
 //go:build unix
 
 // Package dbustest is a fake message bus for tests: one client connection
-// whose method calls Go handlers answer, and signals tests emit.
+// whose method calls Go handlers answer, and signals and calls tests send.
 package dbustest
 
 import (
@@ -37,7 +37,11 @@ type Bus struct {
 	mu      sync.Mutex
 	methods map[string]Handler
 	calls   []*dbus.Message
+	signals []*dbus.Message
+	replies map[uint32]chan *dbus.Message
 	pool    bool
+
+	done chan struct{}
 }
 
 // New returns a fake bus and a client connected to it, both closed when the
@@ -49,7 +53,7 @@ func New(t testing.TB) (*Bus, *dbus.Conn) {
 		t.Fatal(err)
 	}
 	client, server := unixConn(t, fds[0]), unixConn(t, fds[1])
-	b := &Bus{conn: server, methods: map[string]Handler{}}
+	b := &Bus{conn: server, methods: map[string]Handler{}, replies: map[uint32]chan *dbus.Message{}, done: make(chan struct{})}
 	go b.serve()
 	c, err := dbus.New(client)
 	if err != nil {
@@ -101,6 +105,49 @@ func (b *Bus) Calls(iface, member string) []*dbus.Message {
 	return out
 }
 
+// Signals returns the signals the client sent of iface's member so far, in
+// order.
+func (b *Bus) Signals(iface, member string) []*dbus.Message {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []*dbus.Message
+	for _, m := range b.signals {
+		if m.Interface == iface && m.Member == member {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Done is closed once the client has gone.
+func (b *Bus) Done() <-chan struct{} { return b.done }
+
+// Call calls a method of the client's and returns its reply, or its error
+// reply as a *dbus.Error. A handler may only call with the bus's Pool.
+func (b *Bus) Call(path dbus.ObjectPath, iface, member, sig string, args ...any) (*dbus.Message, error) {
+	reply := make(chan *dbus.Message, 1)
+	err := b.sendTo(&dbus.Message{
+		Type: dbus.TypeMethodCall, Path: path, Interface: iface, Member: member,
+		Sender: ":1.1", Destination: Unique, Signature: sig, Body: args,
+	}, reply)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case m := <-reply:
+		if m.Type == dbus.TypeError {
+			e := &dbus.Error{Name: m.ErrorName}
+			if len(m.Body) > 0 {
+				e.Message, _ = m.Body[0].(string)
+			}
+			return nil, e
+		}
+		return m, nil
+	case <-b.done:
+		return nil, net.ErrClosed
+	}
+}
+
 // Emit sends the client a signal.
 func (b *Bus) Emit(path dbus.ObjectPath, iface, member, sig string, args ...any) error {
 	return b.send(&dbus.Message{
@@ -109,11 +156,19 @@ func (b *Bus) Emit(path dbus.ObjectPath, iface, member, sig string, args ...any)
 	})
 }
 
-func (b *Bus) send(m *dbus.Message) error {
+func (b *Bus) send(m *dbus.Message) error { return b.sendTo(m, nil) }
+
+// sendTo sends m, whose reply goes to reply unless that is nil.
+func (b *Bus) sendTo(m *dbus.Message, reply chan *dbus.Message) error {
 	b.wmu.Lock()
 	defer b.wmu.Unlock()
 	b.serial++
 	m.Serial = b.serial
+	if reply != nil {
+		b.mu.Lock()
+		b.replies[m.Serial] = reply
+		b.mu.Unlock()
+	}
 	data, fds, err := m.Encode()
 	if err != nil {
 		return err
@@ -130,6 +185,7 @@ func (b *Bus) send(m *dbus.Message) error {
 }
 
 func (b *Bus) serve() {
+	defer close(b.done)
 	r := bufio.NewReader(b.conn)
 	if c, err := r.ReadByte(); err != nil || c != 0 {
 		return
@@ -153,7 +209,8 @@ func (b *Bus) serve() {
 	}
 }
 
-// messages answers the client's calls; the client sends no descriptors.
+// messages answers the client's calls and keeps its signals and replies; the
+// client sends no descriptors.
 func (b *Bus) messages(r *bufio.Reader) {
 	head := make([]byte, 16)
 	for {
@@ -170,12 +227,24 @@ func (b *Bus) messages(r *bufio.Reader) {
 			return
 		}
 		m, _, err := dbus.DecodeMessage(data, nil)
-		if err != nil || m.Type != dbus.TypeMethodCall {
+		if err != nil {
 			continue
 		}
 		b.mu.Lock()
 		pool := b.pool
+		switch m.Type {
+		case dbus.TypeSignal:
+			b.signals = append(b.signals, m)
+		case dbus.TypeMethodReturn, dbus.TypeError:
+			if reply := b.replies[m.ReplySerial]; reply != nil {
+				reply <- m
+				delete(b.replies, m.ReplySerial)
+			}
+		}
 		b.mu.Unlock()
+		if m.Type != dbus.TypeMethodCall {
+			continue
+		}
 		if pool {
 			go b.call(m)
 		} else {

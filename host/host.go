@@ -41,6 +41,9 @@ type Host struct {
 	// reason changes, and nil once the display follows again or the session
 	// ends. It must not block or select a display.
 	OnDisplayError func(err error)
+	// OnTextError, when set, hears that some of a text a client typed was
+	// left out, and why, without the text. It must not block.
+	OnTextError func(err error)
 	// SendSAS, when set, handles a client's Secure Attention Sequence
 	// (Ctrl+Alt+Del) request instead of the platform injector.
 	SendSAS func()
@@ -308,6 +311,9 @@ func (h *Host) ensureInit() (*server.Server, error) {
 		}
 		if h.OnDisplayError != nil {
 			cfg.OnDisplayError = h.OnDisplayError
+		}
+		if h.OnTextError != nil {
+			cfg.OnTextError = h.OnTextError
 		}
 		if cur.keepDisplay {
 			cfg.Display = noopDisplay{}

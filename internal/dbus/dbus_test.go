@@ -158,6 +158,45 @@ func TestCallSignalsAndDescriptors(t *testing.T) {
 	}
 }
 
+func TestServeAndEmit(t *testing.T) {
+	bus, c := dbustest.New(t)
+	var de *dbus.Error
+	if _, err := bus.Call("/obj", "org.example.Test", "Add", ""); !errors.As(err, &de) || de.Name != "org.freedesktop.DBus.Error.UnknownMethod" {
+		t.Errorf("a call nothing serves returned %v", err)
+	}
+	c.Serve(func(m *dbus.Message) (string, []any, error) {
+		switch m.Member {
+		case "Add":
+			c.Emit(m.Path, m.Interface, "Added", "u", m.Body[0])
+			return "u", []any{m.Body[0].(uint32) + 1}, nil
+		case "Fail":
+			return "", nil, &dbus.Error{Name: "org.example.Error.Nope", Message: "no"}
+		}
+		return "", nil, errors.New("what")
+	})
+	for i := range uint32(3) {
+		m, err := bus.Call("/obj", "org.example.Test", "Add", "u", i)
+		if err != nil || len(m.Body) != 1 || m.Body[0] != i+1 {
+			t.Fatalf("Add(%d) returned %v, %v", i, m, err)
+		}
+		// The signal came before the reply.
+		if s := bus.Signals("org.example.Test", "Added"); len(s) != int(i)+1 || s[i].Path != "/obj" || s[i].Body[0] != i {
+			t.Fatalf("signals %v", s)
+		}
+	}
+	if _, err := bus.Call("/obj", "org.example.Test", "Fail", ""); !errors.As(err, &de) || de.Name != "org.example.Error.Nope" || de.Message != "no" {
+		t.Errorf("Fail returned %v", err)
+	}
+	if _, err := bus.Call("/obj", "org.example.Test", "Other", ""); !errors.As(err, &de) || de.Name != "org.freedesktop.DBus.Error.Failed" || de.Message != "what" {
+		t.Errorf("Other returned %v", err)
+	}
+	c.Close()
+	<-bus.Done()
+	if _, err := bus.Call("/obj", "org.example.Test", "Add", "u", uint32(1)); err == nil {
+		t.Error("a client that left answered")
+	}
+}
+
 func TestSessionBusAddress(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
 	t.Setenv("XDG_RUNTIME_DIR", "/run/user/7")

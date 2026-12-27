@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
+	"github.com/nsgo-dev/nsgo-remote/internal/ibus"
 	"github.com/nsgo-dev/nsgo-remote/internal/inject"
 	"github.com/nsgo-dev/nsgo-remote/internal/pipewire"
 	"github.com/nsgo-dev/nsgo-remote/server"
@@ -64,7 +65,10 @@ type eisInput interface {
 	PointerButton(button int32, pressed bool)
 	PointerAxisDiscrete(axis uint32, steps int32)
 	KeyboardKeycode(code int32, pressed bool)
+	// KeyboardKeysym presses the key typing sym in the keyboard's layout; it
+	// does nothing where HasKeysym reports the layout has none.
 	KeyboardKeysym(sym int32, pressed bool)
+	HasKeysym(sym int32) bool
 	Close()
 }
 
@@ -78,6 +82,7 @@ type Desktop struct {
 	open      func(fd int, node uint32, cursor bool, h pipewire.Handler) (stream, error)
 	canEIS    func() bool
 	openEIS   func(ctx context.Context, fd int, mappingID string) (eisInput, error)
+	typist    typist
 	// rdVersion is the RemoteDesktop interface's version; from 2 it keeps
 	// the user's choice.
 	rdVersion uint32
@@ -115,6 +120,7 @@ func New(tokenPath string) (*Desktop, error) {
 	}
 	d.canEIS = eisAvailable
 	d.openEIS = openEIS
+	d.typist = ibus.New()
 	if err := d.probe(); err != nil {
 		return nil, err
 	}
@@ -122,7 +128,8 @@ func New(tokenPath string) (*Desktop, error) {
 }
 
 func newDesktop(tokenPath string, dial func() (*dbus.Conn, error)) *Desktop {
-	return &Desktop{tokenPath: tokenPath, dial: dial, changed: make(chan struct{}), answerWait: answerWait}
+	return &Desktop{tokenPath: tokenPath, dial: dial, changed: make(chan struct{}), answerWait: answerWait,
+		typist: ibus.NewDial(func() (*dbus.Conn, error) { return nil, errors.New("portal: no IBus") })}
 }
 
 // probe reads what the portal offers.
@@ -315,6 +322,7 @@ func (d *Desktop) release(s *session) {
 	if inj != nil {
 		inj.ReleaseAll()
 	}
+	d.typist.Release()
 	d.set(nil)
 	s.close()
 }
@@ -539,22 +547,27 @@ func (d *Desktop) PointerAxisDiscrete(axis uint32, steps int32) {
 
 func (d *Desktop) KeyboardKeycode(code int32, pressed bool) {
 	if s := d.current(); s != nil {
-		if eis := s.input(); eis != nil {
-			eis.KeyboardKeycode(code, pressed)
-			return
-		}
-		s.notify("NotifyKeyboardKeycode", "iu", code, state(pressed))
+		d.typist.Release()
+		s.keycode(code, pressed)
 	}
 }
 
-func (d *Desktop) KeyboardKeysym(sym int32, pressed bool) {
-	if s := d.current(); s != nil {
-		if eis := s.input(); eis != nil {
-			eis.KeyboardKeysym(sym, pressed)
-			return
-		}
-		s.notify("NotifyKeyboardKeysym", "iu", sym, state(pressed))
+func (s *session) keycode(code int32, pressed bool) {
+	defer func() { s.lastKey.Store(time.Now().UnixNano()) }()
+	if eis := s.input(); eis != nil {
+		eis.KeyboardKeycode(code, pressed)
+		return
 	}
+	s.notify("NotifyKeyboardKeycode", "iu", code, state(pressed))
+}
+
+func (s *session) keysym(sym int32, pressed bool) {
+	defer func() { s.lastKey.Store(time.Now().UnixNano()) }()
+	if eis := s.input(); eis != nil {
+		eis.KeyboardKeysym(sym, pressed)
+		return
+	}
+	s.notify("NotifyKeyboardKeysym", "iu", sym, state(pressed))
 }
 
 func state(pressed bool) uint32 {

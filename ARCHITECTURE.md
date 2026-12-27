@@ -20,6 +20,7 @@ The [requirements](docs/requirements.md) set the scope. What a document here mar
 | `internal/display` | Listing displays, following the client's view, virtual displays and the journal |
 | `internal/cover` | The privacy screen: windows over the displays that captures leave out |
 | `internal/portal` | GNOME and KDE through the desktop portal, which carries picture, cursor and input in one session |
+| `internal/ibus` | Characters GNOME's keyboard layout lacks, typed as an input method types |
 | `internal/rfb` | macOS's locked screen, through the Mac's own Screen Sharing |
 | `internal/macos`, `internal/windows` | System calls the backends share, through purego and `syscall` |
 | `internal/wayland`, `internal/x11`, `internal/dbus`, `internal/pipewire` | Clients the Linux backends share, speaking the wire protocols or loading libpipewire |
@@ -66,7 +67,7 @@ NSGo Media owns the FFmpeg binding, the libraries' builds and their packaging.
 
 **Follow.** The controlling client sends its view's size, and the server gives the display shown the closest mode, or a [virtual display](docs/architecture/display.md#virtual-displays) of that size. Each picture carries its own size, so the client needs no notice of the change.
 
-**Control.** Keys travel as physical keys and text as characters, so neither end needs the other's layout. The pointer travels as a position in the picture, or as raw motion while a game hides the cursor. The client draws the cursor itself, so it moves without waiting for a picture.
+**Control.** Keys travel as physical keys and text as characters, so neither end needs the other's layout. On GNOME, an IBus engine stands in for the user's own while text needs it, and characters no field takes are left out, never typed as other keys. The pointer travels as a position in the picture, or as raw motion while a game hides the cursor. The client draws the cursor itself, so it moves without waiting for a picture.
 
 **Sound.** The client delays sound to match the picture and corrects clock drift by its playback rate instead of skipping.
 

@@ -139,14 +139,18 @@ func TestPortalSession(t *testing.T) {
 	c.Pointer(x, y, 0)
 	time.Sleep(500 * time.Millisecond)
 
-	c.Text("Hi, you!")
+	text := "Hi, you!"
+	if strings.Contains(os.Getenv("XDG_CURRENT_DESKTOP"), "GNOME") {
+		text += "你好吗朋友哈哈哈😀"
+	}
+	c.Text(text)
 	for _, u := range []inject.Usage{inject.KeyO, inject.KeyK, inject.KeyEnter} {
 		c.Key(u, true)
 		c.Key(u, false)
 	}
 	// Shift held when the session ends is released.
 	c.Key(inject.KeyLeftShift, true)
-	want := "Hi, you!ok\r"
+	want := text + "ok\r"
 	var got string
 	for deadline := time.Now().Add(10 * time.Second); got != want; time.Sleep(20 * time.Millisecond) {
 		data, _ := os.ReadFile(out)

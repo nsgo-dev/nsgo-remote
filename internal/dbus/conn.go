@@ -27,9 +27,14 @@ type Conn struct {
 	mu      sync.Mutex
 	pending map[uint32]chan *Message
 	subs    map[*subscription]struct{}
+	serve   Handler
 	err     error
 	done    chan struct{}
 }
+
+// Handler answers a method call with a reply's signature and body, or an
+// error, whose name an *Error gives.
+type Handler func(m *Message) (sig string, body []any, err error)
 
 // Match picks the signals a subscription receives; empty fields match any.
 type Match struct {
@@ -316,14 +321,44 @@ func (c *Conn) dispatch(m *Message) {
 		c.mu.Unlock()
 	case TypeMethodCall:
 		closeFDs(m.FDs)
-		if m.Flags&FlagNoReplyExpected == 0 {
-			c.send(&Message{
-				Type: TypeError, ErrorName: "org.freedesktop.DBus.Error.UnknownMethod",
-				ReplySerial: m.ReplySerial, Destination: m.Sender,
-				Signature: "s", Body: []any{"no methods here"},
-			})
+		c.mu.Lock()
+		h := c.serve
+		c.mu.Unlock()
+		reply := &Message{Type: TypeMethodReturn}
+		err := error(&Error{Name: "org.freedesktop.DBus.Error.UnknownMethod", Message: "no methods here"})
+		if h != nil {
+			reply.Signature, reply.Body, err = h(m)
 		}
+		if m.Flags&FlagNoReplyExpected != 0 {
+			return
+		}
+		if err != nil {
+			reply = &Message{Type: TypeError, ErrorName: "org.freedesktop.DBus.Error.Failed", Signature: "s", Body: []any{err.Error()}}
+			if e := (*Error)(nil); errors.As(err, &e) {
+				reply.ErrorName, reply.Body = e.Name, []any{e.Message}
+			}
+		}
+		reply.ReplySerial, reply.Destination = m.Serial, m.Sender
+		c.send(reply)
 	}
+}
+
+// Serve answers the method calls this connection receives with h, one after
+// another in their order. The connection's reader runs h, so h must not wait
+// for the bus; what it sends goes out before its reply.
+func (c *Conn) Serve(h Handler) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.serve = h
+}
+
+// Emit sends a signal from the object at path.
+func (c *Conn) Emit(path ObjectPath, iface, member, sig string, args ...any) error {
+	_, err := c.send(&Message{
+		Type: TypeSignal, Flags: FlagNoReplyExpected, Path: path,
+		Interface: iface, Member: member, Signature: sig, Body: args,
+	})
+	return err
 }
 
 // send writes m with the next serial and returns it.

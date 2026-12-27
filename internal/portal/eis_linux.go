@@ -31,10 +31,7 @@ const (
 	eiCapButton          = 1 << 4
 	eiCapScroll          = 1 << 5
 
-	evdevKeyLeftCtrl  = 29
 	evdevKeyLeftShift = 42
-	evdevKeyEnter     = 28
-	evdevKeyU         = 22
 )
 
 var (
@@ -582,31 +579,13 @@ func (c *eisClient) KeyboardKeysym(sym int32, pressed bool) {
 		sendKey(combo.code, true)
 		return
 	}
-	// Fallback for Unicode characters outside the active keymap: GTK/Wayland
-	// Ctrl+Shift+U <hex> Enter.
-	var r rune
-	switch {
-	case sym&0x01000000 != 0:
-		r = rune(sym & 0x00ffffff)
-	case sym >= 0x20 && sym < 0x100:
-		r = rune(sym)
-	default:
-		return
-	}
-	sendKey(evdevKeyLeftCtrl, true)
-	sendKey(evdevKeyLeftShift, true)
-	sendKey(evdevKeyU, true)
-	sendKey(evdevKeyU, false)
-	sendKey(evdevKeyLeftShift, false)
-	sendKey(evdevKeyLeftCtrl, false)
-	for _, ch := range fmt.Sprintf("%x", r) {
-		if combo, ok := c.symMap[uint32(ch)]; ok {
-			sendKey(combo.code, true)
-			sendKey(combo.code, false)
-		}
-	}
-	sendKey(evdevKeyEnter, true)
-	sendKey(evdevKeyEnter, false)
+}
+
+func (c *eisClient) HasKeysym(sym int32) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.symMap[uint32(sym)]
+	return ok
 }
 
 func (c *eisClient) Close() {

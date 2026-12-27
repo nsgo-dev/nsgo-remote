@@ -25,7 +25,7 @@ func TestInputQueueRingGrowthAndWrap(t *testing.T) {
 			mu.Unlock()
 		},
 	}
-	q := newInputQueue(inj, nil)
+	q := newInputQueue(inj, nil, nil)
 	q.push(inputEvent{kind: inputKey, usage: 0, down: true})
 	<-started
 	for i := 1; i < total; i++ {
@@ -87,7 +87,7 @@ func BenchmarkInputQueue_Burst256(b *testing.B) {
 		gate := make(chan struct{})
 		started := make(chan struct{})
 		inj := &gatedBenchInjector{gate: gate, started: started, want: 256, done: make(chan struct{})}
-		q := newInputQueue(inj, nil)
+		q := newInputQueue(inj, nil, nil)
 		q.push(inputEvent{kind: inputKey, usage: 0x04, down: true})
 		<-started
 		b.StartTimer()

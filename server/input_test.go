@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -43,7 +45,7 @@ func (b *blockingInjector) Wheel(dx, dy int) { b.record(fmt.Sprintf("wheel %d,%d
 
 func TestInputQueueCoalescesAndOrders(t *testing.T) {
 	inj := &blockingInjector{started: make(chan struct{}), gate: make(chan struct{})}
-	q := newInputQueue(inj, nil)
+	q := newInputQueue(inj, nil, nil)
 
 	// Block the worker on the first event so subsequent pushes pile up.
 	q.push(inputEvent{kind: inputPointer, x: 1, y: 1, buttons: 0})
@@ -96,5 +98,41 @@ func TestInputQueueCoalescesAndOrders(t *testing.T) {
 	inj.mu.Unlock()
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("events:\n got %v\nwant %v", got, want)
+	}
+}
+
+// failingTyper types what its layout has, ASCII.
+type failingTyper struct{ blockingInjector }
+
+func (f *failingTyper) TypeText(t string) error {
+	f.Text(t)
+	if t != "ok" {
+		return errors.New("left out")
+	}
+	return nil
+}
+
+func TestInputQueueText(t *testing.T) {
+	inj := &failingTyper{blockingInjector{started: make(chan struct{}), gate: make(chan struct{})}}
+	var errs []error
+	q := newInputQueue(inj, nil, func(err error) { errs = append(errs, err) })
+	q.push(inputEvent{kind: inputText, text: "ok"})
+	<-inj.started
+	// Texts that wait join, up to a size and never across a key.
+	for _, s := range []string{"你", "好", "吗"} {
+		q.push(inputEvent{kind: inputText, text: s})
+	}
+	q.push(inputEvent{kind: inputKey, usage: 0x28, down: true})
+	long := strings.Repeat("x", maxQueuedText)
+	q.push(inputEvent{kind: inputText, text: long})
+	q.push(inputEvent{kind: inputText, text: "y"})
+	close(inj.gate)
+	q.close()
+	want := []string{"text ok", "text 你好吗", "key 0x28 true", "text " + long, "text y"}
+	if !reflect.DeepEqual(inj.events, want) {
+		t.Errorf("events %.200q, want %.200q", inj.events, want)
+	}
+	if len(errs) != 3 {
+		t.Errorf("heard %d errors, want 3", len(errs))
 	}
 }

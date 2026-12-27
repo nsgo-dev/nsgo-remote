@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -21,7 +22,9 @@ func (f *fakeDesktop) PointerAxisDiscrete(a uint32, s int32) {
 	f.add("axis %d %d", a, s)
 }
 func (f *fakeDesktop) KeyboardKeycode(c int32, p bool) { f.add("key %d %v", c, p) }
-func (f *fakeDesktop) KeyboardKeysym(s int32, p bool)  { f.add("sym %#x %v", s, p) }
+func (f *fakeDesktop) Text(s string) error             { f.add("text %q", s); return errLeftOut }
+
+var errLeftOut = errors.New("left some out")
 
 func TestPortalInjector(t *testing.T) {
 	fd := &fakeDesktop{}
@@ -36,7 +39,10 @@ func TestPortalInjector(t *testing.T) {
 	in.Wheel(0, 60)
 	in.Wheel(0, 60)
 	in.Wheel(-240, -120)
-	in.Text("a\né中\x01")
+	in.Text("a\né中")
+	if err := in.(server.TextTyper).TypeText("好"); err != errLeftOut {
+		t.Errorf("TypeText returned %v", err)
+	}
 	in.(server.ReleaseInjector).ReleaseAll()
 	in.(server.ReleaseInjector).ReleaseAll()
 	want := []string{
@@ -45,8 +51,7 @@ func TestPortalInjector(t *testing.T) {
 		"abs 12 6", "button 0x111 true",
 		"rel 3 -2", "button 0x110 false",
 		"axis 0 -1", "axis 0 1", "axis 1 -2",
-		"sym 0x61 true", "sym 0x61 false", "sym 0xff0d true", "sym 0xff0d false",
-		"sym 0xe9 true", "sym 0xe9 false", "sym 0x1004e2d true", "sym 0x1004e2d false",
+		`text "a\né中"`, `text "好"`,
 		// ReleaseAll lets go of the button, then the keys newest first.
 		"button 0x111 false", "key 29 false", "key 42 false",
 	}

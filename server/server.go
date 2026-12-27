@@ -102,6 +102,13 @@ type ReleaseInjector interface {
 	ReleaseAll()
 }
 
+// TextTyper is an optional interface an Injector may implement to say why it
+// left out some of a text, as a character no key types; a session calls it
+// instead of Text, and Config.OnTextError hears the error.
+type TextTyper interface {
+	TypeText(text string) error
+}
+
 // SASInjector is an optional interface an Injector may implement to send the
 // Secure Attention Sequence (Ctrl+Alt+Del).
 type SASInjector interface {
@@ -205,6 +212,9 @@ type Config struct {
 	// the display follows again or that session ends. The session goes on
 	// either way. It must not block or select a display.
 	OnDisplayError func(err error)
+	// OnTextError, when set, hears that some of a text the client typed was
+	// left out, and why, without the text. It must not block.
+	OnTextError func(err error)
 	// SendSAS, when set, handles a client's Secure Attention Sequence
 	// (Ctrl+Alt+Del) request instead of Injector's SASInjector method.
 	SendSAS func()
@@ -634,7 +644,7 @@ func (s *session) receive(view wire.View) {
 			defer r.ReleaseAll()
 		}
 		if inj != nil || s.cfg.SendSAS != nil {
-			in = newInputQueue(inj, s.cfg.SendSAS)
+			in = newInputQueue(inj, s.cfg.SendSAS, s.cfg.OnTextError)
 			defer in.close()
 		}
 		if view.Width > 0 && view.Height > 0 {

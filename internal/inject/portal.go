@@ -18,12 +18,14 @@ type RemoteDesktop interface {
 	// horizontal, positive down and right.
 	PointerAxisDiscrete(axis uint32, steps int32)
 	KeyboardKeycode(code int32, pressed bool)
-	KeyboardKeysym(sym int32, pressed bool)
+	// Text types text, and returns why it left some out.
+	Text(text string) error
 }
 
 var (
 	_ server.PointerDeltaInjector = (*portalInjector)(nil)
 	_ server.ReleaseInjector      = (*portalInjector)(nil)
+	_ server.TextTyper            = (*portalInjector)(nil)
 )
 
 // portalInjector injects through a desktop portal, which takes evdev's key
@@ -51,38 +53,9 @@ func (in *portalInjector) Key(usage Usage, down bool) {
 	in.rd.KeyboardKeycode(int32(code), down)
 }
 
-// Text types each character by its keysym, which the desktop finds a key
-// for in its keymap.
-func (in *portalInjector) Text(text string) {
-	for _, r := range text {
-		sym, ok := textKeysym(r)
-		if !ok {
-			continue
-		}
-		in.rd.KeyboardKeysym(sym, true)
-		in.rd.KeyboardKeysym(sym, false)
-	}
-}
+func (in *portalInjector) Text(text string) { _ = in.rd.Text(text) }
 
-// textKeysym returns the X keysym typing r: the keys a control character
-// names, Latin-1 by its code and the rest as Unicode keysyms.
-func textKeysym(r rune) (int32, bool) {
-	switch r {
-	case '\n', '\r':
-		return 0xff0d, true // Return
-	case '\t':
-		return 0xff09, true // Tab
-	case '\b':
-		return 0xff08, true // BackSpace
-	}
-	switch {
-	case r < 0x20 || r >= 0x7F && r < 0xA0 || r > 0x10FFFF:
-		return 0, false
-	case r < 0x100:
-		return int32(r), true
-	}
-	return 0x01000000 | int32(r), true
-}
+func (in *portalInjector) TypeText(text string) error { return in.rd.Text(text) }
 
 func (in *portalInjector) Pointer(x, y int, pressed server.Buttons) {
 	in.rd.PointerMotionAbsolute(float64(max(0, x)), float64(max(0, y)))

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
@@ -38,6 +39,9 @@ type session struct {
 	// mappingID names the stream's region among EIS's.
 	mappingID string
 	inputOnce sync.Once
+	// lastKey is when the last key or committed text was sent, in Unix
+	// nanoseconds.
+	lastKey atomic.Int64
 
 	done          chan struct{}
 	once          sync.Once

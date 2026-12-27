@@ -24,13 +24,16 @@ type inputEvent struct {
 }
 
 // maxInputQueue bounds non-coalesced input events waiting for a slow
-// injector. Consecutive same-button pointer moves and deltas coalesce in
-// place and never grow the queue.
+// injector. Consecutive same-button pointer moves and deltas, and short
+// texts, coalesce in place and never grow the queue.
 const maxInputQueue = 1024
 
+// maxQueuedText bounds how far waiting texts join, in bytes.
+const maxQueuedText = 4096
+
 // inputQueue decouples input injection from Conn.Receive, coalescing
-// consecutive same-button pointer moves and deltas while preserving strict
-// ordering across button changes, wheel events, keys, text and SAS.
+// consecutive same-button pointer moves and deltas and texts while preserving
+// strict ordering across button changes, wheel events, keys, text and SAS.
 type inputQueue struct {
 	mu          sync.Mutex
 	cond        *sync.Cond
@@ -43,10 +46,10 @@ type inputQueue struct {
 	done        chan struct{}
 }
 
-func newInputQueue(inj Injector, sendSAS func()) *inputQueue {
+func newInputQueue(inj Injector, sendSAS func(), textError func(error)) *inputQueue {
 	q := &inputQueue{done: make(chan struct{})}
 	q.cond = sync.NewCond(&q.mu)
-	go q.run(inj, sendSAS)
+	go q.run(inj, sendSAS, textError)
 	return q
 }
 
@@ -76,6 +79,11 @@ func (q *inputQueue) push(ev inputEvent) {
 				tail.x += ev.x
 				tail.y += ev.y
 				return
+			case inputText:
+				if len(tail.text)+len(ev.text) <= maxQueuedText {
+					tail.text += ev.text
+					return
+				}
 			}
 		}
 	}
@@ -113,10 +121,11 @@ func (q *inputQueue) close() {
 	<-q.done
 }
 
-func (q *inputQueue) run(inj Injector, sendSAS func()) {
+func (q *inputQueue) run(inj Injector, sendSAS func(), textError func(error)) {
 	defer close(q.done)
 	deltaInj, _ := inj.(PointerDeltaInjector)
 	sasInj, _ := inj.(SASInjector)
+	typer, _ := inj.(TextTyper)
 	for {
 		q.mu.Lock()
 		for q.count == 0 && !q.closed {
@@ -149,7 +158,11 @@ func (q *inputQueue) run(inj Injector, sendSAS func()) {
 				inj.Key(ev.usage, ev.down)
 			}
 		case inputText:
-			if inj != nil {
+			if typer != nil {
+				if err := typer.TypeText(ev.text); err != nil && textError != nil {
+					textError(err)
+				}
+			} else if inj != nil {
 				inj.Text(ev.text)
 			}
 		case inputWheel:

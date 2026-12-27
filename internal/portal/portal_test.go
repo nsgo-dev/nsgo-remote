@@ -999,6 +999,7 @@ func (f *fakeEIS) PointerAxisDiscrete(a uint32, s int32) {
 }
 func (f *fakeEIS) KeyboardKeycode(c int32, p bool) { f.add("key " + itoa(int(c)) + "," + boolStr(p)) }
 func (f *fakeEIS) KeyboardKeysym(s int32, p bool)  { f.add("sym " + itoa(int(s)) + "," + boolStr(p)) }
+func (f *fakeEIS) HasKeysym(s int32) bool          { return s < 0x7F || s >= 0xff00 && s <= 0xffff }
 func (f *fakeEIS) Close() {
 	f.mu.Lock()
 	f.closed = true
