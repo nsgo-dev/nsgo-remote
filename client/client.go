@@ -129,7 +129,13 @@ type Config struct {
 	// CapFiles, and disables client-to-server clipboard sending while keeping
 	// server-to-client clipboard and file reception controlled by Clipboard,
 	// NoClipboard, and NoReceiveFiles.
-	ReadOnly      bool
+	ReadOnly bool
+	// KeepDisplay leaves the server's displays in the modes they have: the
+	// session never sends its view's size for them to follow, and the view
+	// fits the picture instead. A phone's shape does not rearrange the windows
+	// of the computer it controls then. Other clients' sessions still choose
+	// for themselves.
+	KeepDisplay   bool
 	Width, Height int
 	Scale         float64
 }
@@ -226,7 +232,9 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	if cfg.ReadOnly {
 		hello.Capabilities |= wire.CapReadOnly
 	} else {
-		hello.View = wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)}
+		if !cfg.KeepDisplay { // servers follow no zero view
+			hello.View = wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)}
+		}
 		hello.Capabilities |= wire.CapFiles
 	}
 	if cfg.NoClipboard {
@@ -286,6 +294,10 @@ func (s *Session) ServerReadOnly() bool { return s.caps.Has(wire.CapReadOnly) }
 // when neither end negotiated CapReadOnly at handshake.
 func (s *Session) CanControl() bool { return !s.cfg.ReadOnly && !s.caps.Has(wire.CapReadOnly) }
 
+// sendsSize reports whether the session tells the server its view's size, now
+// or once local read-only mode ends, so the server's display may follow it.
+func (s *Session) sendsSize() bool { return s.CanControl() && !s.cfg.KeepDisplay }
+
 // ReadOnly reports whether the session is currently read-only, either because
 // control was not negotiated at handshake or local read-only mode is enabled.
 func (s *Session) ReadOnly() bool { return !s.CanControl() || s.readOnly.Load() }
@@ -331,9 +343,10 @@ func (s *Session) Close() error {
 }
 
 // Resize tells the server the view's size in physical pixels and its scale,
-// once a resize settles. It does not send while ReadOnly is true.
+// once a resize settles. It does not send while ReadOnly is true, nor with
+// Config.KeepDisplay.
 func (s *Session) Resize(width, height int, scale float64) error {
-	if s.ReadOnly() {
+	if s.ReadOnly() || s.cfg.KeepDisplay {
 		return errors.ErrUnsupported
 	}
 	return s.conn.Send(&wire.View{Width: uint32(width), Height: uint32(height), Scale: float32(scale)})

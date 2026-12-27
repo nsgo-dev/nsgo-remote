@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,61 @@ func TestPlaceRectZoom(t *testing.T) {
 	z = pinchZoom(zoomed{scale: 1, origin: core.Point{X: 40}}, 2, core.Point{X: 200, Y: 100}, core.Point{X: 200, Y: 100})
 	if x, y, _ := mapPointer(core.Point{X: 200, Y: 100}, placeRect(box, 160, 100, z), 160, 100); x != 80 || y != 50 {
 		t.Errorf("zoomed pointer = (%d,%d), want (80,50)", x, y)
+	}
+}
+
+// A view that changes size keeps a zoomed picture's size and the point in its
+// middle, whatever sizes it passes through, and leaves a fitted one fitted.
+func TestZoomedIn(t *testing.T) {
+	const pw, ph = 2560, 1440
+	portrait := core.Size{Width: 390, Height: 844}
+	// middle is the picture's width in points and the part of it in the middle
+	// of a view of box.
+	middle := func(box core.Size, z zoomed) (width, x, y float64) {
+		b := placeRect(box, pw, ph, z.in(box, pw, ph))
+		return float64(b.Size.Width), float64((box.Width/2 - b.Origin.X) / b.Size.Width), float64((box.Height/2 - b.Origin.Y) / b.Size.Height)
+	}
+	z := zoomed{scale: 4, origin: core.Point{X: -700, Y: -20}, box: portrait}
+	w, x, y := middle(portrait, z)
+	for _, box := range []core.Size{
+		{Width: 390, Height: 508}, // the keyboard opens
+		{Width: 844, Height: 390}, // or the phone turns
+		{Width: 844, Height: 190}, // with the keyboard open
+		{Width: 844, Height: 54},  // passing through less
+		portrait,
+	} {
+		w2, x2, y2 := middle(box, z)
+		if math.Abs(w-w2) > 0.01 || math.Abs(x-x2) > 1e-4 || math.Abs(y-y2) > 1e-4 {
+			t.Errorf("in %v: %.4f,%.4f of %.2f points in the middle, want %.4f,%.4f of %.2f", box, x2, y2, w2, x, y, w)
+		}
+	}
+
+	// Past maxZoom in a smaller view, a pinch goes no further, nor jumps back.
+	small := core.Size{Width: 844, Height: 54}
+	from := z.in(small, pw, ph)
+	if from.scale <= maxZoom {
+		t.Fatalf("zoomed to %v in %v, want more than %v", from.scale, small, maxZoom)
+	}
+	mid := core.Point{X: 422, Y: 27}
+	if got := pinchZoom(from, 1.01, mid, mid).scale; got != from.scale {
+		t.Errorf("a pinch out went from %v to %v", from.scale, got)
+	}
+	if got, want := pinchZoom(from, 0.99, mid, mid).scale, from.scale*0.99; math.Abs(got-want) > 1e-9 {
+		t.Errorf("a pinch in went from %v to %v, want %v", from.scale, got, want)
+	}
+
+	// A picture zoomed to less than a wider view shows fits it, and is back
+	// where it was in the old one.
+	z = zoomed{scale: 1.5, origin: core.Point{X: -50, Y: 257}, box: portrait}
+	landscape := core.Size{Width: 844, Height: 390}
+	if got := z.in(landscape, pw, ph); got.scale != 1 {
+		t.Errorf("zoomed to %v in a view the picture does not fill, want it fitted", got.scale)
+	}
+	if got := z.in(portrait, pw, ph); got != z {
+		t.Errorf("back in the old view %+v, want %+v", got, z)
+	}
+	if got := (zoomed{scale: 1, box: portrait}).in(landscape, pw, ph); got.scale != 1 {
+		t.Errorf("a fitted picture zoomed to %v", got.scale)
 	}
 }
 

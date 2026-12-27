@@ -163,9 +163,12 @@ type SessionView struct {
 	// when true before connecting, the handshake announces CapReadOnly; while
 	// connected on a controllable session, it toggles local read-only mode.
 	ReadOnly func() bool
-	Style    core.Style
-	Class    string
-	TestID   string
+	// KeepDisplay leaves the server's displays in the modes they have, as in
+	// Config, whatever size the view becomes; PictureScale then does nothing.
+	KeepDisplay bool
+	Style       core.Style
+	Class       string
+	TestID      string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -320,6 +323,7 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 			NoReceiveFiles: v.NoReceiveFiles,
 			NoAudio:        v.NoAudio,
 			ReadOnly:       v.ReadOnly != nil && core.Untracked(cx, v.ReadOnly),
+			KeepDisplay:    v.KeepDisplay,
 		}
 		if v.OnTransfer != nil {
 			cfg.OnTransfer = func(t Transfer) {

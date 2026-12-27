@@ -36,8 +36,11 @@ var (
 // clipboard follows the server's while the session syncs it.
 // Touches are the mouse: a tap clicks, a two-finger tap right-clicks, a
 // drag holds the left button, two fingers scroll and a pinch zooms the
-// picture, which a pinch back out and a new view size restore;
-// OneFingerScrolls and Trackpad change what one finger does. When the
+// picture, which a pinch back out restores; OneFingerScrolls and Trackpad
+// change what one finger does. A new view size restores it too where the
+// server's display may follow it; in a session with Config.KeepDisplay or one
+// that cannot control, the picture stays, and so do its size and the point in
+// the view's middle, as a keyboard opens or a phone turns. When the
 // server hides its cursor after a press, as a game turning its camera does,
 // the view locks the pointer and sends its motion until the cursor shows
 // again, Escape is pressed or the view loses the focus.
@@ -128,7 +131,8 @@ func (v View) Render(cx *core.Scope) core.Node {
 	localCursor := core.NewSignal(cx, localCursorState{})
 	hideLocalCursor := core.NewSignal(cx, false)
 	pad := core.NewSignal(cx, padPointer{})
-	// zoom is how far a pinch zoomed the picture in, placed at origin.
+	// zoom is how far a pinch zoomed the picture in, in the view of that
+	// time; zoomNow is what it is in the view of now.
 	zoom := core.NewSignal(cx, zoomed{scale: 1})
 	var ref core.Ref
 
@@ -230,14 +234,19 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return p.X, p.Y
 	}
 
+	zoomNow := func() zoomed {
+		pw, ph := picSize(false)
+		return zoom.GetUntracked().in(box.GetUntracked(), pw, ph)
+	}
+
 	// placed is where the picture is in the view.
 	placed := func(tracked bool) core.Bounds {
 		if tracked {
 			pw, ph := picSize(true)
-			return placeRect(box.Get(), pw, ph, zoom.Get())
+			return placeRect(box.Get(), pw, ph, zoom.Get().in(box.Get(), pw, ph))
 		}
 		pw, ph := picSize(false)
-		return placeRect(box.GetUntracked(), pw, ph, zoom.GetUntracked())
+		return placeRect(box.GetUntracked(), pw, ph, zoomNow())
 	}
 
 	sendPointer := func(pos core.Point) {
@@ -285,8 +294,9 @@ func (v View) Render(cx *core.Scope) core.Node {
 		p := padAt()
 		p.x = min(max(p.x+dx/float64(pic.Size.Width)*float64(pw), 0), float64(pw-1))
 		p.y = min(max(p.y+dy/float64(pic.Size.Height)*float64(ph), 0), float64(ph-1))
-		if z := zoom.GetUntracked(); z.scale > 1 {
-			zoom.Set(zoomed{scale: z.scale, origin: keepInView(box.GetUntracked(), pic, padPoint(pic, pw, ph, p))})
+		if z := zoomNow(); z.scale > 1 {
+			z.origin = keepInView(z.box, pic, padPoint(pic, pw, ph, p))
+			zoom.Set(z)
 		}
 		padSend(p)
 	}
@@ -436,11 +446,16 @@ func (v View) Render(cx *core.Scope) core.Node {
 				}
 			}
 			ro := isReadOnly(false)
+			// The display follows the view to another picture; otherwise the
+			// picture stays, and zoomNow what was zoomed to.
+			follows := s.sendsSize()
 			if sz.Width > 0 && sz.Height > 0 && (!hasZoomBox || sz != lastZoomBox) {
 				lastZoomBox, hasZoomBox = sz, true
-				zoom.Set(zoomed{scale: 1})
+				if follows {
+					zoom.Set(zoomed{scale: 1})
+				}
 			}
-			if ro {
+			if ro || !follows {
 				if stopResize != nil {
 					stopResize()
 					stopResize = nil
@@ -523,19 +538,21 @@ func (v View) Render(cx *core.Scope) core.Node {
 		},
 		zoom: func(scale float64, from, to core.Point) {
 			if pinchFrom.scale == 0 {
-				pinchFrom = zoomed{scale: zoom.GetUntracked().scale, origin: placed(false).Origin}
+				pinchFrom = zoomNow()
+				pinchFrom.origin = placed(false).Origin
 			}
 			zoom.Set(pinchZoom(pinchFrom, scale, from, to))
 		},
 		zoomEnd: func() {
 			pinchFrom = zoomed{}
-			if z := zoom.GetUntracked(); z.scale > 1 {
+			if z := zoomNow(); z.scale > 1 {
 				// Keep the picture where the view shows it.
-				zoom.Set(zoomed{scale: z.scale, origin: placed(false).Origin})
+				z.origin = placed(false).Origin
+				zoom.Set(z)
 			}
 		},
 		oneScrolls: func() bool { return v.OneFingerScrolls != nil && core.Untracked(cx, v.OneFingerScrolls) },
-		zoomedIn:   func() bool { return zoom.GetUntracked().scale > 1 },
+		zoomedIn:   func() bool { return zoomNow().scale > 1 },
 		onPad: func() bool {
 			return v.Trackpad != nil && core.Untracked(cx, v.Trackpad) && !isReadOnly(false)
 		},
@@ -883,10 +900,29 @@ func fitRect(box core.Size, picW, picH int) core.Bounds {
 }
 
 // zoomed is how far the picture is zoomed in, from the size that fits the
-// view, and where its top-left corner is in the view.
+// view, and where its top-left corner is in the view, whose size is box.
 type zoomed struct {
 	scale  float64
 	origin core.Point
+	box    core.Size
+}
+
+// in is z, made in a view of z.box, as a view of box shows it: the picture
+// keeps its size and the point in the view's middle, or fits a view it does
+// not fill. z itself says what the user zoomed to, so the sizes a view passes
+// through as it turns lose nothing.
+func (z zoomed) in(box core.Size, picW, picH int) zoomed {
+	if z.scale <= 1 || z.box == box {
+		return zoomed{scale: z.scale, origin: z.origin, box: box}
+	}
+	was, fit := placeRect(z.box, picW, picH, z), fitRect(box, picW, picH)
+	if was.Size.Width <= 0 || fit.Size.Width <= 0 || was.Size.Width <= fit.Size.Width {
+		return zoomed{scale: 1, box: box}
+	}
+	return zoomed{scale: float64(was.Size.Width / fit.Size.Width), box: box, origin: core.Point{
+		X: was.Origin.X + (box.Width-z.box.Width)/2,
+		Y: was.Origin.Y + (box.Height-z.box.Height)/2,
+	}}
 }
 
 // placeRect places a picture of picW×picH pixels in box: fitted, or z.scale
@@ -911,11 +947,12 @@ func placeRect(box core.Size, picW, picH int, z zoomed) core.Bounds {
 }
 
 // pinchZoom is the zoom a pinch of scale makes from start, keeping the
-// picture's point under from under to.
+// picture's point under from under to. A view that shrank may start past
+// maxZoom, which then goes no further.
 func pinchZoom(start zoomed, scale float64, from, to core.Point) zoomed {
-	z := min(max(start.scale*scale, 1), maxZoom)
+	z := min(max(start.scale*scale, 1), max(maxZoom, start.scale))
 	k := core.Points(z / start.scale)
-	return zoomed{scale: z, origin: core.Point{
+	return zoomed{scale: z, box: start.box, origin: core.Point{
 		X: to.X - (from.X-start.origin.X)*k,
 		Y: to.Y - (from.Y-start.origin.Y)*k,
 	}}

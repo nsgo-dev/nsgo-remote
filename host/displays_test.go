@@ -101,14 +101,18 @@ func setupDesk(t *testing.T) (*fakeDesk, string) {
 	return d, journal
 }
 
-func connectDesk(t *testing.T, stream net.Conn) (*client.Session, chan client.DisplayList) {
+func connectDesk(t *testing.T, stream net.Conn, set ...func(*client.Config)) (*client.Session, chan client.DisplayList) {
 	t.Helper()
 	lists := make(chan client.DisplayList, 16)
-	s, err := client.Connect(stream, client.Config{
+	cfg := client.Config{
 		Decoders: decoders{}, Presenter: presenter{},
 		Width: view.Width, Height: view.Height, Scale: view.Scale,
 		OnDisplays: func(l client.DisplayList) { lists <- l },
-	})
+	}
+	for _, f := range set {
+		f(&cfg)
+	}
+	s, err := client.Connect(stream, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,12 +199,14 @@ func (c changeCounter) FollowDisplay(string, int, int, float64) error {
 }
 func (c changeCounter) Set(string, DisplayMode) error { c.n.Add(1); return nil }
 
-// With KeepDisplay no display changes, whichever one the client shows.
+// With KeepDisplay, the host's or the client's, no display changes, whichever
+// ones the client shows.
 func TestServeKeepsDisplay(t *testing.T) {
-	for _, keep := range []bool{false, true} {
+	for _, c := range []struct{ host, client bool }{{false, false}, {true, false}, {false, true}} {
+		keep := c.host || c.client
 		d, _ := setupDesk(t)
 		var changes atomic.Int32
-		h := &Host{KeepDisplay: keep, Platform: func() (server.Config, DisplayBackend, error) {
+		h := &Host{KeepDisplay: c.host, Platform: func() (server.Config, DisplayBackend, error) {
 			cfg, modes, err := deskPlatform(d)()
 			return cfg, changeCounter{modes, &changes}, err
 		}}
@@ -208,9 +214,11 @@ func TestServeKeepsDisplay(t *testing.T) {
 		cli, srv := net.Pipe()
 		done := make(chan error, 1)
 		go func() { done <- h.Serve(context.Background(), srv, "peer") }()
-		s, lists := connectDesk(t, cli)
-		s.SelectDisplay("b")
-		for l := <-lists; l.Shown != "b"; l = <-lists {
+		s, lists := connectDesk(t, cli, func(cfg *client.Config) { cfg.KeepDisplay = c.client })
+		for _, id := range []string{"b", client.AllDisplays, "a"} {
+			s.SelectDisplay(id)
+			for l := <-lists; l.Shown != id; l = <-lists {
+			}
 		}
 		if !keep {
 			waitFor(t, "a display to follow", func() bool { return changes.Load() > 0 })
@@ -220,7 +228,7 @@ func TestServeKeepsDisplay(t *testing.T) {
 			t.Fatal(err)
 		}
 		if n := changes.Load(); keep && n != 0 {
-			t.Errorf("%d display changes with KeepDisplay", n)
+			t.Errorf("%d display changes with KeepDisplay of %+v", n, c)
 		}
 	}
 }

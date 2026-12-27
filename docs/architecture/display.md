@@ -16,6 +16,8 @@ The client sends its view's size in physical pixels, and its scale, once a resiz
 
 macOS has HiDPI modes, so there the mode's scale counts in the choice. The other systems compare logical sizes instead. Otherwise the window of a HiDPI client, which has more pixels than any mode, would always get the largest one.
 
+A client may keep the server's displays as they are by sending no size, as a phone does whose shape would rearrange the windows there. The server then follows nothing, whichever display that client shows, and other clients' sessions follow as before.
+
 A mode that cannot be set leaves the session running at the display's own, and the app's settings say why.
 
 ## Virtual displays

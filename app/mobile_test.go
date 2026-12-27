@@ -139,6 +139,15 @@ func TestMobileSessionKeys(t *testing.T) {
 	app.Type("id:type", "T")
 	keys.take(t, app, "0xe2:true 0xe1:true 0x17:true 0x17:false 0xe1:false 0xe2:false")
 
+	// What an input method composes stays here until it commits it, and so does
+	// the Backspace that corrects it.
+	app.Focus("id:type")
+	app.Compose("id:type", "n")
+	app.KeyPress("id:type", "Backspace")
+	app.Compose("id:type", "ni")
+	app.Commit("id:type", "你好")
+	keys.take(t, app, "text:你好")
+
 	// Turning the phone sends the server its view, landscape, once it
 	// settles.
 	app.Resize(844, 390)

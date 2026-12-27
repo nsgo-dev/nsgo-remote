@@ -1,10 +1,6 @@
 package main
 
 import (
-	"strings"
-	"unicode"
-	"unicode/utf8"
-
 	"github.com/nsgo-dev/nsgo-remote/app/locales"
 	"github.com/nsgo-dev/nsgo-remote/client"
 	"github.com/nsgo-dev/nsgo/core"
@@ -55,10 +51,7 @@ func MobileSession(cx *core.Scope, c Connection, leave func()) core.Node {
 func sessionControls(cx *core.Scope, s *client.Session, readOnly *core.Signal[bool], leave func()) core.Node {
 	var field core.Ref
 	typing := core.NewSignal(cx, false)
-	k := &keys{s: s, held: core.NewSignal(cx, modifiers(0))}
-	// composed is the text an input method last committed while composing.
-	var composing bool
-	var composed string
+	k := client.NewKeyboard(cx, s)
 
 	isReadOnly := func() bool { return !s.CanControl() || readOnly.Get() }
 	toggleReadOnly := func() {
@@ -72,41 +65,17 @@ func sessionControls(cx *core.Scope, s *client.Session, readOnly *core.Signal[bo
 		}
 	}
 
-	input := core.Input{
+	input := k.Input(core.Input{
 		Ref:                  &field,
 		TestID:               "type",
 		Label:                locales.Keyboard(cx),
-		Value:                func() string { return "" },
-		AutoCapitalize:       core.AutoCapitalizeNone,
-		NoAutoCorrect:        true,
-		SubmitBehavior:       core.SubmitBehaviorSubmit,
 		InputAccessoryViewID: keysBar,
 		HideCaret:            true,
 		Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Bottom: core.Pt(0),
 			Width: core.Pt(1), Height: core.Pt(1), Opacity: core.Alpha(0)},
-		OnChange: func(text string) {
-			if composing {
-				composed = text
-			} else if text != "" {
-				k.typed(text)
-			}
-		},
-		OnCompositionChange: func(c core.Composition) {
-			composing = c.Composing
-			if !composing && composed != "" {
-				k.typed(composed)
-				composed = ""
-			}
-		},
-		OnKeyPress: func(key string) {
-			if key == "Backspace" {
-				k.press("backspace")
-			}
-		},
-		OnSubmit: func(string) { k.press("enter") },
-		OnFocus:  func() { typing.Set(true) },
-		OnBlur:   func() { typing.Set(false) },
-	}
+		OnFocus: func() { typing.Set(true) },
+		OnBlur:  func() { typing.Set(false) },
+	})
 
 	var barButtons []core.Node
 	barButtons = append(barButtons, core.Show{
@@ -157,25 +126,25 @@ func sessionControls(cx *core.Scope, s *client.Session, readOnly *core.Signal[bo
 
 // keyBar is the row of keys the software keyboard lacks, over it: Esc,
 // Tab, the modifiers, which hold until the next key, and the arrows.
-func keyBar(cx *core.Scope, k *keys) core.Node {
+func keyBar(cx *core.Scope, k *client.Keyboard) core.Node {
 	colors := ui.ColorsOf(cx)
 	key := func(text, name string) core.Node {
 		return ui.Button{Variant: ui.ButtonGhost, Size: ui.SizeSmall, Text: text, TestID: "key:" + name,
-			OnPress: func() { k.press(name) }}
+			OnPress: func() { k.Press(name) }}
 	}
-	modifier := func(text string, m modifiers) core.Node {
+	modifier := func(text, name string) core.Node {
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			variant := ui.ButtonGhost
-			if k.held.Get()&m != 0 {
+			if k.Held(name) {
 				variant = ui.ButtonPrimary
 			}
 			return ui.Button{Variant: variant, Size: ui.SizeSmall, Text: text, TestID: "key:" + text,
-				OnPress: func() { k.held.Update(func(h modifiers) modifiers { return h ^ m }) }}
+				OnPress: func() { k.Toggle(name) }}
 		})
 	}
 	arrow := func(icon func() *core.SVG, label, name string) core.Node {
 		return ui.IconButton{Icon: icon, Label: label, Variant: ui.IconButtonGhost, TestID: "key:" + name,
-			OnPress: func() { k.press(name) }}
+			OnPress: func() { k.Press(name) }}
 	}
 	return core.InputAccessoryView{
 		ID: keysBar,
@@ -187,9 +156,9 @@ func keyBar(cx *core.Scope, k *keys) core.Node {
 		Children: []core.Node{
 			key("Esc", "escape"),
 			key("Tab", "tab"),
-			modifier("Ctrl", modCtrl),
-			modifier("Alt", modAlt),
-			modifier("Cmd/Win", modMeta),
+			modifier("Ctrl", "ctrl"),
+			modifier("Alt", "alt"),
+			modifier("Cmd/Win", "meta"),
 			core.Spacer(),
 			arrow(lucide.ArrowLeft, locales.Left(cx), "left"),
 			arrow(lucide.ArrowUp, locales.Up(cx), "up"),
@@ -197,77 +166,4 @@ func keyBar(cx *core.Scope, k *keys) core.Node {
 			arrow(lucide.ArrowRight, locales.Right(cx), "right"),
 		},
 	}
-}
-
-// modifiers are the modifier keys the bar holds for the next key.
-type modifiers uint8
-
-const (
-	modCtrl modifiers = 1 << iota
-	modAlt
-	modMeta
-)
-
-// modifierKeys are the modifiers in the order they go down.
-var modifierKeys = []struct {
-	m    modifiers
-	name string
-}{{modCtrl, "ctrl"}, {modAlt, "alt"}, {modMeta, "meta"}}
-
-// keySender is what keys sends to, a session.
-type keySender interface {
-	Key(usage uint16, down bool) error
-	Text(text string) error
-}
-
-// keys sends the keyboard's text and the bar's keys to a session, with the
-// modifiers the bar holds.
-type keys struct {
-	s    keySender
-	held *core.Signal[modifiers]
-}
-
-// press presses the key NSGo names name with the held modifiers, and lets
-// them go.
-func (k *keys) press(name string) { k.combo(client.KeyUsage(name), false) }
-
-// typed sends text: as text, or with modifiers held, a character's key, so
-// Ctrl and C is Ctrl+C.
-func (k *keys) typed(text string) {
-	if k.held.GetUntracked() != 0 && utf8.RuneCountInString(text) == 1 {
-		r, _ := utf8.DecodeRuneInString(text)
-		if u := client.KeyUsage(strings.ToLower(text)); u != 0 {
-			k.combo(u, unicode.IsUpper(r))
-			return
-		}
-	}
-	k.held.Set(0)
-	_ = k.s.Text(text)
-}
-
-// combo presses usage with the held modifiers, and Shift when shift, then
-// lets them go.
-func (k *keys) combo(usage uint16, shift bool) {
-	if usage == 0 {
-		return
-	}
-	var down []uint16
-	held := k.held.GetUntracked()
-	for _, mk := range modifierKeys {
-		if held&mk.m != 0 {
-			down = append(down, client.KeyUsage(mk.name))
-		}
-	}
-	if shift {
-		down = append(down, client.KeyUsage("shift"))
-	}
-	for _, u := range down {
-		_ = k.s.Key(u, true)
-	}
-	_ = k.s.Key(usage, true)
-	_ = k.s.Key(usage, false)
-	for i := len(down) - 1; i >= 0; i-- {
-		_ = k.s.Key(down[i], false)
-	}
-	k.held.Set(0)
 }
