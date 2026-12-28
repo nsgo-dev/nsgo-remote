@@ -647,3 +647,76 @@ func BenchmarkPushFrame_1080p_Reuse(b *testing.B) {
 		f.Done()
 	}
 }
+
+func BenchmarkHIDToKeysym(b *testing.B) {
+	usages := [16]uint16{0x04, 0x1E, 0x28, 0x29, 0x2C, 0x35, 0x3A, 0x4F, 0x52, 0x58, 0x62, 0x64, 0xE0, 0xE1, 0xE2, 0xE3}
+	var sink uint32
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		s, _ := hidToKeysym(usages[i&15], i&16 != 0)
+		sink ^= s
+	}
+	if sink == 0xFFFFFFFF {
+		b.Fatal("impossible")
+	}
+}
+
+func TestDecodeCursorSWARParity(t *testing.T) {
+	for _, dim := range [][2]int{{1, 1}, {7, 3}, {8, 4}, {13, 5}, {32, 8}, {64, 64}} {
+		w, h := dim[0], dim[1]
+		maskStride := (w + 7) / 8
+		raw := make([]byte, w*h*4+maskStride*h)
+		for i := range w * h * 4 {
+			raw[i] = byte((i*17 + 3) & 0xFF)
+		}
+		patterns := [5]byte{0x00, 0xFF, 0xAA, 0x55, 0x81}
+		for i := range maskStride * h {
+			raw[w*h*4+i] = patterns[i%len(patterns)]
+		}
+		sh, err := decodeCursor(bytes.NewReader(raw), 1, 2, w, h)
+		if err != nil {
+			t.Fatalf("%dx%d: %v", w, h, err)
+		}
+		pix := raw[:w*h*4]
+		mask := raw[w*h*4:]
+		for y := range h {
+			for x := range w {
+				off := (y*w + x) * 4
+				var want [4]byte
+				if mask[y*maskStride+(x>>3)]&(0x80>>(x&7)) != 0 {
+					want = [4]byte{pix[off+2], pix[off+1], pix[off], 255}
+				}
+				if [4]byte(sh.Pixels[off:off+4]) != want {
+					t.Fatalf("%dx%d (%d,%d): got %v want %v", w, h, x, y, sh.Pixels[off:off+4], want)
+				}
+			}
+		}
+	}
+}
+
+func TestHIDToKeysymMappings(t *testing.T) {
+	cases := []struct {
+		usage   uint16
+		shifted bool
+		want    uint32
+		ok      bool
+	}{
+		{0x04, false, 'a', true},
+		{0x04, true, 'A', true},
+		{0x1E, false, '1', true},
+		{0x1E, true, '!', true},
+		{0x28, false, xkReturn, true},
+		{0x3A, false, xkF1, true},
+		{0x64, true, '|', true},
+		{0xE1, false, xkShiftL, true},
+		{0xFFFF, false, 0, false},
+		{0x00, false, 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := hidToKeysym(tc.usage, tc.shifted)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("hidToKeysym(%#x, %v) = (%#x, %v), want (%#x, %v)", tc.usage, tc.shifted, got, ok, tc.want, tc.ok)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"hash"
 	"slices"
 	"sync"
 
@@ -23,22 +24,47 @@ func (c Content) Empty() bool { return c.Text == "" && len(c.PNG) == 0 && len(c.
 
 type fingerprint [sha256.Size]byte
 
+type fpHasher struct {
+	h   hash.Hash
+	buf [1024]byte
+	tag [2]byte
+	sum [sha256.Size]byte
+}
+
+var fpHasherPool = sync.Pool{
+	New: func() any { return &fpHasher{h: sha256.New()} },
+}
+
+func (fh *fpHasher) writeString(s string) {
+	for len(s) > 0 {
+		n := copy(fh.buf[:], s)
+		fh.h.Write(fh.buf[:n])
+		s = s[n:]
+	}
+}
+
 func (c Content) fingerprint() fingerprint {
-	h := sha256.New()
+	fh := fpHasherPool.Get().(*fpHasher)
+	fh.h.Reset()
 	if len(c.Files) > 0 {
-		h.Write([]byte{'F'})
+		fh.tag[0] = 'F'
+		fh.h.Write(fh.tag[:1])
+		fh.tag[0] = 0
 		for _, f := range c.Files {
-			h.Write([]byte(f))
-			h.Write([]byte{0})
+			fh.writeString(f)
+			fh.h.Write(fh.tag[:1])
 		}
 	} else {
-		h.Write([]byte{'T'})
-		h.Write([]byte(c.Text))
-		h.Write([]byte{0, 'P'})
-		h.Write(c.PNG)
+		fh.tag[0] = 'T'
+		fh.h.Write(fh.tag[:1])
+		fh.writeString(c.Text)
+		fh.tag[0], fh.tag[1] = 0, 'P'
+		fh.h.Write(fh.tag[:2])
+		fh.h.Write(c.PNG)
 	}
-	var fp fingerprint
-	h.Sum(fp[:0])
+	fh.h.Sum(fh.sum[:0])
+	fp := fingerprint(fh.sum)
+	fpHasherPool.Put(fh)
 	return fp
 }
 

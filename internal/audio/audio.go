@@ -168,7 +168,16 @@ func (v *converter) convertInterleaved(dst []float32, data unsafe.Pointer, n int
 			s := unsafe.Slice((*int16)(data), n*ch)
 			switch ch {
 			case 2:
-				for i := range n * 2 {
+				total := n * 2
+				_ = s[total-1]
+				i := 0
+				for ; i+4 <= total; i += 4 {
+					out[i] = float32(s[i]) * scale
+					out[i+1] = float32(s[i+1]) * scale
+					out[i+2] = float32(s[i+2]) * scale
+					out[i+3] = float32(s[i+3]) * scale
+				}
+				for ; i < total; i++ {
 					out[i] = float32(s[i]) * scale
 				}
 			case 1:
@@ -194,7 +203,16 @@ func (v *converter) convertInterleaved(dst []float32, data unsafe.Pointer, n int
 			s := unsafe.Slice((*int32)(data), n*ch)
 			switch ch {
 			case 2:
-				for i := range n * 2 {
+				total := n * 2
+				_ = s[total-1]
+				i := 0
+				for ; i+4 <= total; i += 4 {
+					out[i] = float32(s[i]) * scale
+					out[i+1] = float32(s[i+1]) * scale
+					out[i+2] = float32(s[i+2]) * scale
+					out[i+3] = float32(s[i+3]) * scale
+				}
+				for ; i < total; i++ {
 					out[i] = float32(s[i]) * scale
 				}
 			case 1:
@@ -220,28 +238,52 @@ func (v *converter) convertInterleaved(dst []float32, data unsafe.Pointer, n int
 	}
 	if v.format == sampleFloat32 && ch == 2 {
 		s := unsafe.Slice((*float32)(data), n*2)
+		_ = s[n*2-1]
 		step := float64(v.rate) / server.AudioSampleRate
+		fn := float64(n)
 		if !v.started {
 			v.last[0], v.last[1] = s[0], s[1]
 			v.pos, v.started = 1, true
 		}
-		if est := int((float64(n)-v.pos)/step) + 2; est > 0 {
-			dst = slices.Grow(dst, est*2)
-		}
 		pos := v.pos
-		for ; pos < float64(n); pos += step {
-			k := int(pos)
-			f := float32(pos - float64(k))
-			var l0, r0 float32
-			if k == 0 {
-				l0, r0 = v.last[0], v.last[1]
-			} else {
-				l0, r0 = s[(k-1)*2], s[(k-1)*2+1]
+		if pos < fn {
+			est := int((fn-pos)/step) + 4
+			dst = slices.Grow(dst, est*2)
+			outLen, outCap := len(dst), cap(dst)
+			out := dst[:outCap]
+			s0L, s0R := s[0], s[1]
+			lLast, rLast := v.last[0], v.last[1]
+			for pos < 1 && pos < fn && outLen+2 <= outCap {
+				f := float32(pos)
+				out[outLen] = lLast + (s0L-lLast)*f
+				out[outLen+1] = rLast + (s0R-rLast)*f
+				outLen += 2
+				pos += step
 			}
-			l1, r1 := s[k*2], s[k*2+1]
-			dst = append(dst, l0+(l1-l0)*f, r0+(r1-r0)*f)
+			for pos < fn && outLen+2 <= outCap {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				o := k * 2
+				l0, r0 := s[o-2], s[o-1]
+				out[outLen] = l0 + (s[o]-l0)*f
+				out[outLen+1] = r0 + (s[o+1]-r0)*f
+				outLen += 2
+				pos += step
+			}
+			dst = out[:outLen]
+			for ; pos < fn; pos += step {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				var l0, r0 float32
+				if k == 0 {
+					l0, r0 = lLast, rLast
+				} else {
+					l0, r0 = s[(k-1)*2], s[(k-1)*2+1]
+				}
+				dst = append(dst, l0+(s[k*2]-l0)*f, r0+(s[k*2+1]-r0)*f)
+			}
 		}
-		v.pos = pos - float64(n)
+		v.pos = pos - fn
 		v.last[0], v.last[1] = s[(n-1)*2], s[(n-1)*2+1]
 		return dst
 	}

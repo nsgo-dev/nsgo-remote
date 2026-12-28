@@ -114,3 +114,18 @@ func TestPNGToDIBParityWithDraw(t *testing.T) {
 		}
 	}
 }
+
+func TestPNGToDIBDiv255ExactAll(t *testing.T) {
+	const div255Recip = uint64(0x80808081)
+	for a := uint32(1); a < 255; a++ {
+		inv := (255 - a) * 257
+		mul := uint64(a*257) * div255Recip
+		for c := uint32(0); c < 256; c++ {
+			want := (inv + (c*257*a)/255) >> 8
+			got := (inv + uint32((uint64(c)*mul)>>39)) >> 8
+			if got != want {
+				t.Fatalf("a=%d c=%d: got %d want %d", a, c, got, want)
+			}
+		}
+	}
+}

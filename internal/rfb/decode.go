@@ -165,11 +165,25 @@ func (z *zrleReader) readCPixel32() (uint32, error) {
 		z.pos += 3
 		return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | 0xFF000000, nil
 	}
-	var cpix [3]byte
-	if err := z.readFull(cpix[:]); err != nil {
+	b0, err := z.readByte()
+	if err != nil {
 		return 0, err
 	}
-	return uint32(cpix[0]) | uint32(cpix[1])<<8 | uint32(cpix[2])<<16 | 0xFF000000, nil
+	b1, err := z.readByte()
+	if err != nil {
+		if err == io.EOF {
+			return 0, io.ErrUnexpectedEOF
+		}
+		return 0, err
+	}
+	b2, err := z.readByte()
+	if err != nil {
+		if err == io.EOF {
+			return 0, io.ErrUnexpectedEOF
+		}
+		return 0, err
+	}
+	return uint32(b0) | uint32(b1)<<8 | uint32(b2)<<16 | 0xFF000000, nil
 }
 
 func (z *zrleReader) readRunLen() (int, error) {
@@ -244,6 +258,8 @@ type framebuffer struct {
 	zlibDec zlibStream
 	zrleDec zlibStream
 	zrleBuf zrleReader
+	hdr     [12]byte
+	pos     [4]byte
 	scratch []byte
 	tile    [64 * 64 * 4]byte
 	rawTile [64 * 64 * 3]byte
@@ -282,15 +298,14 @@ func (fb *framebuffer) ensureScratch(n int) []byte {
 // whether pixel contents changed, whether the desktop resized, or a new cursor
 // shape was decoded.
 func (fb *framebuffer) decodeRect(r io.Reader) (dirty, resized bool, cursor *server.CursorShape, err error) {
-	var hdr [12]byte
-	if _, err = io.ReadFull(r, hdr[:]); err != nil {
+	if _, err = io.ReadFull(r, fb.hdr[:]); err != nil {
 		return false, false, nil, err
 	}
-	x := int(binary.BigEndian.Uint16(hdr[0:2]))
-	y := int(binary.BigEndian.Uint16(hdr[2:4]))
-	w := int(binary.BigEndian.Uint16(hdr[4:6]))
-	h := int(binary.BigEndian.Uint16(hdr[6:8]))
-	enc := int32(binary.BigEndian.Uint32(hdr[8:12]))
+	x := int(binary.BigEndian.Uint16(fb.hdr[0:2]))
+	y := int(binary.BigEndian.Uint16(fb.hdr[2:4]))
+	w := int(binary.BigEndian.Uint16(fb.hdr[4:6]))
+	h := int(binary.BigEndian.Uint16(fb.hdr[6:8]))
+	enc := int32(binary.BigEndian.Uint32(fb.hdr[8:12]))
 
 	switch enc {
 	case EncodingDesktopSize:
@@ -382,12 +397,11 @@ func (fb *framebuffer) blitRow(x, y, w int, row []byte, stride int) {
 }
 
 func (fb *framebuffer) decodeCopyRect(r io.Reader, x, y, w, h int) error {
-	var pos [4]byte
-	if _, err := io.ReadFull(r, pos[:]); err != nil {
+	if _, err := io.ReadFull(r, fb.pos[:]); err != nil {
 		return err
 	}
-	srcX := int(binary.BigEndian.Uint16(pos[0:2]))
-	srcY := int(binary.BigEndian.Uint16(pos[2:4]))
+	srcX := int(binary.BigEndian.Uint16(fb.pos[0:2]))
+	srcY := int(binary.BigEndian.Uint16(fb.pos[2:4]))
 	if w <= 0 || h <= 0 {
 		return nil
 	}
@@ -447,11 +461,10 @@ func (fb *framebuffer) decodeCopyRect(r io.Reader, x, y, w, h int) error {
 }
 
 func (fb *framebuffer) decodeZlib(r io.Reader, x, y, w, h int) error {
-	var lb [4]byte
-	if _, err := io.ReadFull(r, lb[:]); err != nil {
+	if _, err := io.ReadFull(r, fb.pos[:]); err != nil {
 		return err
 	}
-	length := binary.BigEndian.Uint32(lb[:])
+	length := binary.BigEndian.Uint32(fb.pos[:])
 	if length == 0 {
 		return nil
 	}
@@ -491,13 +504,17 @@ func expandCPixels(dst, src []byte, pixels int) {
 	_ = src[pixels*3-1]
 	_ = dst[pixels*4-1]
 	i := 0
-	for ; i+4 <= pixels; i += 4 {
+	// Read 4 bytes per pixel safely while at least 1 pixel remains past the
+	// last pixel in the group, writing 2 pixels per 64-bit store.
+	for ; i+4 < pixels; i += 4 {
 		si := i * 3
 		di := i * 4
-		binary.LittleEndian.PutUint32(dst[di:], uint32(src[si])|uint32(src[si+1])<<8|uint32(src[si+2])<<16|0xFF000000)
-		binary.LittleEndian.PutUint32(dst[di+4:], uint32(src[si+3])|uint32(src[si+4])<<8|uint32(src[si+5])<<16|0xFF000000)
-		binary.LittleEndian.PutUint32(dst[di+8:], uint32(src[si+6])|uint32(src[si+7])<<8|uint32(src[si+8])<<16|0xFF000000)
-		binary.LittleEndian.PutUint32(dst[di+12:], uint32(src[si+9])|uint32(src[si+10])<<8|uint32(src[si+11])<<16|0xFF000000)
+		p0 := binary.LittleEndian.Uint32(src[si:]) | 0xFF000000
+		p1 := binary.LittleEndian.Uint32(src[si+3:]) | 0xFF000000
+		p2 := binary.LittleEndian.Uint32(src[si+6:]) | 0xFF000000
+		p3 := binary.LittleEndian.Uint32(src[si+9:]) | 0xFF000000
+		binary.LittleEndian.PutUint64(dst[di:], uint64(p0)|uint64(p1)<<32)
+		binary.LittleEndian.PutUint64(dst[di+8:], uint64(p2)|uint64(p3)<<32)
 	}
 	for ; i < pixels; i++ {
 		si := i * 3
@@ -506,7 +523,7 @@ func expandCPixels(dst, src []byte, pixels int) {
 	}
 }
 
-func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[128]uint32) error {
+func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[128]uint32, pair1 *[4]uint64, pair2 *[16]uint64) error {
 	if tw == 0 {
 		return nil
 	}
@@ -514,12 +531,22 @@ func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[1
 	switch bitsPerPix {
 	case 4:
 		if palSize == 16 {
-			for col := 0; col < tw; col += 2 {
+			col := 0
+			for ; col+8 <= tw; col += 8 {
+				pb := col >> 1
+				b0, b1, b2, b3 := pRow[pb], pRow[pb+1], pRow[pb+2], pRow[pb+3]
+				o := col * 4
+				binary.LittleEndian.PutUint64(dRow[o:], uint64(palette[b0>>4])|uint64(palette[b0&0x0F])<<32)
+				binary.LittleEndian.PutUint64(dRow[o+8:], uint64(palette[b1>>4])|uint64(palette[b1&0x0F])<<32)
+				binary.LittleEndian.PutUint64(dRow[o+16:], uint64(palette[b2>>4])|uint64(palette[b2&0x0F])<<32)
+				binary.LittleEndian.PutUint64(dRow[o+24:], uint64(palette[b3>>4])|uint64(palette[b3&0x0F])<<32)
+			}
+			for ; col+2 <= tw; col += 2 {
 				b := pRow[col>>1]
-				binary.LittleEndian.PutUint32(dRow[col*4:], palette[b>>4])
-				if col+1 < tw {
-					binary.LittleEndian.PutUint32(dRow[(col+1)*4:], palette[b&0x0F])
-				}
+				binary.LittleEndian.PutUint64(dRow[col*4:], uint64(palette[b>>4])|uint64(palette[b&0x0F])<<32)
+			}
+			if col < tw {
+				binary.LittleEndian.PutUint32(dRow[col*4:], palette[pRow[col>>1]>>4])
 			}
 			return nil
 		}
@@ -546,10 +573,8 @@ func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[1
 			for ; col+4 <= tw; col += 4 {
 				b := pRow[col>>2]
 				o := col * 4
-				binary.LittleEndian.PutUint32(dRow[o:], palette[b>>6])
-				binary.LittleEndian.PutUint32(dRow[o+4:], palette[(b>>4)&3])
-				binary.LittleEndian.PutUint32(dRow[o+8:], palette[(b>>2)&3])
-				binary.LittleEndian.PutUint32(dRow[o+12:], palette[b&3])
+				binary.LittleEndian.PutUint64(dRow[o:], pair2[b>>4])
+				binary.LittleEndian.PutUint64(dRow[o+8:], pair2[b&0x0F])
 			}
 			if col < tw {
 				b := pRow[col>>2]
@@ -567,10 +592,8 @@ func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[1
 				return errors.New("rfb: ZRLE palette index out of range")
 			}
 			o := col * 4
-			binary.LittleEndian.PutUint32(dRow[o:], palette[i0])
-			binary.LittleEndian.PutUint32(dRow[o+4:], palette[i1])
-			binary.LittleEndian.PutUint32(dRow[o+8:], palette[i2])
-			binary.LittleEndian.PutUint32(dRow[o+12:], palette[i3])
+			binary.LittleEndian.PutUint64(dRow[o:], uint64(palette[i0])|uint64(palette[i1])<<32)
+			binary.LittleEndian.PutUint64(dRow[o+8:], uint64(palette[i2])|uint64(palette[i3])<<32)
 		}
 		if col < tw {
 			b := pRow[col>>2]
@@ -590,46 +613,10 @@ func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[1
 		for ; col+8 <= tw; col += 8 {
 			b := pRow[col>>3]
 			o := col * 4
-			if b&0x80 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o:], c0)
-			}
-			if b&0x40 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+4:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+4:], c0)
-			}
-			if b&0x20 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+8:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+8:], c0)
-			}
-			if b&0x10 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+12:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+12:], c0)
-			}
-			if b&0x08 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+16:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+16:], c0)
-			}
-			if b&0x04 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+20:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+20:], c0)
-			}
-			if b&0x02 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+24:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+24:], c0)
-			}
-			if b&0x01 != 0 {
-				binary.LittleEndian.PutUint32(dRow[o+28:], c1)
-			} else {
-				binary.LittleEndian.PutUint32(dRow[o+28:], c0)
-			}
+			binary.LittleEndian.PutUint64(dRow[o:], pair1[b>>6])
+			binary.LittleEndian.PutUint64(dRow[o+8:], pair1[(b>>4)&3])
+			binary.LittleEndian.PutUint64(dRow[o+16:], pair1[(b>>2)&3])
+			binary.LittleEndian.PutUint64(dRow[o+24:], pair1[b&3])
 		}
 		if col < tw {
 			b := pRow[col>>3]
@@ -648,11 +635,10 @@ func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[1
 // decodeZRLE decodes RFC 6143 §7.7.6 ZRLE tiles using 3-byte little-endian
 // CPixels ([B, G, R]) matching our 32bpp depth-24 BGRA SetPixelFormat.
 func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
-	var lb [4]byte
-	if _, err := io.ReadFull(r, lb[:]); err != nil {
+	if _, err := io.ReadFull(r, fb.pos[:]); err != nil {
 		return err
 	}
-	length := binary.BigEndian.Uint32(lb[:])
+	length := binary.BigEndian.Uint32(fb.pos[:])
 	if length == 0 {
 		return nil
 	}
@@ -663,7 +649,11 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 	fb.zrleBuf.reset(zr)
 	zb := &fb.zrleBuf
 
-	var palette [128]uint32
+	var (
+		palette [128]uint32
+		pair1   [4]uint64
+		pair2   [16]uint64
+	)
 	tile := fb.tile[:]
 	rawTile := fb.rawTile[:]
 
@@ -734,8 +724,21 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 				switch {
 				case palSize == 2:
 					bitsPerPix = 1
+					c0, c1 := uint64(palette[0]), uint64(palette[1])
+					pair1[0] = c0 | c0<<32
+					pair1[1] = c0 | c1<<32
+					pair1[2] = c1 | c0<<32
+					pair1[3] = c1 | c1<<32
 				case palSize <= 4:
 					bitsPerPix = 2
+					if palSize == 4 {
+						for a := range 4 {
+							pa := uint64(palette[a])
+							for b := range 4 {
+								pair2[a<<2|b] = pa | uint64(palette[b])<<32
+							}
+						}
+					}
 				}
 				rowBytes := (tw*bitsPerPix + 7) / 8
 				packed := rawTile[:th*rowBytes]
@@ -747,7 +750,7 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					base := (y+ty)*stride + (x+tx)*4
 					for row := range th {
 						off := base + row*stride
-						if err := decodePackedRow(fb.pix[off:off+tw4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette); err != nil {
+						if err := decodePackedRow(fb.pix[off:off+tw4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette, &pair1, &pair2); err != nil {
 							return err
 						}
 					}
@@ -755,7 +758,7 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 				}
 				dst := tile[:pixels*4]
 				for row := range th {
-					if err := decodePackedRow(dst[row*tw*4:(row+1)*tw*4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette); err != nil {
+					if err := decodePackedRow(dst[row*tw*4:(row+1)*tw*4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette, &pair1, &pair2); err != nil {
 						return err
 					}
 				}

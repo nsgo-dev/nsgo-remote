@@ -31,13 +31,21 @@ func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]b
 			dst := out[y*rowBytes : (y+1)*rowBytes]
 			_ = row[rowBytes-1]
 			_ = dst[rowBytes-1]
+			i := 0
 			if bgra {
-				for i := 0; i < rowBytes; i += 4 {
+				for ; i+8 <= rowBytes; i += 8 {
+					v := binary.LittleEndian.Uint64(row[i:])
+					binary.LittleEndian.PutUint64(dst[i:], (v&0x0000FF000000FF00)|((v&0x000000FF000000FF)<<16)|((v&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+				}
+				for ; i < rowBytes; i += 4 {
 					v := binary.LittleEndian.Uint32(row[i:])
 					binary.LittleEndian.PutUint32(dst[i:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16)|0xFF000000)
 				}
 			} else {
-				for i := 0; i < rowBytes; i += 4 {
+				for ; i+8 <= rowBytes; i += 8 {
+					binary.LittleEndian.PutUint64(dst[i:], binary.LittleEndian.Uint64(row[i:])|0xFF000000FF000000)
+				}
+				for ; i < rowBytes; i += 4 {
 					binary.LittleEndian.PutUint32(dst[i:], binary.LittleEndian.Uint32(row[i:])|0xFF000000)
 				}
 			}
@@ -51,10 +59,43 @@ func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]b
 			dst := out[y*rowBytes : (y+1)*rowBytes]
 			_ = row[rowBytes-1]
 			_ = dst[rowBytes-1]
-			for i := 0; i < rowBytes; i += 4 {
+			i := 0
+			for ; i+8 <= rowBytes; i += 8 {
+				v := binary.LittleEndian.Uint64(row[i:])
+				am := v & 0xFF000000FF000000
+				if am == 0 {
+					continue
+				}
+				opaque = true
+				if am == 0xFF000000FF000000 {
+					binary.LittleEndian.PutUint64(dst[i:], (v&0xFF00FF00FF00FF00)|((v&0x000000FF000000FF)<<16)|((v&0x00FF000000FF0000)>>16))
+					continue
+				}
+				if a0 := byte(v >> 24); a0 == 255 {
+					p0 := uint32(v)
+					binary.LittleEndian.PutUint32(dst[i:], (p0&0xFF00FF00)|((p0&0x000000FF)<<16)|((p0&0x00FF0000)>>16))
+				} else if a0 != 0 {
+					mul, add := unpremulMul[a0], unpremulAdd[a0]
+					dst[i] = unpremulFast(byte(v>>16), mul, add)
+					dst[i+1] = unpremulFast(byte(v>>8), mul, add)
+					dst[i+2] = unpremulFast(byte(v), mul, add)
+					dst[i+3] = a0
+				}
+				if a1 := byte(v >> 56); a1 == 255 {
+					p1 := uint32(v >> 32)
+					binary.LittleEndian.PutUint32(dst[i+4:], (p1&0xFF00FF00)|((p1&0x000000FF)<<16)|((p1&0x00FF0000)>>16))
+				} else if a1 != 0 {
+					mul, add := unpremulMul[a1], unpremulAdd[a1]
+					dst[i+4] = unpremulFast(byte(v>>48), mul, add)
+					dst[i+5] = unpremulFast(byte(v>>40), mul, add)
+					dst[i+6] = unpremulFast(byte(v>>32), mul, add)
+					dst[i+7] = a1
+				}
+			}
+			for ; i < rowBytes; i += 4 {
 				a := row[i+3]
 				if a == 0 {
-					continue // out is already zero-initialized
+					continue
 				}
 				opaque = true
 				if a == 255 {
@@ -75,7 +116,38 @@ func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]b
 		dst := out[y*rowBytes : (y+1)*rowBytes]
 		_ = row[rowBytes-1]
 		_ = dst[rowBytes-1]
-		for i := 0; i < rowBytes; i += 4 {
+		i := 0
+		for ; i+8 <= rowBytes; i += 8 {
+			v := binary.LittleEndian.Uint64(row[i:])
+			am := v & 0xFF000000FF000000
+			if am == 0 {
+				continue
+			}
+			opaque = true
+			if am == 0xFF000000FF000000 {
+				binary.LittleEndian.PutUint64(dst[i:], v)
+				continue
+			}
+			if a0 := byte(v >> 24); a0 == 255 {
+				binary.LittleEndian.PutUint32(dst[i:], uint32(v))
+			} else if a0 != 0 {
+				mul, add := unpremulMul[a0], unpremulAdd[a0]
+				dst[i] = unpremulFast(byte(v), mul, add)
+				dst[i+1] = unpremulFast(byte(v>>8), mul, add)
+				dst[i+2] = unpremulFast(byte(v>>16), mul, add)
+				dst[i+3] = a0
+			}
+			if a1 := byte(v >> 56); a1 == 255 {
+				binary.LittleEndian.PutUint32(dst[i+4:], uint32(v>>32))
+			} else if a1 != 0 {
+				mul, add := unpremulMul[a1], unpremulAdd[a1]
+				dst[i+4] = unpremulFast(byte(v>>32), mul, add)
+				dst[i+5] = unpremulFast(byte(v>>40), mul, add)
+				dst[i+6] = unpremulFast(byte(v>>48), mul, add)
+				dst[i+7] = a1
+			}
+		}
+		for ; i < rowBytes; i += 4 {
 			a := row[i+3]
 			if a == 0 {
 				continue
@@ -143,8 +215,26 @@ func (p painted) cursorAt(x, y, width, height int) ([]byte, bool) {
 		_ = wRow[span-1]
 		_ = woRow[span-1]
 		_ = oRow[span-1]
+		i := 0
 		if p.bgra {
-			for i := 0; i < span; i += 4 {
+			for ; i+8 <= span; i += 8 {
+				w64 := binary.LittleEndian.Uint64(wRow[i:])
+				wo64 := binary.LittleEndian.Uint64(woRow[i:])
+				diff := (w64 ^ wo64) & 0x00FFFFFF00FFFFFF
+				if diff == 0 {
+					continue
+				}
+				shows = true
+				if diff&0x00FFFFFF != 0 {
+					p0 := uint32(w64)
+					binary.LittleEndian.PutUint32(oRow[i:], (p0&0x0000FF00)|((p0&0x000000FF)<<16)|((p0&0x00FF0000)>>16)|0xFF000000)
+				}
+				if diff>>32 != 0 {
+					p1 := uint32(w64 >> 32)
+					binary.LittleEndian.PutUint32(oRow[i+4:], (p1&0x0000FF00)|((p1&0x000000FF)<<16)|((p1&0x00FF0000)>>16)|0xFF000000)
+				}
+			}
+			for ; i < span; i += 4 {
 				wPix := binary.LittleEndian.Uint32(wRow[i:])
 				woPix := binary.LittleEndian.Uint32(woRow[i:])
 				if (wPix^woPix)&0x00FFFFFF == 0 {
@@ -154,7 +244,22 @@ func (p painted) cursorAt(x, y, width, height int) ([]byte, bool) {
 				shows = true
 			}
 		} else {
-			for i := 0; i < span; i += 4 {
+			for ; i+8 <= span; i += 8 {
+				w64 := binary.LittleEndian.Uint64(wRow[i:])
+				wo64 := binary.LittleEndian.Uint64(woRow[i:])
+				diff := (w64 ^ wo64) & 0x00FFFFFF00FFFFFF
+				if diff == 0 {
+					continue
+				}
+				shows = true
+				if diff&0x00FFFFFF != 0 {
+					binary.LittleEndian.PutUint32(oRow[i:], uint32(w64)|0xFF000000)
+				}
+				if diff>>32 != 0 {
+					binary.LittleEndian.PutUint32(oRow[i+4:], uint32(w64>>32)|0xFF000000)
+				}
+			}
+			for ; i < span; i += 4 {
 				wPix := binary.LittleEndian.Uint32(wRow[i:])
 				woPix := binary.LittleEndian.Uint32(woRow[i:])
 				if (wPix^woPix)&0x00FFFFFF == 0 {

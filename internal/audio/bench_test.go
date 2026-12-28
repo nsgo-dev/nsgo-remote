@@ -139,3 +139,19 @@ func BenchmarkConverter_Planar_Stereo48k_Float32(b *testing.B) {
 		dst = c.convertPlanarFloat32(dst[:0], planes, n)
 	}
 }
+
+func BenchmarkConverter_Interleaved_Stereo48k_Int32(b *testing.B) {
+	const n = 480
+	in := make([]int32, n*2)
+	for i := range in {
+		in[i] = int32(i * 16777213)
+	}
+	c := converter{channels: 2, rate: 48000, format: sampleInt32}
+	dst := make([]float32, 0, n*2)
+	b.SetBytes(int64(len(in) * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		dst = c.convertInterleaved(dst[:0], unsafe.Pointer(&in[0]), n)
+	}
+}

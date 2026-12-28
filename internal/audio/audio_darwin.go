@@ -315,7 +315,8 @@ func onSample(self objc.ID, _ objc.SEL, _ objc.ID, sbuf uintptr, kind int) {
 	}
 	defer macos.CFRelease(block)
 	channels := int(asbd.channelsPerFrame)
-	planes := make([][]float32, min(int(list.count), maxBuffers))
+	var planesBuf [maxBuffers][]float32
+	planes := planesBuf[:min(int(list.count), maxBuffers)]
 	for i := range planes {
 		b := list.buffers[i]
 		if b.data == nil {

@@ -45,6 +45,7 @@ type Conn struct {
 	stats   Stats
 
 	closing  atomic.Bool
+	failed   atomic.Bool
 	done     chan struct{}
 	failOnce sync.Once
 	err      error
@@ -261,12 +262,10 @@ func (c *Conn) Done() <-chan struct{} { return c.done }
 
 // Err returns why the connection ended, or nil while it lasts.
 func (c *Conn) Err() error {
-	select {
-	case <-c.done:
-		return c.err
-	default:
+	if !c.failed.Load() {
 		return nil
 	}
+	return c.err
 }
 
 // fail ends the connection with err, unless it has already ended. Once
@@ -277,6 +276,7 @@ func (c *Conn) fail(err error) {
 	}
 	c.failOnce.Do(func() {
 		c.err = err
+		c.failed.Store(true)
 		close(c.done)
 		c.rwc.Close()
 	})
@@ -432,7 +432,7 @@ func (c *Conn) write() {
 		msgBuf     []byte
 		bulkBuf    []byte
 		bulkFD     *FileData
-		bulkFDHdr  [4 + binary.MaxVarintLen64]byte
+		bulkFDHdr  [headerSize + 4 + binary.MaxVarintLen64]byte
 		bulkType   Type
 		bulkOff    int
 		bulkActive bool
@@ -555,9 +555,25 @@ func (c *Conn) write() {
 				bulkActive = true
 			}
 		case m != nil:
-			msgBuf = m.appendTo(msgBuf[:0])
+			if cap(msgBuf) < headerSize {
+				msgBuf = make([]byte, headerSize, 256)
+			} else {
+				msgBuf = msgBuf[:headerSize]
+			}
+			msgBuf = m.appendTo(msgBuf)
 			_, bye := m.(*Bye)
-			if !writeFrames(m.Type(), msgBuf, bye) {
+			payloadLen := len(msgBuf) - headerSize
+			if payloadLen <= chunkSize {
+				msgBuf[0] = byte(m.Type())
+				binary.BigEndian.PutUint32(msgBuf[1:headerSize], uint32(payloadLen))
+				if _, err := c.w.Write(msgBuf); err != nil {
+					c.fail(err)
+					return
+				}
+				if bye && !flush() {
+					return
+				}
+			} else if !writeFrames(m.Type(), msgBuf[headerSize:], bye) {
 				return
 			}
 			if cap(msgBuf) > maxRetainBuf {
@@ -582,15 +598,11 @@ func (c *Conn) write() {
 				return
 			}
 			if bulkFD != nil {
-				h := bulkFDHdr[:0]
+				h := bulkFDHdr[:headerSize]
 				h = binary.BigEndian.AppendUint32(h, bulkFD.ID)
 				h = binary.AppendUvarint(h, uint64(len(bulkFD.Data)))
-				fh[0] = byte(TypeFileData)
-				binary.BigEndian.PutUint32(fh[1:], uint32(len(h)+len(bulkFD.Data)))
-				if _, err := c.w.Write(fh[:]); err != nil {
-					c.fail(err)
-					return
-				}
+				h[0] = byte(TypeFileData)
+				binary.BigEndian.PutUint32(h[1:headerSize], uint32(len(h)-headerSize+len(bulkFD.Data)))
 				if _, err := c.w.Write(h); err != nil {
 					c.fail(err)
 					return

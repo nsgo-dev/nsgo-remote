@@ -46,12 +46,36 @@ func swapRBRow(row []byte) {
 
 // flipRows turns the picture upside down in place.
 func flipRows(data []byte, height, stride int) {
-	tmp := make([]byte, stride)
+	if height <= 1 || stride <= 0 {
+		return
+	}
 	for top, bottom := 0, height-1; top < bottom; top, bottom = top+1, bottom-1 {
 		a := data[top*stride : (top+1)*stride]
 		b := data[bottom*stride : (bottom+1)*stride]
-		copy(tmp, a)
-		copy(a, b)
-		copy(b, tmp)
+		_ = a[stride-1]
+		_ = b[stride-1]
+		i := 0
+		for ; i+32 <= stride; i += 32 {
+			a0, b0 := binary.LittleEndian.Uint64(a[i:]), binary.LittleEndian.Uint64(b[i:])
+			a1, b1 := binary.LittleEndian.Uint64(a[i+8:]), binary.LittleEndian.Uint64(b[i+8:])
+			a2, b2 := binary.LittleEndian.Uint64(a[i+16:]), binary.LittleEndian.Uint64(b[i+16:])
+			a3, b3 := binary.LittleEndian.Uint64(a[i+24:]), binary.LittleEndian.Uint64(b[i+24:])
+			binary.LittleEndian.PutUint64(a[i:], b0)
+			binary.LittleEndian.PutUint64(b[i:], a0)
+			binary.LittleEndian.PutUint64(a[i+8:], b1)
+			binary.LittleEndian.PutUint64(b[i+8:], a1)
+			binary.LittleEndian.PutUint64(a[i+16:], b2)
+			binary.LittleEndian.PutUint64(b[i+16:], a2)
+			binary.LittleEndian.PutUint64(a[i+24:], b3)
+			binary.LittleEndian.PutUint64(b[i+24:], a3)
+		}
+		for ; i+8 <= stride; i += 8 {
+			a0, b0 := binary.LittleEndian.Uint64(a[i:]), binary.LittleEndian.Uint64(b[i:])
+			binary.LittleEndian.PutUint64(a[i:], b0)
+			binary.LittleEndian.PutUint64(b[i:], a0)
+		}
+		for ; i < stride; i++ {
+			a[i], b[i] = b[i], a[i]
+		}
 	}
 }

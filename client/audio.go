@@ -408,9 +408,36 @@ func (sy *audioSync) noteLate(late float64) {
 	}
 	n := len(sy.late)
 	if full := n == audioWindow; (!full && (n < 20 || n%10 == 0)) || (full && sy.lateNext%10 == 0) {
+		idx := (n - 1) * 95 / 100
+		m := n - idx
+		var top [12]float64
+		if m <= len(top) {
+			copy(top[:m], sy.late[:m])
+			for i := 1; i < m; i++ {
+				v := top[i]
+				j := i
+				for j > 0 && top[j-1] > v {
+					top[j] = top[j-1]
+					j--
+				}
+				top[j] = v
+			}
+			for _, v := range sy.late[m:] {
+				if v > top[0] {
+					j := 0
+					for j+1 < m && top[j+1] < v {
+						top[j] = top[j+1]
+						j++
+					}
+					top[j] = v
+				}
+			}
+			sy.lateHigh = top[0]
+			return
+		}
 		sy.sorted = append(sy.sorted[:0], sy.late...)
 		slices.Sort(sy.sorted)
-		sy.lateHigh = sy.sorted[(len(sy.sorted)-1)*95/100]
+		sy.lateHigh = sy.sorted[idx]
 	}
 }
 
@@ -455,24 +482,37 @@ func (r *resampler) process(in []float32, step float64, out []float32) []float32
 		outLen := len(out)
 		outCap := cap(out)
 		dst := out[:outCap]
+		limit := n - 2
+		if limit > 0 {
+			_ = buf[n*2-1]
+		}
 		for {
-			i := int(pos)
-			if i+2 >= n {
+			for outLen+2 <= outCap {
+				i := int(pos)
+				if i >= limit {
+					goto done
+				}
+				f := float32(pos - float64(i))
+				f2 := f * f
+				f3 := f2 * f
+				w0 := -0.5*f3 + f2 - 0.5*f
+				w1 := 1.5*f3 - 2.5*f2 + 1
+				w2 := -1.5*f3 + 2.0*f2 + 0.5*f
+				w3 := 0.5*f3 - 0.5*f2
+				base := i * 2
+				dst[outLen] = w0*buf[base-2] + w1*buf[base] + w2*buf[base+2] + w3*buf[base+4]
+				dst[outLen+1] = w0*buf[base-1] + w1*buf[base+1] + w2*buf[base+3] + w3*buf[base+5]
+				outLen += 2
+				pos += step
+			}
+			if int(pos) >= limit {
 				break
 			}
-			if outLen+2 > outCap {
-				out = slices.Grow(dst[:outLen], 64)
-				outCap = cap(out)
-				dst = out[:outCap]
-			}
-			f := float32(pos - float64(i))
-			base := i * 2
-			s := buf[base-2 : base+6]
-			dst[outLen] = hermite(s[0], s[2], s[4], s[6], f)
-			dst[outLen+1] = hermite(s[1], s[3], s[5], s[7], f)
-			outLen += 2
-			pos += step
+			out = slices.Grow(dst[:outLen], 64)
+			outCap = cap(out)
+			dst = out[:outCap]
 		}
+	done:
 		out = dst[:outLen]
 	}
 	r.pos = pos

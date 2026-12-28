@@ -9,7 +9,21 @@ import (
 	"image/draw"
 	"image/png"
 	"math/bits"
+	"sync"
 )
+
+type pngBufPool struct{ pool sync.Pool }
+
+func (p *pngBufPool) Get() *png.EncoderBuffer {
+	if v := p.pool.Get(); v != nil {
+		return v.(*png.EncoderBuffer)
+	}
+	return nil
+}
+
+func (p *pngBufPool) Put(b *png.EncoderBuffer) { p.pool.Put(b) }
+
+var clipboardPNGEncoder = png.Encoder{BufferPool: &pngBufPool{}}
 
 // errDIB reports a device-independent bitmap of a kind this package does
 // not read.
@@ -96,6 +110,7 @@ func dibToPNG(b []byte) ([]byte, error) {
 	rowBytes := w * 4
 	switch {
 	case bpp == 32 && rm == 0xff0000 && gm == 0xff00 && bm == 0xff && am == 0xff000000:
+		var alphaOr64 uint64
 		for y := range h {
 			row := b[off+stride*y : off+stride*y+rowBytes]
 			dy := h - 1 - y
@@ -105,11 +120,27 @@ func dibToPNG(b []byte) ([]byte, error) {
 			dst := img.Pix[dy*img.Stride : dy*img.Stride+rowBytes]
 			_ = row[rowBytes-1]
 			_ = dst[rowBytes-1]
-			for i := 0; i < rowBytes; i += 4 {
+			i := 0
+			for ; i+16 <= rowBytes; i += 16 {
+				v0 := le.Uint64(row[i:])
+				v1 := le.Uint64(row[i+8:])
+				alphaOr64 |= v0 | v1
+				le.PutUint64(dst[i:], (v0&0xFF00FF00FF00FF00)|((v0&0x000000FF000000FF)<<16)|((v0&0x00FF000000FF0000)>>16))
+				le.PutUint64(dst[i+8:], (v1&0xFF00FF00FF00FF00)|((v1&0x000000FF000000FF)<<16)|((v1&0x00FF000000FF0000)>>16))
+			}
+			for ; i+8 <= rowBytes; i += 8 {
+				v := le.Uint64(row[i:])
+				alphaOr64 |= v
+				le.PutUint64(dst[i:], (v&0xFF00FF00FF00FF00)|((v&0x000000FF000000FF)<<16)|((v&0x00FF000000FF0000)>>16))
+			}
+			for ; i < rowBytes; i += 4 {
 				v := le.Uint32(row[i:])
 				alphaOr |= byte(v >> 24)
 				le.PutUint32(dst[i:], (v&0xFF00FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16))
 			}
+		}
+		if alphaOr64&0xFF000000FF000000 != 0 {
+			alphaOr = 1
 		}
 	case bpp == 32 && rm == 0xff0000 && gm == 0xff00 && bm == 0xff && am == 0:
 		for y := range h {
@@ -121,7 +152,18 @@ func dibToPNG(b []byte) ([]byte, error) {
 			dst := img.Pix[dy*img.Stride : dy*img.Stride+rowBytes]
 			_ = row[rowBytes-1]
 			_ = dst[rowBytes-1]
-			for i := 0; i < rowBytes; i += 4 {
+			i := 0
+			for ; i+16 <= rowBytes; i += 16 {
+				v0 := le.Uint64(row[i:])
+				v1 := le.Uint64(row[i+8:])
+				le.PutUint64(dst[i:], (v0&0x0000FF000000FF00)|((v0&0x000000FF000000FF)<<16)|((v0&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+				le.PutUint64(dst[i+8:], (v1&0x0000FF000000FF00)|((v1&0x000000FF000000FF)<<16)|((v1&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+			}
+			for ; i+8 <= rowBytes; i += 8 {
+				v := le.Uint64(row[i:])
+				le.PutUint64(dst[i:], (v&0x0000FF000000FF00)|((v&0x000000FF000000FF)<<16)|((v&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+			}
+			for ; i < rowBytes; i += 4 {
 				v := le.Uint32(row[i:])
 				le.PutUint32(dst[i:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16)|0xFF000000)
 			}
@@ -170,12 +212,17 @@ func dibToPNG(b []byte) ([]byte, error) {
 	}
 	if am != 0 && alphaOr == 0 {
 		// A bitmap whose alpha is all zeros has none.
-		for i := 3; i < len(img.Pix); i += 4 {
-			img.Pix[i] = 255
+		pix := img.Pix
+		i := 0
+		for ; i+8 <= len(pix); i += 8 {
+			le.PutUint64(pix[i:], le.Uint64(pix[i:])|0xFF000000FF000000)
+		}
+		for ; i+4 <= len(pix); i += 4 {
+			pix[i+3] = 255
 		}
 	}
 	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
+	if err := clipboardPNGEncoder.Encode(&out, img); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -209,25 +256,56 @@ func pngToDIB(data []byte) ([]byte, error) {
 	rowBytes := w * 4
 	switch s := src.(type) {
 	case *image.NRGBA:
+		const div255Recip = uint64(0x80808081)
 		for y := range h {
 			sOff := (r.Min.Y+y-s.Rect.Min.Y)*s.Stride + (r.Min.X-s.Rect.Min.X)*4
 			srcRow := s.Pix[sOff : sOff+rowBytes]
 			dst := out[40+(h-1-y)*rowBytes : 40+(h-y)*rowBytes]
 			_ = srcRow[rowBytes-1]
 			_ = dst[rowBytes-1]
-			for i := 0; i < rowBytes; i += 4 {
-				a := uint32(srcRow[i+3])
-				switch a {
+			i := 0
+			for ; i+8 <= rowBytes; i += 8 {
+				v := le.Uint64(srcRow[i:])
+				am := v & 0xFF000000FF000000
+				if am == 0xFF000000FF000000 {
+					le.PutUint64(dst[i:], (v&0x0000FF000000FF00)|((v&0x000000FF000000FF)<<16)|((v&0x00FF000000FF0000)>>16))
+					continue
+				}
+				if am == 0 {
+					le.PutUint64(dst[i:], 0x00FFFFFF00FFFFFF)
+					continue
+				}
+				for j := range 2 {
+					p := uint32(v >> (j * 32))
+					o := i + j*4
+					switch a := p >> 24; a {
+					case 255:
+						le.PutUint32(dst[o:], (p&0x0000FF00)|((p&0x000000FF)<<16)|((p&0x00FF0000)>>16))
+					case 0:
+						le.PutUint32(dst[o:], 0x00FFFFFF)
+					default:
+						inv := (255 - a) * 257
+						mul := uint64(a*257) * div255Recip
+						rr := (inv + uint32((uint64(p&0xFF)*mul)>>39)) >> 8
+						gg := (inv + uint32((uint64((p>>8)&0xFF)*mul)>>39)) >> 8
+						bb := (inv + uint32((uint64((p>>16)&0xFF)*mul)>>39)) >> 8
+						le.PutUint32(dst[o:], bb|gg<<8|rr<<16)
+					}
+				}
+			}
+			for ; i < rowBytes; i += 4 {
+				p := le.Uint32(srcRow[i:])
+				switch a := p >> 24; a {
 				case 255:
-					v := le.Uint32(srcRow[i:])
-					le.PutUint32(dst[i:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16))
+					le.PutUint32(dst[i:], (p&0x0000FF00)|((p&0x000000FF)<<16)|((p&0x00FF0000)>>16))
 				case 0:
 					le.PutUint32(dst[i:], 0x00FFFFFF)
 				default:
 					inv := (255 - a) * 257
-					rr := (inv + (uint32(srcRow[i])*257*a)/255) >> 8
-					gg := (inv + (uint32(srcRow[i+1])*257*a)/255) >> 8
-					bb := (inv + (uint32(srcRow[i+2])*257*a)/255) >> 8
+					mul := uint64(a*257) * div255Recip
+					rr := (inv + uint32((uint64(p&0xFF)*mul)>>39)) >> 8
+					gg := (inv + uint32((uint64((p>>8)&0xFF)*mul)>>39)) >> 8
+					bb := (inv + uint32((uint64((p>>16)&0xFF)*mul)>>39)) >> 8
 					le.PutUint32(dst[i:], bb|gg<<8|rr<<16)
 				}
 			}
@@ -241,19 +319,47 @@ func pngToDIB(data []byte) ([]byte, error) {
 			dst := out[40+(h-1-y)*rowBytes : 40+(h-y)*rowBytes]
 			_ = srcRow[rowBytes-1]
 			_ = dst[rowBytes-1]
-			for i := 0; i < rowBytes; i += 4 {
-				a := uint32(srcRow[i+3])
-				switch a {
+			i := 0
+			for ; i+8 <= rowBytes; i += 8 {
+				v := le.Uint64(srcRow[i:])
+				am := v & 0xFF000000FF000000
+				if am == 0xFF000000FF000000 {
+					le.PutUint64(dst[i:], (v&0x0000FF000000FF00)|((v&0x000000FF000000FF)<<16)|((v&0x00FF000000FF0000)>>16))
+					continue
+				}
+				if am == 0 {
+					le.PutUint64(dst[i:], 0x00FFFFFF00FFFFFF)
+					continue
+				}
+				for j := range 2 {
+					p := uint32(v >> (j * 32))
+					o := i + j*4
+					switch a := p >> 24; a {
+					case 255:
+						le.PutUint32(dst[o:], (p&0x0000FF00)|((p&0x000000FF)<<16)|((p&0x00FF0000)>>16))
+					case 0:
+						le.PutUint32(dst[o:], 0x00FFFFFF)
+					default:
+						inv := 255 - a
+						rr := min((p&0xFF)+inv, 255)
+						gg := min(((p>>8)&0xFF)+inv, 255)
+						bb := min(((p>>16)&0xFF)+inv, 255)
+						le.PutUint32(dst[o:], bb|gg<<8|rr<<16)
+					}
+				}
+			}
+			for ; i < rowBytes; i += 4 {
+				p := le.Uint32(srcRow[i:])
+				switch a := p >> 24; a {
 				case 255:
-					v := le.Uint32(srcRow[i:])
-					le.PutUint32(dst[i:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16))
+					le.PutUint32(dst[i:], (p&0x0000FF00)|((p&0x000000FF)<<16)|((p&0x00FF0000)>>16))
 				case 0:
 					le.PutUint32(dst[i:], 0x00FFFFFF)
 				default:
 					inv := 255 - a
-					rr := min(uint32(srcRow[i])+inv, 255)
-					gg := min(uint32(srcRow[i+1])+inv, 255)
-					bb := min(uint32(srcRow[i+2])+inv, 255)
+					rr := min((p&0xFF)+inv, 255)
+					gg := min(((p>>8)&0xFF)+inv, 255)
+					bb := min(((p>>16)&0xFF)+inv, 255)
 					le.PutUint32(dst[i:], bb|gg<<8|rr<<16)
 				}
 			}

@@ -44,7 +44,7 @@ const (
 
 type keyPair struct{ normal, shifted uint32 }
 
-var hidPrintable = map[uint16]keyPair{
+var hidPrintableTable = [256]keyPair{
 	0x1E: {'1', '!'},
 	0x1F: {'2', '@'},
 	0x20: {'3', '#'},
@@ -71,7 +71,7 @@ var hidPrintable = map[uint16]keyPair{
 	0x64: {'\\', '|'},
 }
 
-var hidSpecial = map[uint16]uint32{
+var hidSpecialTable = [256]uint32{
 	0x28: xkReturn,
 	0x29: xkEscape,
 	0x2A: xkBackSpace,
@@ -127,14 +127,16 @@ func hidToKeysym(usage uint16, shifted bool) (uint32, bool) {
 	case usage >= 0x59 && usage <= 0x61: // Keypad 1..9
 		return xkKP0 + 1 + uint32(usage-0x59), true
 	}
-	if p, ok := hidPrintable[usage]; ok {
-		if shifted {
-			return p.shifted, true
+	if usage < 256 {
+		if p := hidPrintableTable[usage]; p.normal != 0 {
+			if shifted {
+				return p.shifted, true
+			}
+			return p.normal, true
 		}
-		return p.normal, true
-	}
-	if sym, ok := hidSpecial[usage]; ok {
-		return sym, true
+		if sym := hidSpecialTable[usage]; sym != 0 {
+			return sym, true
+		}
 	}
 	return 0, false
 }

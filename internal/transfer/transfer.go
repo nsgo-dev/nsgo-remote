@@ -4,6 +4,7 @@
 package transfer
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -370,20 +371,32 @@ func (m *Manager) sendEntries(ctx context.Context, id uint32, kind wire.FileKind
 	return send(&wire.FileEnd{ID: id})
 }
 
+// fileWriterPool reuses 128 KiB bufio.Writers for incoming file transfers so
+// 16 KiB FileData chunks coalesce into fewer write syscalls.
+var fileWriterPool = sync.Pool{
+	New: func() any { return bufio.NewWriterSize(nil, 128<<10) },
+}
+
 func (m *Manager) sendFile(ctx context.Context, id uint32, e entry, sent *int64, progress func()) error {
 	f, err := os.Open(e.src)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	rem := e.size
 	for {
-		buf := make([]byte, wire.MaxFileData) // the queue keeps it until written
+		chunkSize := wire.MaxFileData
+		if rem > 0 && rem < int64(chunkSize) {
+			chunkSize = int(rem)
+		}
+		buf := make([]byte, chunkSize) // the queue keeps it until written
 		n, err := io.ReadFull(f, buf)
 		if n > 0 {
 			if err := m.conn.SendBulk(ctx, &wire.FileData{ID: id, Data: buf[:n]}); err != nil {
 				return err
 			}
 			*sent += int64(n)
+			rem -= int64(n)
 			progress()
 		}
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
@@ -405,6 +418,7 @@ type incoming struct {
 	tops    map[string]string // a top name the sender gave → the path made
 	created []string          // the top paths made, in order
 	file    *os.File
+	bw      *bufio.Writer
 	path    string // the file being written
 	mod     int64
 	name    string
@@ -596,6 +610,9 @@ func (m *Manager) entry(in *incoming, msg *wire.FileEntry) error {
 	if msg.Dir {
 		return m.adjust(path, true)
 	}
+	bw := fileWriterPool.Get().(*bufio.Writer)
+	bw.Reset(in.file)
+	in.bw = bw
 	in.path, in.mod = path, msg.ModTime
 	return nil
 }
@@ -612,8 +629,18 @@ func (m *Manager) closeFile(in *incoming) error {
 	if in.file == nil {
 		return nil
 	}
+	var flushErr error
+	if in.bw != nil {
+		flushErr = in.bw.Flush()
+		in.bw.Reset(nil)
+		fileWriterPool.Put(in.bw)
+		in.bw = nil
+	}
 	err := in.file.Close()
 	in.file = nil
+	if flushErr != nil {
+		return flushErr
+	}
 	if err != nil {
 		return err
 	}
@@ -631,7 +658,13 @@ func (m *Manager) data(in *incoming, b []byte) error {
 	if in.kind == wire.FileClipboard && in.bytes+int64(len(b)) > MaxClipboard {
 		return ErrTooLarge
 	}
-	if _, err := in.file.Write(b); err != nil {
+	var err error
+	if in.bw != nil {
+		_, err = in.bw.Write(b)
+	} else {
+		_, err = in.file.Write(b)
+	}
+	if err != nil {
 		return err
 	}
 	in.bytes += int64(len(b))
@@ -666,6 +699,11 @@ func (m *Manager) fail(in *incoming, err error, tell bool) {
 }
 
 func (m *Manager) discard(in *incoming) {
+	if in.bw != nil {
+		in.bw.Reset(nil)
+		fileWriterPool.Put(in.bw)
+		in.bw = nil
+	}
 	if in.file != nil {
 		in.file.Close()
 		in.file = nil
