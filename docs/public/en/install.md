@@ -17,7 +17,7 @@ go tool nsgo build              # macOS, Windows, and Linux packages in app/dist
 go tool nsgo build -target ios  # iPhone and iPad package
 ```
 
-The default `go tool nsgo build` command packages `macos_arm64`, `macos_x64`, `windows_x64`, and `linux_x64` into `app/dist/releases`.
+The default `go tool nsgo build` command packages `macos_arm64`, `macos_x64`, `windows_x64`, and `linux_x64` into `app/dist/releases`. The macOS app is unsigned; on a Mac, add `-sign -` to sign it ad hoc or `-sign <identity>` to sign it as yourself.
 
 To run the desktop app directly during development without packaging:
 

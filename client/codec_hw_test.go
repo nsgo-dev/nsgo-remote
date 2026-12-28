@@ -3,6 +3,7 @@ package client
 import (
 	_ "embed"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-media/codec"
@@ -36,5 +37,38 @@ func TestMediaDecoderHardware(t *testing.T) {
 	t.Logf("decoded on hardware: %v", hw)
 	if (runtime.GOOS == "darwin" || runtime.GOOS == "ios") && !hw {
 		t.Fatal("decoding fell back to software")
+	}
+}
+
+// TestMediaDecoderPlanesAreTheirOwn checks decoding a picture leaves the
+// planes of the one before alone, which the GPU may still read.
+func TestMediaDecoderPlanesAreTheirOwn(t *testing.T) {
+	if _, err := codec.Decoders(); err != nil {
+		t.Skipf("FFmpeg codec libraries unavailable: %v", err)
+	}
+	dec, err := MediaDecoders().New(codec.H264, 64, 48)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	var last *codec.Frame
+	for range 3 {
+		f, err := dec.(nv12Decoder).DecodeNV12(keyframe)
+		if err != nil || f == nil {
+			t.Fatalf("decoded %v, %v", f, err)
+		}
+		if last != nil {
+			for _, b := range slices.Concat(last.Data, last.UV) {
+				if b != 0xa5 {
+					t.Fatal("decoding wrote into the planes of an earlier picture")
+				}
+			}
+		}
+		for _, plane := range [][]byte{f.Data, f.UV} {
+			for i := range plane {
+				plane[i] = 0xa5
+			}
+		}
+		last = f
 	}
 }

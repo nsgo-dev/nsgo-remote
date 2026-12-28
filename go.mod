@@ -5,8 +5,8 @@ go 1.27.5
 require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/klauspost/compress v1.21.0
-	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261225.0.20261225191219-6c7671635902
-	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261218093524-6fbcbbb8a670
+	github.com/nsgo-dev/nsgo v0.8.0
+	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261228223140-0cb5eace945a
 )
 
 require (

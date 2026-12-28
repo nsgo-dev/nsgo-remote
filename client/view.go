@@ -1058,7 +1058,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 }
 
 // isShortcut reports whether e presses one of shortcuts, "mod" being
-// Command where apple and Control elsewhere.
+// Command where apple and Control elsewhere, on any keyboard layout.
 func isShortcut(e core.KeyEvent, shortcuts []string, apple bool) bool {
 	if len(shortcuts) == 0 {
 		return false
@@ -1067,8 +1067,12 @@ func isShortcut(e core.KeyEvent, shortcuts []string, apple bool) bool {
 	if pressed == "" {
 		return false
 	}
+	us := ""
+	if e.Key = usKeyName(e); e.Key != "" {
+		us = e.Shortcut()
+	}
 	for _, k := range shortcuts {
-		if core.NormalizeShortcut(k, apple) == pressed {
+		if k = core.NormalizeShortcut(k, apple); k != "" && (k == pressed || k == us) {
 			return true
 		}
 	}

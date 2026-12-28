@@ -3,8 +3,8 @@ module github.com/nsgo-dev/nsgo-remote/app
 go 1.27.5
 
 require (
-	github.com/nsgo-dev/nsgo v0.7.1-nightly.20261225.0.20261225191219-6c7671635902
-	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261218093524-6fbcbbb8a670
+	github.com/nsgo-dev/nsgo v0.8.0
+	github.com/nsgo-dev/nsgo-media v0.2.1-0.20261228223140-0cb5eace945a
 	github.com/nsgo-dev/nsgo-remote v0.0.0
 )
 
@@ -19,6 +19,7 @@ require (
 	github.com/gdamore/tcell/v3 v3.6.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.1 // indirect

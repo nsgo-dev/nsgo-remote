@@ -211,3 +211,31 @@ func TestSessionViewShowsStats(t *testing.T) {
 	app.Post(func() { show.Set(false) })
 	app.WaitForGone("id:stats", 5*time.Second)
 }
+
+// TestShortcutLayouts checks shortcuts match by the letter the layout types,
+// and by the US keyboard's where that is of another script.
+func TestShortcutLayouts(t *testing.T) {
+	mods := core.Modifiers{Control: true, Alt: true, Shift: true}
+	for _, tt := range []struct {
+		name, shortcut, key, code string
+		mods                      core.Modifiers
+		want                      bool
+	}{
+		{"US", "ctrl+alt+shift+s", "s", "KeyS", mods, true},
+		{"no position", "ctrl+alt+shift+s", "s", "", mods, true},
+		{"Dvorak's S", "ctrl+alt+shift+s", "s", "Semicolon", mods, true},
+		{"Dvorak's O at S", "ctrl+alt+shift+s", "o", "KeyS", mods, false},
+		{"Russian at S", "ctrl+alt+shift+s", "ы", "KeyS", mods, true},
+		{"Hebrew at S", "ctrl+alt+shift+s", "ד", "KeyS", mods, true},
+		{"Russian elsewhere", "ctrl+alt+shift+s", "в", "KeyD", mods, false},
+		{"Russian with other modifiers", "ctrl+alt+shift+s", "ы", "KeyS", core.Modifiers{Control: true}, false},
+		{"Russian at a bracket", "ctrl+[", "х", "BracketLeft", core.Modifiers{Control: true}, true},
+		{"accented Latin at S", "ctrl+alt+shift+s", "ß", "KeyS", mods, false},
+		{"modifier alone", "ctrl+alt+shift+s", "shift", "ShiftLeft", mods, false},
+	} {
+		e := core.KeyEvent{Key: tt.key, Code: tt.code, Modifiers: tt.mods}
+		if got := isShortcut(e, []string{tt.shortcut}, false); got != tt.want {
+			t.Errorf("%s: isShortcut(%q at %s, %s) = %v", tt.name, tt.key, tt.code, tt.shortcut, got)
+		}
+	}
+}

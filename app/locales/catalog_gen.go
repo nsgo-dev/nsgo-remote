@@ -239,23 +239,133 @@ var keyOfText = [numTexts]string{
 	"disconnectAll",
 }
 
-// textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("NSGo RemoteConnectionsAdd connectionNo saved connectionsConnectEditDeleteNew connectionEdit connectionNameMy MacIP address192.168.1.2CancelSaveFull screenExit full screenDisconnectReconnectCloseThe server runs a version of NSGo Remote this app can't talk to.The server stopped answering.The connection was lost.KeyboardLeftUpDownRightSettingsAllow remote control of this computerPortMatch the window's size with a virtual displayClipboardBoth waysTo the server onlyFrom the server onlyOffStart at sign-inOpen NSGo RemoteQuit NSGo RemoteSend filesSend files…File transferViewWindowStatisticsDisplayAll displaysRound tripLatencyFrame rateBit rateCodecAutomaticThe server and this device have no video codec in common.Dropped framesSoundRead-onlyAllow multiple connectionsDisconnect all",
-	[]uint16{
-		11, 11, 14, 20, 7, 4, 6, 14, 15, 4, 6, 10, 11, 6, 4, 11,
-		16, 10, 9, 5, 64, 29, 24, 8, 4, 2, 4, 5, 8, 37, 4, 46,
-		9, 9, 18, 20, 3, 16, 16, 16, 10, 13, 13, 4, 6, 10, 7, 12,
-		10, 7, 10, 8, 5, 9, 57, 14, 5, 9, 26, 14,
-	})
+// textsEn are the messages without arguments in en, one a line.
+var textsEn = i18n.NewTextLines(`
+NSGo Remote
+Connections
+Add connection
+No saved connections
+Connect
+Edit
+Delete
+New connection
+Edit connection
+Name
+My Mac
+IP address
+192.168.1.2
+Cancel
+Save
+Full screen
+Exit full screen
+Disconnect
+Reconnect
+Close
+The server runs a version of NSGo Remote this app can't talk to.
+The server stopped answering.
+The connection was lost.
+Keyboard
+Left
+Up
+Down
+Right
+Settings
+Allow remote control of this computer
+Port
+Match the window's size with a virtual display
+Clipboard
+Both ways
+To the server only
+From the server only
+Off
+Start at sign-in
+Open NSGo Remote
+Quit NSGo Remote
+Send files
+Send files…
+File transfer
+View
+Window
+Statistics
+Display
+All displays
+Round trip
+Latency
+Frame rate
+Bit rate
+Codec
+Automatic
+The server and this device have no video codec in common.
+Dropped frames
+Sound
+Read-only
+Allow multiple connections
+Disconnect all
+`)
 
-// textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("NSGo Remote连接添加连接没有保存的连接连接编辑删除新建连接编辑连接名称我的 MacIP 地址192.168.1.2取消保存全屏退出全屏断开重新连接关闭服务端运行的 NSGo Remote 版本和本应用不兼容。服务端没有响应了。连接断开了。键盘左上下右设置允许远程控制本机端口用虚拟显示器匹配窗口大小剪贴板双向仅发送到服务端仅从服务端接收关闭登录时启动打开 NSGo Remote退出 NSGo Remote发送文件发送文件…文件传输显示窗口统计信息显示器所有显示器往返时间延迟帧率码率编码自动服务端和本设备没有共同支持的视频编码。丢帧声音只读允许多个连接全部断开",
-	[]uint16{
-		11, 6, 12, 21, 6, 6, 6, 12, 12, 6, 10, 9, 11, 6, 6, 6,
-		12, 6, 12, 6, 61, 27, 18, 6, 3, 3, 3, 3, 6, 24, 6, 36,
-		9, 6, 21, 21, 6, 15, 18, 18, 12, 15, 12, 6, 6, 12, 9, 15,
-		12, 6, 6, 6, 6, 6, 57, 6, 6, 6, 18, 12,
-	})
+// textsZhHans are the messages without arguments in zh-Hans, one a line.
+var textsZhHans = i18n.NewTextLines(`
+NSGo Remote
+连接
+添加连接
+没有保存的连接
+连接
+编辑
+删除
+新建连接
+编辑连接
+名称
+我的 Mac
+IP 地址
+192.168.1.2
+取消
+保存
+全屏
+退出全屏
+断开
+重新连接
+关闭
+服务端运行的 NSGo Remote 版本和本应用不兼容。
+服务端没有响应了。
+连接断开了。
+键盘
+左
+上
+下
+右
+设置
+允许远程控制本机
+端口
+用虚拟显示器匹配窗口大小
+剪贴板
+双向
+仅发送到服务端
+仅从服务端接收
+关闭
+登录时启动
+打开 NSGo Remote
+退出 NSGo Remote
+发送文件
+发送文件…
+文件传输
+显示
+窗口
+统计信息
+显示器
+所有显示器
+往返时间
+延迟
+帧率
+码率
+编码
+自动
+服务端和本设备没有共同支持的视频编码。
+丢帧
+声音
+只读
+允许多个连接
+全部断开
+`)
 
 // texts returns the messages without arguments in lang, nil for a
 // language the catalog lacks.

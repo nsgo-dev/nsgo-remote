@@ -17,7 +17,7 @@ go tool nsgo build              # 在 app/dist/releases 中生成 macOS、Window
 go tool nsgo build -target ios  # 生成 iPhone 和 iPad 安装包
 ```
 
-默认的 `go tool nsgo build` 会在 `app/dist/releases` 中打包 `macos_arm64`、`macos_x64`、`windows_x64` 和 `linux_x64` 目标。
+默认的 `go tool nsgo build` 会在 `app/dist/releases` 中打包 `macos_arm64`、`macos_x64`、`windows_x64` 和 `linux_x64` 目标。macOS 应用默认不签名；在 Mac 上可加 `-sign -` 做临时（ad hoc）签名，或用 `-sign <identity>` 以自己的身份签名。
 
 如果只是在开发时直接运行桌面应用而无需打包：
 

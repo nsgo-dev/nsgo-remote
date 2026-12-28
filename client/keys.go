@@ -199,3 +199,21 @@ func typedText(e core.KeyEvent) string {
 	}
 	return ""
 }
+
+// usKeyName returns the US keyboard's name of the key e pressed where the
+// layout types a letter of another script there, such as Cyrillic, as OnKey
+// matches it too; "" for any other key.
+func usKeyName(e core.KeyEvent) string {
+	r, _ := utf8.DecodeRuneInString(e.Key)
+	if r < utf8.RuneSelf || r == utf8.RuneError || unicode.In(r, unicode.Latin, unicode.Common, unicode.Inherited) {
+		return ""
+	}
+	if usage := codeToHID[e.Code]; usage != 0 {
+		for name, u := range keyToHID {
+			if u == usage && len(name) == 1 {
+				return name
+			}
+		}
+	}
+	return ""
+}
