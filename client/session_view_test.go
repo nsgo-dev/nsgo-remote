@@ -471,13 +471,22 @@ func TestSessionViewOneFingerScrolls(t *testing.T) {
 	expectPointer(t, received, 80, 50, 0)
 	expectWheel(t, received, 0, -120)
 
-	// Held still, a finger right-clicks before it lifts.
+	// Held still, a finger right-clicks as it lifts, or drags as it moves.
 	f = app.Touch("id:session", core.Point{X: 200, Y: 100})
 	app.Advance(holdTime)
+	expectNoInput(t, received, 50*time.Millisecond)
+	f.Lift()
 	expectPointer(t, received, 80, 50, 0)
 	expectPointer(t, received, 80, 50, wire.ButtonRight)
 	expectPointer(t, received, 80, 50, 0)
+	f = app.Touch("id:session", core.Point{X: 200, Y: 100})
+	app.Advance(holdTime)
+	f.Move(core.Point{X: 240, Y: 100})
 	f.Lift()
+	expectPointer(t, received, 80, 50, 0)
+	expectPointer(t, received, 80, 50, wire.ButtonLeft)
+	expectPointer(t, received, 100, 50, wire.ButtonLeft)
+	expectPointer(t, received, 100, 50, 0)
 	expectNoInput(t, received, 50*time.Millisecond)
 }
 

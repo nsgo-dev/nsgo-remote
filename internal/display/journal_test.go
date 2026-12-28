@@ -12,6 +12,7 @@ type displays struct {
 	modes  map[string]Mode
 	broken map[string]bool
 	sets   []string // the displays Set set, in order
+	fixed  bool
 }
 
 func newDisplays() *displays {
@@ -40,6 +41,8 @@ func (d *displays) Follow(id string, w, h int, scale float64) error {
 	d.modes[id] = Mode{Width: w, Height: h, Scale: scale}
 	return nil
 }
+
+func (d *displays) Fixed(string) bool { return d.fixed }
 
 func (d *displays) Set(id string, m Mode) error {
 	if d.broken[id] {

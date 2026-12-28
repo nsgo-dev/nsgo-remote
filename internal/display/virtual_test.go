@@ -94,6 +94,22 @@ func TestFits(t *testing.T) {
 	}
 }
 
+func TestFixed(t *testing.T) {
+	j, v, _ := virtualJournal(t)
+	v.fixed = true
+	if j.Fixed("left") {
+		t.Error("a display a virtual one may stand in for is fixed")
+	}
+	j.SetNoVirtual(true)
+	if !j.Fixed("left") {
+		t.Error("a display with one mode is not fixed")
+	}
+	one := []Mode{{1920, 1080, 1, 60}, {1920, 1080, 1, 50}}
+	if !sameSize(one) || !sameSize(nil) || sameSize(append(one, Mode{1920, 1080, 2, 60})) || sameSize(physicalModes) {
+		t.Error("sameSize takes modes that differ for one, or refresh rates for modes")
+	}
+}
+
 func TestWholeScale(t *testing.T) {
 	for _, c := range []struct {
 		w, h        int

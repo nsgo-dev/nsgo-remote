@@ -218,6 +218,16 @@ func (macDisplays) Follow(name string, width, height int, scale float64) error {
 	return set(id, refs.refs[i])
 }
 
+func (macDisplays) Fixed(name string) bool {
+	id, ok := DisplayID(name)
+	if !ok {
+		return false
+	}
+	refs := usableModes(id)
+	defer refs.release()
+	return sameSize(refs.modes)
+}
+
 func (macDisplays) Set(name string, mode Mode) error {
 	ids, err := active()
 	if err != nil {

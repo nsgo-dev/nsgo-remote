@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net"
@@ -21,6 +20,15 @@ import (
 // 2560×1440, and returns the views the server has heard, its hello's first.
 func startTurning(t *testing.T, set func(*SessionView)) (app *nsgotest.App, session func() *Session, views func() []wire.View) {
 	t.Helper()
+	app, session, views, _ = startPhone(t, func(_ *core.Scope, v *SessionView) { set(v) })
+	return app, session, views
+}
+
+// startPhone is startTurning with a scope for set's signals, and returns the
+// input the server hears too.
+func startPhone(t *testing.T, set func(*core.Scope, *SessionView)) (app *nsgotest.App, session func() *Session, views func() []wire.View, input chan wire.Message) {
+	t.Helper()
+	input = make(chan wire.Message, 4096)
 	var mu sync.Mutex
 	var got []wire.View
 	add := func(v wire.View) {
@@ -48,14 +56,18 @@ func startTurning(t *testing.T, set func(*SessionView)) (app *nsgotest.App, sess
 					}
 					if v, ok := m.(*wire.View); ok {
 						add(*v)
+						continue
 					}
+					input <- m
 				}
 			}()
 			return cli, nil
 		},
 	}
-	set(&v)
-	app = nsgotest.Start(t, func(*core.Scope) core.Node { return v }, nsgotest.Size(390, 844),
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		set(cx, &v)
+		return v
+	}, nsgotest.Size(390, 844),
 		nsgotest.Environment(core.Environment{OS: core.OSIOS, Idiom: core.IdiomPhone}))
 	app.WaitFor("id:session", sessionWait)
 	app.WaitUntil(sessionWait, func() bool {
@@ -66,7 +78,7 @@ func startTurning(t *testing.T, set func(*SessionView)) (app *nsgotest.App, sess
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]wire.View(nil), got...)
-	}
+	}, input
 }
 
 // pictureFrame is where the picture is, in whole points, in a session drawn as
@@ -140,8 +152,8 @@ func TestSessionViewKeepDisplay(t *testing.T) {
 				if got := views(); len(got) != 1 || got[0] != (wire.View{}) {
 					t.Errorf("the server heard the views %v, want a zero one alone", got)
 				}
-			} else if got := fmt.Sprint(views()[0]); got != "{390 844 1}" {
-				t.Errorf("the hello's view is %s", got)
+			} else if got := views()[0]; got != (wire.View{Width: 390, Height: 844, Scale: 1}) {
+				t.Errorf("the hello's view is %v", got)
 			}
 		})
 	}

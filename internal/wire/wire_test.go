@@ -47,6 +47,8 @@ func everyMessage() []Message {
 		&Bye{Reason: "closed"},
 		&Heartbeat{Time: 3, Echo: 2, Held: 1},
 		&View{Width: 1920, Height: 1080, Scale: 1.25},
+		&Limits{NoInput: true},
+		&Limits{NoResize: true},
 		&AccessUnit{Width: 1920, Height: 1080, Time: -7, Key: true, Data: bytes.Repeat([]byte{1, 2, 3}, 3*chunkSize)},
 		&KeyframeRequest{},
 		&CursorShape{Width: 2, Height: 1, HotX: 1, HotY: 0, Pixels: []byte{1, 2, 3, 4, 5, 6, 7, 8}},
@@ -156,6 +158,12 @@ func TestHelloCapabilitiesCompatible(t *testing.T) {
 	cut := marshal(&Hello{MinVersion: 1, MaxVersion: 1, Codecs: []string{"h264"}, Capabilities: CapPointerDelta})
 	if cut[len(cut)-1] != byte(CapPointerDelta) {
 		t.Errorf("capabilities do not follow the view: %x", cut)
+	}
+}
+
+func TestLimitsCompatible(t *testing.T) {
+	if TypeLimits != 60 || CapLimits != 1<<18 {
+		t.Fatalf("Limits=%d CapLimits=%#x, want 60, 1<<18", TypeLimits, CapLimits)
 	}
 }
 
@@ -630,10 +638,24 @@ func TestSendQueueCoalesces(t *testing.T) {
 	for _, h := range []int64{1, 2, 3} {
 		q.push(&Heartbeat{Time: h})
 	}
-	want := []Message{&CursorPosition{X: 2}, &Pointer{X: 2}, &Pointer{X: 3, Buttons: ButtonLeft}, &Heartbeat{Time: 3}}
+	q.push(&Pointer{X: 3})
+	want := []Message{&CursorPosition{X: 2}, &Pointer{X: 2}, &Pointer{X: 3, Buttons: ButtonLeft}, &Heartbeat{Time: 3}, &Pointer{X: 3}}
 	for _, w := range want {
 		if m := q.pop(true, true); !reflect.DeepEqual(m, w) {
 			t.Errorf("popped %+v, want %+v", m, w)
+		}
+	}
+	// A press and a release stay where they are; the moves between them merge.
+	for x := range int32(3) {
+		q.push(&Pointer{X: x, Buttons: ButtonLeft})
+	}
+	q.push(&Pointer{X: 3, Buttons: ButtonLeft})
+	q.push(&Pointer{X: 3})
+	q.push(&Pointer{X: 4})
+	want = []Message{&Pointer{X: 0, Buttons: ButtonLeft}, &Pointer{X: 3, Buttons: ButtonLeft}, &Pointer{X: 3}, &Pointer{X: 4}}
+	for i, w := range want {
+		if m := q.pop(true, true); !reflect.DeepEqual(m, w) {
+			t.Errorf("popped %+v as %d, want %+v", m, i, w)
 		}
 	}
 	// Deltas with the same buttons add up; a button change, a move or a key

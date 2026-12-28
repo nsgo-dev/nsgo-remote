@@ -60,7 +60,7 @@ func newFakeMutter(t *testing.T, connectors ...string) *fakeMutter {
 }
 
 func (f *fakeMutter) backend() mutterDisplays {
-	return mutterDisplays{dial: func() (*dbus.Conn, error) {
+	return mutterDisplays{bus: func() (*dbus.Conn, error) {
 		bus, conn := dbustest.New(f.t)
 		bus.Handle(mutterIface, "GetCurrentState", f.getState)
 		bus.Handle(mutterIface, "ApplyMonitorsConfig", f.apply)
@@ -367,5 +367,20 @@ func TestKScreenFollowAndRestore(t *testing.T) {
 	k.mu.Lock()
 	if k.current["Virtual-2"] != "3" || k.current["Virtual-1"] != "2" {
 		t.Errorf("following Virtual-2 set %v", k.current)
+	}
+}
+
+// A client leaving the bus can block GNOME's portal, so the backend stays.
+func TestMutterKeepsItsConnection(t *testing.T) {
+	f := newFakeMutter(t, "HDMI-1")
+	conn, _ := f.backend().bus()
+	m := mutterDisplays{bus: func() (*dbus.Conn, error) { return conn, nil }}
+	for _, id := range []string{"", "HDMI-1"} {
+		if err := m.Follow(id, 1024, 768, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if modes, err := m.Modes(); err != nil || modes["HDMI-1"].Width != 1024 {
+		t.Errorf("modes %v, %v", modes, err)
 	}
 }

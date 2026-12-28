@@ -220,6 +220,19 @@ func (winDisplays) Follow(id string, width, height int, clientScale float64) err
 	return fmt.Errorf("display: no display %q", id)
 }
 
+func (winDisplays) Fixed(id string) bool {
+	for _, a := range adapters() {
+		if id == "" && !a.primary || id != "" && a.id != id {
+			continue
+		}
+		if cur, ok := a.current(); ok {
+			modes, _ := a.modes(cur)
+			return sameSize(modes)
+		}
+	}
+	return false
+}
+
 // Set sets display id's size and refresh rate, leaving its scale to
 // Windows, which gives it back with the size.
 func (winDisplays) Set(id string, mode Mode) error {

@@ -155,3 +155,72 @@ func TestKeyboardComposition(t *testing.T) {
 	end("c")
 	expect("+e0", "+6", "-6", "-e0")
 }
+
+// A field empties only after the app's empty value reaches it, so keys typed
+// before that arrive with the text already sent still in front of them.
+func TestKeyboardFastTyping(t *testing.T) {
+	app, _, in, post, expect := startKeyboard(t)
+	key := func(key, text string) {
+		post(func() {
+			in.OnKeyPress(key)
+			in.OnChange(text)
+		})
+	}
+	// b comes before the field is emptied of a, c after.
+	key("a", "a")
+	key("b", "ab")
+	key("c", "c")
+	expect("a", "b", "c")
+
+	// The same letter twice, late and in time.
+	key("l", "l")
+	key("l", "ll")
+	key("l", "l")
+	expect("l", "l", "l")
+
+	// Backspace before the field is emptied leaves a rest, which is no text.
+	key("x", "x")
+	key("y", "xy")
+	key("Backspace", "x")
+	expect("x", "y", "+2a", "-2a")
+
+	// The empty value may take a character away before the field reports it,
+	// alone or with more behind it.
+	post(func() { in.OnKeyPress("h"); in.OnChange("h"); in.OnKeyPress("e"); in.OnKeyPress("l"); in.OnChange("l") })
+	expect("h", "e", "l")
+	post(func() { in.OnKeyPress("e"); in.OnKeyPress("l"); in.OnChange("el") })
+	expect("e", "l")
+	post(func() { in.OnKeyPress("o") })
+	expect()
+	app.Advance(textWait)
+	expect("o")
+	post(func() { in.OnChange("o") }) // only late
+	expect()
+	key("p", "p")
+	expect("p")
+
+	// An edit without a key, as dictation makes, follows what was sent, or
+	// repeats it.
+	key("a", "a")
+	post(func() { in.OnChange("a dog") })
+	expect("a", " dog")
+	post(func() { in.OnChange("a dog") })
+	expect("a dog")
+
+	// An input method that starts before the field is emptied commits its own
+	// characters alone, also after others it committed.
+	compose := func(marked, text, commit string) {
+		post(func() {
+			in.OnKeyPress(marked)
+			in.OnCompositionChange(core.Composition{Composing: true, Text: marked})
+			in.OnChange(text)
+			in.OnChange(commit)
+			in.OnCompositionChange(core.Composition{})
+		})
+	}
+	key("a", "a")
+	compose("n", "an", "a你")
+	compose("h", "a你h", "a你好")
+	compose("h", "h", "好")
+	expect("a", "你", "好", "好")
+}

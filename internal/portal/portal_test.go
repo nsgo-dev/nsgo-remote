@@ -5,6 +5,7 @@ package portal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,8 @@ type fakePortal struct {
 	t *testing.T
 
 	mu sync.Mutex
+	// devices is what the user lets in, all if unset.
+	devices *uint32
 	// response is the Start request's response code; tokens are the
 	// restore tokens Start hands out in turn.
 	response uint32
@@ -228,6 +231,10 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 			p.noStreams--
 			code = 0
 		}
+		devices := uint32(3)
+		if p.devices != nil {
+			devices = *p.devices
+		}
 		p.mu.Unlock()
 		streamProps := map[string]any{"source_type": dbus.MakeVariant(uint32(1))}
 		if size != nil {
@@ -237,7 +244,7 @@ func (p *fakePortal) dial() (*dbus.Conn, error) {
 			streamProps["mapping_id"] = dbus.MakeVariant(mappingID)
 		}
 		results := map[string]any{
-			"devices":       dbus.MakeVariant(uint32(3)),
+			"devices":       dbus.MakeVariant(devices),
 			"restore_token": dbus.MakeVariant(tok),
 			"streams": dbus.Variant{Sig: "a(ua{sv})", Value: []any{
 				[]any{uint32(44), streamProps},
@@ -1326,4 +1333,129 @@ func TestPortalRecoversOnStreamLost(t *testing.T) {
 	if got := len(p.called("Start")); got != 2 {
 		t.Fatalf("Start calls = %d, want 2", got)
 	}
+}
+
+// A stream lost before it sends a picture, as when the monitor's mode changes
+// between the portal's answer and the stream, is opened again, and one lost
+// again and again ends the capture with why.
+func TestStreamLostBeforePicture(t *testing.T) {
+	defer func(p time.Duration) { restartPause = p }(restartPause)
+	restartPause = time.Millisecond
+	lost := fmt.Errorf("%w: no target node available", pipewire.ErrStreamLost)
+	picture := func(s *fakeStream) {
+		s.h.Frame(pipewire.Format{Format: pipewire.FormatBGRx, Width: 4, Height: 2}, make([]byte, 4*2*4), 16)
+	}
+	start := func(t *testing.T) (*fakePortal, *capturer, chan error) {
+		p := newFakePortal(t)
+		c := &capturer{d: p.desktop(filepath.Join(t.TempDir(), "token"))}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		results := make(chan error, 16)
+		go func() {
+			for {
+				f, err := c.Next(ctx)
+				if f != nil {
+					f.(*capture.Frame).Done()
+				}
+				results <- err
+				if err != nil {
+					return
+				}
+			}
+		}()
+		return p, c, results
+	}
+	result := func(t *testing.T, results chan error) error {
+		t.Helper()
+		select {
+		case err := <-results:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for a picture or an error")
+			return nil
+		}
+	}
+
+	t.Run("comes after all", func(t *testing.T) {
+		p, _, results := start(t)
+		for range maxRestarts {
+			(<-p.opened).h.End(lost)
+		}
+		picture(<-p.opened)
+		if err := result(t, results); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("never comes", func(t *testing.T) {
+		p, _, results := start(t)
+		for range maxRestarts + 1 {
+			(<-p.opened).h.End(lost)
+		}
+		err := result(t, results)
+		if !errors.Is(err, pipewire.ErrStreamLost) || !strings.Contains(err.Error(), "no target node") {
+			t.Errorf("the capture ended with %v, want why the streams were lost", err)
+		}
+		if n := len(p.called("Start")); n != maxRestarts+1 {
+			t.Errorf("started %d sessions", n)
+		}
+	})
+	t.Run("mode changes for ever", func(t *testing.T) {
+		p, _, results := start(t)
+		for range 2 * maxRestarts {
+			s := <-p.opened
+			picture(s)
+			if err := result(t, results); err != nil {
+				t.Fatal(err)
+			}
+			s.h.End(lost)
+		}
+	})
+	t.Run("the user ends the sharing", func(t *testing.T) {
+		p, _, results := start(t)
+		(<-p.opened).h.End(errors.New("portal: the desktop closed the session"))
+		if err := result(t, results); err == nil || len(p.called("Start")) != 1 {
+			t.Errorf("shared again after %v", err)
+		}
+	})
+}
+
+// A portal that takes a call and leaves it unanswered ends the capture with an
+// error, except as it waits for the user.
+func TestPortalDoesNotAnswer(t *testing.T) {
+	for _, member := range []string{"CreateSession", "SelectSources", "OpenPipeWireRemote"} {
+		t.Run(member, func(t *testing.T) {
+			p, d := leaving(t)
+			d.answerWait = 20 * time.Millisecond
+			if member == "OpenPipeWireRemote" {
+				d.openWait = 50 * time.Millisecond
+			} else {
+				d.callWait = 200 * time.Millisecond
+			}
+			p.hold = member
+			defer close(p.answer)
+			failed := make(chan error, 1)
+			go func() {
+				_, err := (&capturer{d: d}).Next(t.Context())
+				failed <- err
+			}()
+			select {
+			case err := <-failed:
+				if !errors.Is(err, errNoAnswer) {
+					t.Errorf("the capture ended with %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the capture still waits for the portal")
+			}
+		})
+	}
+	t.Run("the user thinks", func(t *testing.T) {
+		p, d := leaving(t)
+		d.callWait = 100 * time.Millisecond
+		p.silent = "Start"
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+		if _, err := (&capturer{d: d}).Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the capture gave up on the user: %v", err)
+		}
+	})
 }

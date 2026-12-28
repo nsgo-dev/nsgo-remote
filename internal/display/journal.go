@@ -33,6 +33,10 @@ type Backend interface {
 	Set(id string, mode Mode) error
 }
 
+// Fixer is an optional interface a Backend may implement to tell that no view
+// changes display id, the primary display for "", since it has one mode.
+type Fixer interface{ Fixed(id string) bool }
+
 // Virtuals is an optional interface a Backend may implement to show a view
 // none of a display's modes fits on a virtual display of the view's size,
 // which stands in for the display: the desktop it showed draws there.
@@ -163,6 +167,15 @@ func (j *Journal) FollowDisplay(id string, width, height int, scale float64) err
 		}
 	}
 	return j.backend.Follow(id, width, height, scale)
+}
+
+// Fixed reports whether no view changes display id, the primary one for "".
+func (j *Journal) Fixed(id string) bool {
+	j.mu.Lock()
+	virtual := j.Virtual != nil && !j.noVirtual && id != ""
+	j.mu.Unlock()
+	f, ok := j.backend.(Fixer)
+	return !virtual && ok && f.Fixed(id)
 }
 
 // followVirtual follows the view with a virtual display in display id's

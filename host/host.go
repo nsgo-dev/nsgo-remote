@@ -632,8 +632,16 @@ func (h *Host) SelectDisplay(id string) error {
 	return srv.SelectDisplay(id)
 }
 
+// settleWait bounds how long Stop waits for the desktop to let go of a
+// session's capture and input. Giving an input method back takes a few tenths
+// of a second, and a portal that hangs never does; a variable for tests.
+var settleWait = 5 * time.Second
+
 // Stop stops listening and ends all active sessions, returning once every
-// active Serve call has finished and any modified display is restored.
+// active Serve call has finished, any modified display is restored and the
+// desktop has back what its portal lent, as the user's input method, so that
+// the process may exit. A portal that hangs holds it up for a few seconds,
+// which OnError then hears.
 func (h *Host) Stop() {
 	h.mu.Lock()
 	l := h.listener
@@ -662,10 +670,25 @@ func (h *Host) Stop() {
 	if wait != nil {
 		<-wait
 	}
+	h.settle()
 
 	h.mu.Lock()
 	h.stoppers--
 	h.mu.Unlock()
+}
+
+func (h *Host) settle() {
+	h.initMu.Lock()
+	c, ok := h.baseCfg.Capturer.(interface{ Settle(context.Context) error })
+	h.initMu.Unlock()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), settleWait)
+	defer cancel()
+	if err := c.Settle(ctx); err != nil && h.OnError != nil {
+		h.OnError(err)
+	}
 }
 
 func (h *Host) changed() {

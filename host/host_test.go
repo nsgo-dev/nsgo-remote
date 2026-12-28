@@ -824,3 +824,59 @@ func TestHostSendFiles(t *testing.T) {
 	}
 	restored(t, d, journal)
 }
+
+// settlingCapturer takes a while to let go of the desktop, or never does.
+type settlingCapturer struct {
+	capturer
+	settled chan struct{}
+}
+
+func (c settlingCapturer) Settle(ctx context.Context) error {
+	select {
+	case <-c.settled:
+		return nil
+	case <-ctx.Done():
+		return errors.New("still held")
+	}
+}
+
+// Stop returns once the desktop has back what a session held, or after a while
+// from one that hangs, which OnError hears.
+func TestStopSettles(t *testing.T) {
+	d, _ := setup(t)
+	old := settleWait
+	settleWait = 200 * time.Millisecond
+	t.Cleanup(func() { settleWait = old })
+	c := settlingCapturer{settled: make(chan struct{})}
+	errs := make(chan error, 1)
+	h := &Host{
+		OnError: func(err error) { errs <- err },
+		Platform: func() (server.Config, DisplayBackend, error) {
+			return server.Config{Capturer: c, Encoders: encoders{}, Injector: injector{}}, d, nil
+		},
+	}
+	stop := func(began func()) time.Duration {
+		if err := h.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now()
+		began()
+		h.Stop()
+		return time.Since(at)
+	}
+	if took := stop(func() {}); took < settleWait || took > 10*settleWait {
+		t.Errorf("Stop took %v with a desktop that hangs, want about %v", took, settleWait)
+	}
+	select {
+	case <-errs:
+	default:
+		t.Error("nobody heard that the desktop hangs")
+	}
+	letGo := func() { time.AfterFunc(50*time.Millisecond, func() { close(c.settled) }) }
+	if took := stop(letGo); took < 50*time.Millisecond {
+		t.Errorf("Stop took %v, before the desktop let go", took)
+	}
+	if len(errs) > 0 {
+		t.Errorf("OnError heard %v", <-errs)
+	}
+}

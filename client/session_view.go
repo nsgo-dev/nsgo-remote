@@ -103,12 +103,14 @@ type SessionView struct {
 	// by requesting a correspondingly smaller or larger server resolution.
 	// Values <= 0 or nil default to 1.
 	PictureScale func() float64
+	// DisplaySize, when set, names the size the server's display is asked for
+	// in place of PictureScale, as View's does.
+	DisplaySize func(view core.Size) DisplaySize
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
-	// OneFingerScrolls, when set and returning true, makes a one-finger drag
-	// scroll, or move a zoomed picture, rather than hold the left button,
-	// and a finger held still right-click, as View.OneFingerScrolls.
+	// OneFingerScrolls, when set and returning true, makes touches act as on
+	// a phone rather than hold the left button, as View's does.
 	OneFingerScrolls func() bool
 	// Trackpad, when set and returning true, makes the view a trackpad for
 	// fingers, as View's does.
@@ -135,6 +137,11 @@ type SessionView struct {
 	// OnClipboardSkip, when set, is called on the UI goroutine when a
 	// clipboard copy's files stay behind as too large.
 	OnClipboardSkip func(skip ClipboardSkip)
+	// OnLimits, when set, is called on the UI goroutine as the server says what
+	// of the session has no effect there, such as input to a desktop shared
+	// for viewing only; it says nothing where all of it has. As a session
+	// starts, nothing is known to be without effect.
+	OnLimits func(l Limits)
 	// OnDisplays, when set, is called on the UI goroutine each time the
 	// server lists its displays and the one shown; choose another with the
 	// session's SelectDisplay.
@@ -166,9 +173,19 @@ type SessionView struct {
 	// KeepDisplay leaves the server's displays in the modes they have, as in
 	// Config, whatever size the view becomes; PictureScale then does nothing.
 	KeepDisplay bool
-	Style       core.Style
-	Class       string
-	TestID      string
+	// DisplayFollows, when set, says in place of KeepDisplay whether the
+	// server's display follows the view, and may change while the session
+	// lasts, as View's does.
+	DisplayFollows func() bool
+	// Covered, when set, is how much of the view's bottom something covers,
+	// such as a software keyboard, and moves the picture alone, as View's does.
+	Covered func() core.Points
+	// Fill, when set and returning true, opens a picture of another shape than
+	// the view as large as fills it, as View's does.
+	Fill   func() bool
+	Style  core.Style
+	Class  string
+	TestID string
 }
 
 // sessionAttempt tracks one connection attempt so scope cleanup cancels dialing
@@ -307,29 +324,44 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 	}
 
 	start := func(size core.Size) {
-		w, h, scale := requestedViewSize(size, float64(cx.Env().PixelRatio()), effectivePictureScale(v.PictureScale))
+		keep := v.KeepDisplay
+		if v.DisplayFollows != nil {
+			keep = !core.Untracked(cx, v.DisplayFollows)
+		}
+		ask := core.Untracked(cx, func() DisplaySize {
+			return askedSize(size, float64(cx.Env().PixelRatio()), v.PictureScale, v.DisplaySize)
+		})
 		cfg := Config{
 			Decoders: v.Decoders,
 			Codec:    v.Codec,
 			OnAuth: func(req AuthRequest) {
 				a.onAuth(req, deliverAuth)
 			},
-			Scale:          scale,
-			Width:          w,
-			Height:         h,
+			Scale:          ask.Scale,
+			Width:          ask.Width,
+			Height:         ask.Height,
 			Clipboard:      v.Clipboard,
 			NoClipboard:    v.NoClipboard,
 			ReceiveDir:     v.ReceiveDir,
 			NoReceiveFiles: v.NoReceiveFiles,
 			NoAudio:        v.NoAudio,
 			ReadOnly:       v.ReadOnly != nil && core.Untracked(cx, v.ReadOnly),
-			KeepDisplay:    v.KeepDisplay,
+			KeepDisplay:    keep,
 		}
 		if v.OnTransfer != nil {
 			cfg.OnTransfer = func(t Transfer) {
 				cx.Post(func() {
 					if !a.isGone() {
 						v.OnTransfer(t)
+					}
+				})
+			}
+		}
+		if v.OnLimits != nil {
+			cfg.OnLimits = func(l Limits) {
+				cx.Post(func() {
+					if !a.isGone() {
+						v.OnLimits(l)
 					}
 				})
 			}
@@ -462,6 +494,10 @@ func (v SessionView) renderAttempt(cx *core.Scope, bg core.Color, retry func()) 
 						InvertScroll:     v.InvertScroll,
 						OneFingerScrolls: v.OneFingerScrolls,
 						Trackpad:         v.Trackpad,
+						DisplayFollows:   v.DisplayFollows,
+						DisplaySize:      v.DisplaySize,
+						Covered:          v.Covered,
+						Fill:             v.Fill,
 						ReadOnly:         v.ReadOnly,
 						Shortcuts:        v.Shortcuts,
 						TestID:           "session",

@@ -20,12 +20,16 @@ type RemoteDesktop interface {
 	KeyboardKeycode(code int32, pressed bool)
 	// Text types text, and returns why it left some out.
 	Text(text string) error
+	// WatchInput has f hear whether the user lets input in, once each session
+	// knows.
+	WatchInput(f func(allowed bool))
 }
 
 var (
 	_ server.PointerDeltaInjector = (*portalInjector)(nil)
 	_ server.ReleaseInjector      = (*portalInjector)(nil)
 	_ server.TextTyper            = (*portalInjector)(nil)
+	_ server.InputGate            = (*portalInjector)(nil)
 )
 
 // portalInjector injects through a desktop portal, which takes evdev's key
@@ -52,6 +56,8 @@ func (in *portalInjector) Key(usage Usage, down bool) {
 	in.mu.Unlock()
 	in.rd.KeyboardKeycode(int32(code), down)
 }
+
+func (in *portalInjector) WatchInput(f func(allowed bool)) { in.rd.WatchInput(f) }
 
 func (in *portalInjector) Text(text string) { _ = in.rd.Text(text) }
 

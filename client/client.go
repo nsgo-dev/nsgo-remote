@@ -134,10 +134,15 @@ type Config struct {
 	// session never sends its view's size for them to follow, and the view
 	// fits the picture instead. A phone's shape does not rearrange the windows
 	// of the computer it controls then. Other clients' sessions still choose
-	// for themselves.
+	// for themselves. Session.SetKeepDisplay changes it while the session
+	// lasts.
 	KeepDisplay   bool
 	Width, Height int
 	Scale         float64
+	// OnLimits, when set, hears what of the session has no effect at the
+	// server, as that changes, from the session's receive worker; it must not
+	// block. A server that predates it says nothing.
+	OnLimits func(Limits)
 }
 
 type (
@@ -208,6 +213,14 @@ type Session struct {
 
 	displayMu sync.Mutex
 	displays  DisplayList
+	// keep is Config.KeepDisplay as it is now, followed whether a server's
+	// display follows a size this session sent, and changed whether one ever
+	// did. own are the displays as they were before that, by their IDs, and
+	// stopGiveBack stops the wait for one to be so again.
+	keep, followed, changed bool
+	own                     map[string]Display
+	stopGiveBack            func() bool
+	limits                  atomic.Pointer[Limits]
 
 	// audio plays the server's sound, nil with NoAudio.
 	audio *audioPlayer
@@ -227,13 +240,13 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 	}
 	hello := wire.Hello{
 		Codecs:       codecs,
-		Capabilities: wire.CapDisplays,
+		Capabilities: wire.CapDisplays | wire.CapLimits,
 	}
 	if cfg.ReadOnly {
 		hello.Capabilities |= wire.CapReadOnly
 	} else {
 		if !cfg.KeepDisplay { // servers follow no zero view
-			hello.View = wire.View{Width: uint32(cfg.Width), Height: uint32(cfg.Height), Scale: float32(cfg.Scale)}
+			hello.View = DisplaySize{cfg.Width, cfg.Height, cfg.Scale}.view()
 		}
 		hello.Capabilities |= wire.CapFiles
 	}
@@ -274,7 +287,10 @@ func Connect(stream io.ReadWriteCloser, cfg Config) (*Session, error) {
 		conn.Close(err.Error())
 		return nil, err
 	}
-	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{})}
+	s := &Session{cfg: cfg, conn: conn, codec: codec, caps: remote.Capabilities, done: make(chan struct{}),
+		keep: cfg.KeepDisplay, own: map[string]Display{}}
+	s.followed = hello.View != (wire.View{})
+	s.changed = s.followed
 	if !s.CanControl() {
 		s.readOnly.Store(true)
 	}
@@ -296,7 +312,13 @@ func (s *Session) CanControl() bool { return !s.cfg.ReadOnly && !s.caps.Has(wire
 
 // sendsSize reports whether the session tells the server its view's size, now
 // or once local read-only mode ends, so the server's display may follow it.
-func (s *Session) sendsSize() bool { return s.CanControl() && !s.cfg.KeepDisplay }
+func (s *Session) sendsSize() bool { return s.CanControl() && !s.keepsDisplay() }
+
+func (s *Session) keepsDisplay() bool {
+	s.displayMu.Lock()
+	defer s.displayMu.Unlock()
+	return s.keep
+}
 
 // ReadOnly reports whether the session is currently read-only, either because
 // control was not negotiated at handshake or local read-only mode is enabled.
@@ -343,13 +365,25 @@ func (s *Session) Close() error {
 }
 
 // Resize tells the server the view's size in physical pixels and its scale,
-// once a resize settles. It does not send while ReadOnly is true, nor with
-// Config.KeepDisplay.
+// once a resize settles. It does not send while ReadOnly is true, nor while
+// the session keeps the display, by Config.KeepDisplay or SetKeepDisplay.
 func (s *Session) Resize(width, height int, scale float64) error {
-	if s.ReadOnly() || s.cfg.KeepDisplay {
+	return s.ResizeDisplay(DisplaySize{Width: width, Height: height, Scale: scale})
+}
+
+// ResizeDisplay is Resize for a size that is not the view's own.
+func (s *Session) ResizeDisplay(size DisplaySize) error {
+	if s.ReadOnly() {
 		return errors.ErrUnsupported
 	}
-	return s.conn.Send(&wire.View{Width: uint32(width), Height: uint32(height), Scale: float32(scale)})
+	s.displayMu.Lock()
+	defer s.displayMu.Unlock()
+	if s.keep {
+		return errors.ErrUnsupported
+	}
+	s.followed, s.changed = true, true
+	v := size.view()
+	return s.conn.Send(&v)
 }
 
 // Key presses or releases a key by its USB HID usage on the keyboard page.
@@ -524,6 +558,12 @@ func (s *Session) receive() {
 			}
 		case *wire.DisplayList:
 			s.displayList(m)
+		case *wire.Limits:
+			l := Limits(*m)
+			s.limits.Store(&l)
+			if s.cfg.OnLimits != nil {
+				s.cfg.OnLimits(l)
+			}
 		case *wire.PrivacyScreenState:
 			s.privacy(m)
 		case *wire.AuthRequest:

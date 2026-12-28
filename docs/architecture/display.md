@@ -18,7 +18,19 @@ macOS has HiDPI modes, so there the mode's scale counts in the choice. The other
 
 A client may keep the server's displays as they are by sending no size, as a phone does whose shape would rearrange the windows there. The server then follows nothing, whichever display that client shows, and other clients' sessions follow as before.
 
-A mode that cannot be set leaves the session running at the display's own, and the app's settings say why.
+It may change its mind during a session: an empty size after a real one gives the display its own mode back, as the session's end would. A server from before that ignores the empty size, so the client then asks for the size of the display's own mode, where that server lists its displays.
+
+What only covers the view, such as a phone's keyboard, is no resize. The client moves the picture instead, since every key pressed would otherwise rearrange the windows twice.
+
+A fixed monitor has no mode of a phone's upright shape, and the closest one is small and nearly square. It still serves an upright phone best: more of the desktop's width is in sight at once than of a wide mode with text as large. Turning the phone changes the mode.
+
+Fitted, a monitor's text is too small to read on an upright phone, so the client can open the picture as large as fills the view and let the finger move it.
+
+The server tells a client when no size it sends has an effect, as on a display with a single mode, so that an app need not offer the choice. A mode that cannot be set leaves the session running at the display's own, and the app's settings say why.
+
+Behind a desktop portal, the display keeps its mode until the first picture comes, and altogether where the user shares it for viewing only. A mode set earlier would flicker in front of someone who only lets others watch, and takes the stream away as it opens. Setting it later costs one reopened portal session, which the restore token spares the user from confirming; one who had the portal not remember the choice confirms again.
+
+GNOME's portal (seen in xdg-desktop-portal 1.21.1) can block for over a minute when any client leaves the session bus while the portal opens a stream. So whatever here uses the session bus during a session keeps its connection, and a portal that does not answer ends the session with an error instead of keeping the client waiting.
 
 ## Virtual displays
 

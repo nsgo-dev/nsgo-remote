@@ -118,21 +118,30 @@ type Stream struct {
 
 	format Format
 	ended  bool
-	// wasStreaming, awaitingFormat, lostTimer, closing and gone are under
-	// streamsMu: closing says Close was called, gone says the loop is
-	// destroyed, and lostTimer fires if a streaming producer clears its
-	// format without renegotiating.
-	wasStreaming   bool
-	awaitingFormat bool
-	lostTimer      *time.Timer
-	closing, gone  bool
-	done           chan struct{}
+	// wasStreaming, lost, lostTimer, closing and gone are under streamsMu:
+	// closing says Close was called, gone says the loop is destroyed, and
+	// lostTimer ends the stream with lost unless its producer comes, or comes
+	// back, before.
+	wasStreaming  bool
+	lost          error
+	lostTimer     *time.Timer
+	closing, gone bool
+	done          chan struct{}
 }
 
-// streamLostGrace is how long a streaming video stream waits for a new
-// format after its producer clears SPA_PARAM_Format before declaring the
-// producer gone.
-const streamLostGrace = 400 * time.Millisecond
+// Until a video stream's producer is taken for gone, a variable for tests.
+// Only what PipeWire says of the stream counts, never how long a picture takes:
+// a still screen's stream is streaming all the while.
+var (
+	// connectGrace is how long a new stream has to start streaming.
+	connectGrace = 3 * time.Second
+	// streamLostGrace is how long one that was streaming has to do so again
+	// after its producer cleared the format or it failed. The portal says in
+	// that time if the user ended the sharing, which is not to start again.
+	streamLostGrace = 400 * time.Millisecond
+)
+
+var errNeverStarted = fmt.Errorf("%w before it sent anything", ErrStreamLost)
 
 var (
 	streamsMu sync.Mutex
@@ -236,6 +245,9 @@ func (s *Stream) run(fd int, node uint32, started chan<- error) {
 		fail(fmt.Errorf("pipewire: connecting the stream: %w", syscall.Errno(-res)))
 		return
 	}
+	if s.audio == nil {
+		s.awaitStream(connectGrace, errNeverStarted)
+	}
 	started <- nil
 	pwMainLoopRun(s.loop)
 }
@@ -272,32 +284,47 @@ func (s *Stream) stopLostTimer() {
 		s.lostTimer.Stop()
 		s.lostTimer = nil
 	}
-	s.awaitingFormat = false
+	s.lost = nil
 	streamsMu.Unlock()
 }
 
-func (s *Stream) armLostTimer() {
+// awaitStream ends the stream with err unless it streams within wait.
+func (s *Stream) awaitStream(wait time.Duration, err error) {
 	streamsMu.Lock()
-	if !s.wasStreaming || s.closing || s.ended || s.gone {
-		streamsMu.Unlock()
+	defer streamsMu.Unlock()
+	if s.closing || s.ended || s.gone {
 		return
 	}
-	s.awaitingFormat = true
+	s.lost = err
 	if s.lostTimer != nil {
-		s.lostTimer.Reset(streamLostGrace)
-		streamsMu.Unlock()
-		return
+		s.lostTimer.Stop()
 	}
-	s.lostTimer = time.AfterFunc(streamLostGrace, func() {
+	var t *time.Timer
+	t = time.AfterFunc(wait, func() {
 		streamsMu.Lock()
-		stillLost := s.awaitingFormat && !s.closing && !s.ended && !s.gone
+		if s.lostTimer != t {
+			streamsMu.Unlock()
+			return
+		}
+		lost := s.lost
 		s.lostTimer = nil
 		streamsMu.Unlock()
-		if stillLost {
-			s.end(ErrStreamLost)
-		}
+		s.end(lost)
 	})
+	s.lostTimer = t
+}
+
+// interrupted ends a video stream with err: one yet to start at once, and one
+// that was streaming unless it does again.
+func (s *Stream) interrupted(err error) {
+	streamsMu.Lock()
+	was := s.wasStreaming
 	streamsMu.Unlock()
+	if !was {
+		s.end(err)
+		return
+	}
+	s.awaitStream(streamLostGrace, err)
 }
 
 // Close stops the stream and waits until its thread is done.
@@ -348,18 +375,21 @@ func onStateChanged(data, old, state uintptr, msg *byte) {
 	case stateStreaming:
 		streamsMu.Lock()
 		s.wasStreaming = true
-		if s.lostTimer != nil {
-			s.lostTimer.Stop()
-			s.lostTimer = nil
-		}
-		s.awaitingFormat = false
 		streamsMu.Unlock()
+		s.stopLostTimer()
 	case stateError:
 		text := "unknown error"
 		if msg != nil {
 			text = goString(msg)
 		}
-		s.end(fmt.Errorf("pipewire: the stream failed: %s", text))
+		if s.audio != nil {
+			s.end(fmt.Errorf("pipewire: the stream failed: %s", text))
+			return
+		}
+		// The reason comes as a text alone. The usual one is that the producer
+		// went before the stream reached it, as a monitor's does when its mode
+		// changes: a new stream finds the next producer, or fails as this one.
+		s.interrupted(fmt.Errorf("%w: %s", ErrStreamLost, text))
 	case stateUnconnected:
 		if int32(uint32(old)) != stateUnconnected {
 			s.end(errors.New("pipewire: the stream disconnected"))
@@ -375,10 +405,19 @@ func onParamChanged(data, id uintptr, param *uint32) {
 		return
 	}
 	if param == nil {
-		s.armLostTimer()
+		if s.format != (Format{}) {
+			s.awaitStream(streamLostGrace, ErrStreamLost)
+		}
 		return
 	}
-	s.stopLostTimer()
+	streamsMu.Lock()
+	was := s.wasStreaming
+	streamsMu.Unlock()
+	if was {
+		s.stopLostTimer()
+	} else {
+		s.awaitStream(connectGrace, errNeverStarted)
+	}
 	f, err := parseFormat(unsafe.Slice((*byte)(unsafe.Pointer(param)), 8+int(*param)))
 	if err != nil {
 		s.end(err)

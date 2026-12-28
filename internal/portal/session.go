@@ -38,7 +38,10 @@ type session struct {
 
 	// mappingID names the stream's region among EIS's.
 	mappingID string
+	// viewOnly says the user let no input in.
+	viewOnly  bool
 	inputOnce sync.Once
+	tellOnce  sync.Once
 	// lastKey is when the last key or committed text was sent, in Unix
 	// nanoseconds.
 	lastKey atomic.Int64
@@ -57,6 +60,8 @@ type session struct {
 	err      error
 	closed   bool
 	format   pipewire.Format
+	// pictured says a picture came.
+	pictured bool
 	// newest is the frame Next has not taken; free are buffers frames gave
 	// back.
 	newest *capture.Frame
@@ -107,8 +112,14 @@ func newSession(d *Desktop, ctx context.Context, conn *dbus.Conn) *session {
 }
 
 // request calls a portal method whose last argument is its options, and
-// returns the results of the request's response.
+// returns the results of the request's response. Only Start, which asks the
+// user, may take as long as it likes.
 func (s *session) request(ctx context.Context, iface, method, sig string, args ...any) (map[string]any, error) {
+	if method != "Start" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, s.d.callWait, errNoAnswer)
+		defer cancel()
+	}
 	tok := token()
 	path := dbus.ObjectPath(fmt.Sprintf("%s/request/%s/%s", objectPath, s.sender, tok))
 	responses, stop, err := s.conn.Subscribe(ctx, dbus.Match{Sender: busName, Path: path, Interface: requestIface, Member: "Response"})
@@ -143,7 +154,7 @@ func (s *session) request(ctx context.Context, iface, method, sig string, args .
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.d.answerWait)
 		defer cancel()
 		s.call(cctx, path, requestIface, "Close", "")
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 }
 
@@ -151,14 +162,25 @@ func (s *session) request(ctx context.Context, iface, method, sig string, args .
 // caller for the portal's answer to the last call.
 const answerWait = 2 * time.Second
 
+// openWait bounds OpenPipeWireRemote, which asks nobody anything. The portal
+// holds the session's lock as it handles it, waiting for its own main thread,
+// which takes that lock when any client leaves the bus: then both wait for
+// three 25-second timeouts. Other calls outlast one, with probeTimeout.
+const openWait = 5 * time.Second
+
+// errNoAnswer reports a portal that took a call and does not answer it.
+var errNoAnswer = errors.New("the desktop portal does not answer")
+
 // call calls a portal method of the session, unless ctx is done or the
-// session closed. Once ctx is done it returns without the answer, for which
-// close then waits: GNOME's portal blocks for its 25-second timeouts when a
-// session closes while it handles OpenPipeWireRemote.
+// session closed. Once ctx is done, or the portal took too long, it returns
+// without the answer, for which close then waits: GNOME's portal also blocks
+// when a session closes while it handles OpenPipeWireRemote.
 func (s *session) call(ctx context.Context, path dbus.ObjectPath, iface, method, sig string, args ...any) (*dbus.Message, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
 	}
+	ctx, cancel := context.WithTimeoutCause(ctx, s.d.callWait, errNoAnswer)
+	defer cancel()
 	type reply struct {
 		m   *dbus.Message
 		err error
@@ -186,7 +208,7 @@ func (s *session) call(ctx context.Context, path dbus.ObjectPath, iface, method,
 	case r := <-replies:
 		return r.m, r.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 }
 
@@ -262,7 +284,7 @@ func (s *session) end(err error) {
 func (s *session) connectInput(ctx context.Context) {
 	s.inputOnce.Do(func() {
 		d := s.d
-		if d.canEIS == nil || d.openEIS == nil || !d.canEIS() {
+		if s.viewOnly || d.canEIS == nil || d.openEIS == nil || !d.canEIS() {
 			return
 		}
 		reply, err := s.call(ctx, objectPath, remoteDesktop, "ConnectToEIS", "oa{sv}", s.handle, map[string]any{})
@@ -390,6 +412,7 @@ func (s *session) frame(f pipewire.Format, data []byte, stride int) {
 
 	s.mu.Lock()
 	s.format = f
+	s.pictured = true
 	if s.factor == 0 && s.size[0] > 0 {
 		// The scale stays as the mode follows, so the first frame's ratio
 		// holds for the session.
@@ -552,8 +575,19 @@ type capturer struct{ d *Desktop }
 // devices alone, which can take a while to come, until their first input.
 func (c *capturer) SetInputUnused(unused bool) { c.d.inputUnused.Store(unused) }
 
+// Settle waits until the sessions of server sessions that ended are closed and
+// what they took of the desktop, as the user's input method, is given back.
+func (c *capturer) Settle(ctx context.Context) error { return c.d.settle(ctx) }
+
+// maxRestarts is how many sessions in a row may be opened in place of one that
+// lost its stream before the capture fails; one that sent a picture breaks the
+// row.
+const maxRestarts = 5
+
+// restartPause grows with the row. It is a variable for tests.
+var restartPause = 200 * time.Millisecond
+
 func (c *capturer) Next(ctx context.Context) (server.Frame, error) {
-	restarted := false
 	for {
 		s, err := c.d.acquire(ctx)
 		if err != nil {
@@ -561,14 +595,15 @@ func (c *capturer) Next(ctx context.Context) (server.Frame, error) {
 		}
 		f, err := s.next(ctx)
 		if err == nil {
+			s.tellOnce.Do(func() { c.d.allowInput(!s.viewOnly) })
 			return f, nil
 		}
-		if errors.Is(err, pipewire.ErrStreamLost) && ctx.Err() == nil && !restarted {
-			restarted = true
-			c.d.restart(s)
-			continue
+		if !errors.Is(err, pipewire.ErrStreamLost) || ctx.Err() != nil {
+			return nil, err
 		}
-		return nil, err
+		if err := c.d.restart(s, err); err != nil {
+			return nil, err
+		}
 	}
 }
 

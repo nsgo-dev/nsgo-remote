@@ -69,22 +69,12 @@ func xMode(m x11.ModeInfo) Mode { return Mode{Width: m.Width, Height: m.Height, 
 // the view's logical size at the desktop's scale.
 func (d xDisplays) Follow(name string, width, height int, scale float64) error {
 	return d.retry(func(conn *x11.Conn, res *x11.Resources, heads []x11.Head) error {
-		i := x11.PrimaryHead(heads)
-		if name != "" {
-			i = slices.IndexFunc(heads, func(h x11.Head) bool { return h.Output.Name == name })
-		}
+		i := xHead(heads, name)
 		if i < 0 {
 			return errors.New("display: no output shows the screen")
 		}
 		h := heads[i]
-		var modes []Mode
-		var ids []uint32
-		for _, id := range h.Output.Modes {
-			if m, ok := res.Modes[id]; ok {
-				modes = append(modes, xMode(m))
-				ids = append(ids, id)
-			}
-		}
+		modes, ids := xModes(res, h)
 		current := xMode(res.Modes[h.Crtc.Mode])
 		j := ClosestAt(modes, current, width, height, scale, xScale(conn))
 		if j < 0 || ids[j] == h.Crtc.Mode {
@@ -92,6 +82,36 @@ func (d xDisplays) Follow(name string, width, height int, scale float64) error {
 		}
 		return apply(conn, res, heads, i, res.Modes[ids[j]])
 	})
+}
+
+func (d xDisplays) Fixed(name string) (fixed bool) {
+	d.retry(func(conn *x11.Conn, res *x11.Resources, heads []x11.Head) error {
+		if i := xHead(heads, name); i >= 0 {
+			modes, _ := xModes(res, heads[i])
+			fixed = sameSize(modes)
+		}
+		return nil
+	})
+	return fixed
+}
+
+// xHead returns the index of the named output, or the primary one for "".
+func xHead(heads []x11.Head, name string) int {
+	if name == "" {
+		return x11.PrimaryHead(heads)
+	}
+	return slices.IndexFunc(heads, func(h x11.Head) bool { return h.Output.Name == name })
+}
+
+// xModes returns the modes h's output has, and their IDs.
+func xModes(res *x11.Resources, h x11.Head) (modes []Mode, ids []uint32) {
+	for _, id := range h.Output.Modes {
+		if m, ok := res.Modes[id]; ok {
+			modes = append(modes, xMode(m))
+			ids = append(ids, id)
+		}
+	}
+	return modes, ids
 }
 
 // maxResources bounds the resource database read for the desktop's scale.

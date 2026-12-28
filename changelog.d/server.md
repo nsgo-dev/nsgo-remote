@@ -2,6 +2,7 @@
 
 - Share Windows and macOS desktops, and Linux ones on GNOME, KDE, X11 or wlroots. (#41, #42, #61, #69, #70, #79, #98, #100, #103 by @oneo-me)
 - Match the display to the client's window, and restore it when the session ends. (#31, #32, #33, #34, #53, #82 by @oneo-me)
+- Leave the display's mode alone where a Linux desktop's user shares it for viewing only. (#133 by @oneo-me)
 - Fit any window size exactly with a virtual display on macOS and Hyprland. (#74 by @oneo-me)
 - Keep the display's own mode instead of following the client's window with `host.Host.KeepDisplay`. (by @houko)
 - Show one of several displays, or all of them, and switch during a session. (#68 by @oneo-me)
@@ -12,6 +13,7 @@
 - See what is beneath the privacy screen also when another process shows it. (#117 by @houko)
 - Show a Mac's screen as a session starts even while nothing on it changes. (#111 by @houko)
 - Type any character on GNOME, as Chinese or emoji, whatever the host's keyboard layout or input method. (#131 by @oneo-me)
+- Have the user's input method back on GNOME once `host.Host.Stop` returns, so the process may exit. (#133 by @oneo-me)
 - Hear that some of a typed text was left out with `host.Host.OnTextError`. (#131 by @oneo-me)
 - Send input as a real keyboard and mouse would with an optional Windows driver. (#67 by @oneo-me)
 - Tell a session whose video encoder failed from other ends with `server.ErrEncoder`. (#97 by @houko)

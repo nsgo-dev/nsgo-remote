@@ -39,6 +39,8 @@ func releaseFrame(f Frame) {
 type captureHub struct {
 	capturer Capturer
 	encoders Encoders
+	// ended, unless nil, is called as a capture ends, before another starts.
+	ended func()
 	// asked tells run that a session waits for a keyframe.
 	asked chan struct{}
 
@@ -335,6 +337,9 @@ func (h *captureHub) run(ctx context.Context, done chan struct{}) {
 		h.mu.Unlock()
 		for _, cs := range leftover {
 			cs.closeEncoder()
+		}
+		if h.ended != nil {
+			h.ended()
 		}
 		h.mu.Lock()
 		if h.done == done {

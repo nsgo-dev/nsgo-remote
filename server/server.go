@@ -144,7 +144,8 @@ type Display interface {
 
 // DisplayFollower is an optional interface a Display may implement to follow
 // the view with one display of several, the one a session shows, by the ID
-// Displays lists it under. Without it, only the primary display follows.
+// Displays lists it under. Without it, only the primary display follows. See
+// FixedDisplay for what else a Display may do.
 type DisplayFollower interface {
 	// FollowDisplay sets display id's mode closest to a view of width ×
 	// height physical pixels at scale, journaling its old mode before its
@@ -299,6 +300,7 @@ type Server struct {
 	cursor  *cursorHub
 	audio   *audioHub
 	clip    *clipboardHub
+	limits  limits
 
 	// dispMu guards the display shown, the controlling session's last view,
 	// and the display list subscribers.
@@ -307,6 +309,7 @@ type Server struct {
 	hostSelected bool
 	ctrlView     wire.View
 	followErr    error // what OnDisplayError last heard
+	gate         gate
 	dispActive   int
 	dispSubs     map[*session]*wire.DisplayList
 	dispRunning  bool
@@ -329,6 +332,11 @@ func New(cfg Config) *Server {
 	}
 	if cfg.Clipboard != nil {
 		s.clip = newClipboardHub(cfg.Clipboard)
+	}
+	if g, ok := cfg.Injector.(InputGate); ok {
+		s.gate = gateAsking
+		s.capture.ended = s.ask
+		g.WatchInput(s.answer)
 	}
 	return s
 }
@@ -499,6 +507,7 @@ func (s *Server) SelectDisplay(id string) error {
 		if s.dispActive == 0 {
 			s.hostSelected = true
 		}
+		s.checkLimitsLocked()
 		if hasCtrl {
 			s.followShownLocked()
 		}
@@ -593,6 +602,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 	s.startTransfers(s.peer)
 	s.srv.attachDisplay(s)
 	s.srv.capture.attach(s)
+	s.srv.limits.attach(s)
 	if s.srv.cursor != nil {
 		s.srv.cursor.attach(s)
 	}
@@ -617,6 +627,7 @@ func (s *session) run(parent context.Context, view wire.View) error {
 		reason = s.err.Error()
 	}
 	s.conn.Close(reason)
+	s.srv.limits.detach(s)
 	s.srv.detachDisplay(s)
 	s.srv.capture.detach(s)
 	if s.srv.cursor != nil {
@@ -713,9 +724,10 @@ func (s *session) receive(view wire.View) {
 	}
 }
 
-// follow sets the display shown for the controlling session's view. A mode it
-// cannot set leaves the picture at the display's mode, which the client fits
-// to its view, and OnDisplayError hears why.
+// follow sets the display shown for the controlling session's view, or for a
+// zero one gives it its own mode back. A mode it cannot set leaves the picture
+// at the display's mode, which the client fits to its view, and OnDisplayError
+// hears why.
 func (s *session) follow(v *wire.View) {
 	if s.readOnly {
 		return
@@ -723,7 +735,12 @@ func (s *session) follow(v *wire.View) {
 	srv := s.srv
 	srv.dispMu.Lock()
 	defer srv.dispMu.Unlock()
+	followed := srv.ctrlView.Width > 0 && srv.ctrlView.Height > 0
 	srv.ctrlView = *v
+	if (v.Width == 0 || v.Height == 0) && followed && srv.cfg.Display != nil {
+		srv.reportFollowLocked(srv.cfg.Display.Restore())
+		return
+	}
 	srv.followShownLocked()
 }
 
@@ -750,7 +767,7 @@ func (s *Server) setShownLocked() error {
 		return nil
 	}
 	v := s.ctrlView
-	if v.Width == 0 || v.Height == 0 || s.shown == AllDisplays {
+	if v.Width == 0 || v.Height == 0 || s.shown == AllDisplays || s.gate == gateAsking || s.gate == gateShut {
 		return nil
 	}
 	w, h, scale := int(v.Width), int(v.Height), float64(v.Scale)
@@ -814,6 +831,7 @@ func (s *Server) attachDisplay(ss *session) {
 		}
 		s.hostSelected = false
 	}
+	s.checkLimitsLocked()
 	if s.cfg.Displays != nil && ss.peer.Has(wire.CapDisplays) {
 		s.dispSubs[ss] = nil
 		s.sendDisplaysToLocked(ss, true)
@@ -877,6 +895,7 @@ func (s *Server) clientSelectDisplay(ss *session, id string) {
 			s.cfg.Display.Restore()
 		}
 		s.shown = id
+		s.checkLimitsLocked()
 		if hasCtrl {
 			s.followShownLocked()
 		}

@@ -33,7 +33,7 @@ type typist interface {
 // the Return that ends them for the user's.
 func (d *Desktop) Text(text string) error {
 	s := d.current()
-	if s == nil {
+	if s == nil || s.viewOnly {
 		return nil
 	}
 	missing := 0
@@ -53,7 +53,17 @@ func (d *Desktop) Text(text string) error {
 		if n < 0 {
 			n = len(text)
 		}
+		d.typing.Lock()
+		if d.current() != s {
+			d.typing.Unlock()
+			if s.ctx.Err() != nil {
+				return nil
+			}
+			missing, why = missing+utf8.RuneCountInString(text), errClosed
+			break
+		}
 		m, err := d.typeRun(s, text[:n])
+		d.typing.Unlock()
 		if m > 0 {
 			missing, why = missing+m, err
 		}

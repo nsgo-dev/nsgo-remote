@@ -30,7 +30,8 @@ type DisplayBackend interface {
 
 // DisplayFollower is an optional interface a DisplayBackend may implement
 // to follow the view with any display a session shows, by the ID its Modes
-// gives it. Without it, only the primary display follows.
+// gives it. Without it, only the primary display follows. It may implement
+// server.FixedDisplay too.
 type DisplayFollower interface {
 	// FollowDisplay sets display id's mode closest to a view of width ×
 	// height physical pixels at scale.
@@ -77,6 +78,11 @@ func (d displayFromInternal) FollowDisplay(id string, width, height int, scale f
 	return d.b.Follow(id, width, height, scale)
 }
 
+func (d displayFromInternal) Fixed(id string) bool {
+	f, ok := d.b.(display.Fixer)
+	return ok && f.Fixed(id)
+}
+
 func (d displayFromInternal) Set(id string, mode DisplayMode) error {
 	return d.b.Set(id, display.Mode{Width: mode.Width, Height: mode.Height, Scale: mode.Scale, Refresh: mode.Refresh})
 }
@@ -106,6 +112,11 @@ func (d displayToInternal) Follow(id string, width, height int, scale float64) e
 	return fmt.Errorf("host: the display backend follows only the primary display, not %s", id)
 }
 
+func (d displayToInternal) Fixed(id string) bool {
+	f, ok := d.b.(server.FixedDisplay)
+	return ok && f.Fixed(id)
+}
+
 func (d displayToInternal) Set(id string, mode display.Mode) error {
 	return d.b.Set(id, DisplayMode{Width: mode.Width, Height: mode.Height, Scale: mode.Scale, Refresh: mode.Refresh})
 }
@@ -116,6 +127,7 @@ type noopDisplay struct{}
 
 func (noopDisplay) Follow(int, int, float64) error { return nil }
 func (noopDisplay) Restore() error                 { return nil }
+func (noopDisplay) Fixed(string) bool              { return true }
 
 // shownDisplays lists a selector's displays for sessions, each at its place
 // in the picture of all, and shows the one a client chooses.

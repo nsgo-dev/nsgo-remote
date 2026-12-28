@@ -1,6 +1,9 @@
 package display
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // scaleWeight weighs a scale's distance from the client's against the
 // size's: a wrong scale costs about as much as a size 8% off in both
@@ -107,6 +110,14 @@ func orOne(scale float64) float64 {
 func Fits(modes []Mode, current Mode, width, height int, scale float64) bool {
 	i := Closest(modes, current, width, height, scale)
 	return i >= 0 && modes[i].Width == width && modes[i].Height == height
+}
+
+// sameSize reports whether modes hold no two sizes or scales, so that no view
+// changes a display that has only them.
+func sameSize(modes []Mode) bool {
+	return !slices.ContainsFunc(modes, func(m Mode) bool {
+		return m.Width != modes[0].Width || m.Height != modes[0].Height || m.Scale != modes[0].Scale
+	})
 }
 
 // WholeScale returns the scale nearest scale, of those wl_fixed holds, that

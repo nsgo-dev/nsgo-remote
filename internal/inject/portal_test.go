@@ -24,6 +24,8 @@ func (f *fakeDesktop) PointerAxisDiscrete(a uint32, s int32) {
 func (f *fakeDesktop) KeyboardKeycode(c int32, p bool) { f.add("key %d %v", c, p) }
 func (f *fakeDesktop) Text(s string) error             { f.add("text %q", s); return errLeftOut }
 
+func (f *fakeDesktop) WatchInput(func(bool)) {}
+
 var errLeftOut = errors.New("left some out")
 
 func TestPortalInjector(t *testing.T) {

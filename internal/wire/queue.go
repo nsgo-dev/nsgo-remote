@@ -29,9 +29,13 @@ type sendQueue struct {
 	// controlBacking retains control's backing array across drain cycles so
 	// steady-state pushes avoid heap allocations while preserving len(control).
 	controlBacking []Message
-	audio          []*Audio
-	audioBacking   [maxAudio]*Audio
-	picture        *AccessUnit
+	// buttons are the last pointer message's, and turned whether they
+	// changed with it, so that it stays where it is.
+	buttons      Buttons
+	turned       bool
+	audio        []*Audio
+	audioBacking [maxAudio]*Audio
+	picture      *AccessUnit
 	// pictureAt is when the waiting picture was queued, and poppedAt when
 	// the one pop last returned was; only the writer reads poppedAt.
 	pictureAt, poppedAt int64
@@ -60,9 +64,9 @@ func (q *sendQueue) signal() {
 // display list or the cursor's shape or position replaces the one of its
 // type still waiting, and a pointer move replaces a waiting move with the
 // same buttons just before it, so their latest state goes without growing
-// the queue. A pointer delta
-// adds to one with the same buttons just before it instead, since every
-// delta is motion; nothing merges across a button change.
+// the queue. One that pressed or released a button stays, as it says where.
+// A pointer delta adds to one with the same buttons just before it instead,
+// since every delta is motion; nothing merges across a button change.
 func (q *sendQueue) push(m Message) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -75,12 +79,14 @@ func (q *sendQueue) push(m Message) error {
 			}
 		}
 	case TypePointer:
-		if n := len(q.control); n > 0 {
-			if p, ok := q.control[n-1].(*Pointer); ok && p.Buttons == m.(*Pointer).Buttons {
+		b := m.(*Pointer).Buttons
+		if n := len(q.control); n > 0 && !q.turned {
+			if p, ok := q.control[n-1].(*Pointer); ok && p.Buttons == b {
 				q.control[n-1] = m
 				return nil
 			}
 		}
+		q.buttons, q.turned = b, b != q.buttons
 	case TypePointerDelta:
 		if n := len(q.control); n > 0 {
 			d := m.(*PointerDelta)
@@ -89,6 +95,7 @@ func (q *sendQueue) push(m Message) error {
 				return nil
 			}
 		}
+		q.buttons, q.turned = m.(*PointerDelta).Buttons, false
 	}
 	if len(q.control) >= maxControl {
 		return ErrQueueFull

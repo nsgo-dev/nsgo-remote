@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/internal/dbus"
@@ -29,12 +30,36 @@ const (
 // mutterDisplays sets GNOME's monitors through Mutter's DisplayConfig, which
 // names them by connector, as HDMI-1.
 type mutterDisplays struct {
-	dial func() (*dbus.Conn, error)
+	// bus returns the connection to call on, which stays open.
+	bus func() (*dbus.Conn, error)
+}
+
+// mutterConn is one connection for the process, kept open: as any client
+// leaves the bus while xdg-desktop-portal opens a stream, GNOME's portal can
+// block for several of its 25-second timeouts.
+var mutterConn struct {
+	sync.Mutex
+	conn *dbus.Conn
+}
+
+func mutterSession() (*dbus.Conn, error) {
+	mutterConn.Lock()
+	defer mutterConn.Unlock()
+	if c := mutterConn.conn; c != nil {
+		select {
+		case <-c.Done():
+		default:
+			return c, nil
+		}
+	}
+	c, err := dbus.SessionBus()
+	mutterConn.conn = c
+	return c, err
 }
 
 // NewMutter returns the backend of GNOME's monitors.
 func NewMutter() (Backend, error) {
-	m := mutterDisplays{dial: dbus.SessionBus}
+	m := mutterDisplays{bus: mutterSession}
 	if _, err := m.state(); err != nil {
 		return nil, err
 	}
@@ -74,11 +99,10 @@ type mutterLogical struct {
 }
 
 func (m mutterDisplays) state() (*mutterState, error) {
-	conn, err := m.dial()
+	conn, err := m.bus()
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), mutterTimeout)
 	defer cancel()
 	r, err := conn.Call(ctx, mutterBus, mutterPath, mutterIface, "GetCurrentState", "")
@@ -226,10 +250,7 @@ func (m mutterDisplays) Follow(id string, width, height int, scale float64) erro
 	if err != nil {
 		return err
 	}
-	lm, mon := st.primary()
-	if id != "" {
-		lm, mon = st.find(id)
-	}
+	lm, mon := st.monitor(id)
 	if mon == nil || mon.current == nil {
 		return fmt.Errorf("display: no monitor %q is on", id)
 	}
@@ -240,6 +261,24 @@ func (m mutterDisplays) Follow(id string, width, height int, scale float64) erro
 		return nil
 	}
 	return m.apply(st, lm, refs[i], modes[i].Scale)
+}
+
+func (m mutterDisplays) Fixed(id string) bool {
+	st, err := m.state()
+	if err != nil {
+		return false
+	}
+	_, mon := st.monitor(id)
+	if mon == nil {
+		return false
+	}
+	var modes []Mode
+	for i := range mon.modes {
+		for _, s := range mon.modes[i].scales {
+			modes = append(modes, mon.modes[i].mode(s))
+		}
+	}
+	return sameSize(modes)
 }
 
 // mutterCandidates returns each mode at the supported scales closest to
@@ -270,6 +309,14 @@ func nearestScale(scales []float64, want float64) float64 {
 		}
 	}
 	return best
+}
+
+// monitor is find, with the primary monitor for "".
+func (st *mutterState) monitor(id string) (*mutterLogical, *mutterMonitor) {
+	if id == "" {
+		return st.primary()
+	}
+	return st.find(id)
 }
 
 // find returns monitor id and its logical monitor, or nils unless it is on.
@@ -360,11 +407,10 @@ func (m mutterDisplays) apply(st *mutterState, target *mutterLogical, md *mutter
 	if st.setLayout {
 		props["layout-mode"] = st.layout
 	}
-	conn, err := m.dial()
+	conn, err := m.bus()
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), mutterTimeout)
 	defer cancel()
 	if _, err := conn.Call(ctx, mutterBus, mutterPath, mutterIface, "ApplyMonitorsConfig", "uua(iiduba(ssa{sv}))a{sv}",

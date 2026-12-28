@@ -127,9 +127,33 @@ func primary(list []*kscreenOutput) *kscreenOutput {
 // Follow sets output name's mode, the primary output's for "", at its own
 // scale.
 func (k kscreenDisplays) Follow(name string, width, height int, scale float64) error {
-	list, err := k.outputs()
+	o, err := k.output(name)
 	if err != nil {
 		return err
+	}
+	current := o.current().mode(o.Scale)
+	modes, ids := o.modes()
+	i := ClosestAt(modes, current, width, height, scale, o.Scale)
+	if i < 0 || modes[i] == current {
+		return nil
+	}
+	return k.set(o.Name, ids[i], o.Scale, o.Scale)
+}
+
+func (k kscreenDisplays) Fixed(name string) bool {
+	o, err := k.output(name)
+	if err != nil {
+		return false
+	}
+	modes, _ := o.modes()
+	return sameSize(modes)
+}
+
+// output returns the enabled output name, the primary one for "".
+func (k kscreenDisplays) output(name string) (*kscreenOutput, error) {
+	list, err := k.outputs()
+	if err != nil {
+		return nil, err
 	}
 	o := primary(list)
 	if name != "" {
@@ -141,20 +165,18 @@ func (k kscreenDisplays) Follow(name string, width, height int, scale float64) e
 		}
 	}
 	if o == nil {
-		return fmt.Errorf("display: no output %q is enabled", name)
+		return nil, fmt.Errorf("display: no output %q is enabled", name)
 	}
-	current := o.current().mode(o.Scale)
-	var modes []Mode
-	var ids []string
+	return o, nil
+}
+
+// modes returns the output's modes at its scale, and their IDs.
+func (o *kscreenOutput) modes() (modes []Mode, ids []string) {
 	for _, m := range o.Modes {
 		modes = append(modes, m.mode(o.Scale))
 		ids = append(ids, m.ID)
 	}
-	i := ClosestAt(modes, current, width, height, scale, o.Scale)
-	if i < 0 || modes[i] == current {
-		return nil
-	}
-	return k.set(o.Name, ids[i], o.Scale, o.Scale)
+	return modes, ids
 }
 
 func (k kscreenDisplays) Set(name string, mode Mode) error {

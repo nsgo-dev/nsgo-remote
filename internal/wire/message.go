@@ -252,6 +252,10 @@ func unmarshal(t Type, payload []byte) (Message, error) {
 		v := new(SaveData)
 		v.decode(&d)
 		m = v
+	case TypeLimits:
+		v := new(Limits)
+		v.decode(&d)
+		m = v
 	case TypePrivacyScreen:
 		v := new(PrivacyScreen)
 		v.decode(&d)

@@ -51,6 +51,8 @@ A game turning its camera hides the cursor, warps it back after every move and r
 
 Either end can make a session read-only by announcing it. The server never relies on the client to hold back: it ignores input, view sizes and clipboard writes, and refuses uploads. A read-only client in turn sends none of these, so it is safe against a server that predates the feature.
 
+A desktop portal lets its user share the screen without letting others control it, so input would be lost in silence. The server says so to clients that ask, and types nothing there. That is what the system does and not the server's choice, so the session is not read-only.
+
 ## Displays
 
 A server sends its display list to clients that ask for it, and again when it changes. The controlling session, a sole viewer or the host may switch the one shown. Several viewers without a controller cannot, so none overrides another. Sessions start on the primary display, since the one shown last may be gone.

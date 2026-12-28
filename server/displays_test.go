@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,6 +117,93 @@ func deskFixture(t *testing.T) (*fixture, *desk, *client.Session, chan client.Di
 	t.Cleanup(func() { s.Close() })
 	return f, d, s, lists
 }
+
+// A client hears what has no effect as its session starts and as that changes.
+func TestLimits(t *testing.T) {
+	f, d := newFixture(), newDesk()
+	gate := &gatedInjector{Injector: f.injector}
+	fixed := &fixedDesk{desk: d}
+	f.server = server.New(server.Config{Capturer: f.capture, Encoders: f.encoders, Injector: gate, Display: fixed, Displays: d})
+	heard := make(chan client.Limits, 8)
+	connect := func() *client.Session {
+		s, err := client.Connect(f.serve(), client.Config{
+			Decoders: f.decoders, Presenter: f.present, Width: 1014, Height: 1882, Scale: 2,
+			OnLimits: func(l client.Limits) { heard <- l },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	want := func(l client.Limits) {
+		t.Helper()
+		if got := receive(t, heard); got != l {
+			t.Errorf("the client heard %+v, want %+v", got, l)
+		}
+	}
+	s := connect()
+	noFollow(t, d) // until the user answers
+	if s.Limits() != (client.Limits{}) || len(heard) != 0 {
+		t.Errorf("a session without limits heard %+v", s.Limits())
+	}
+	gate.watch(true)
+	if got := receive(t, d.follows); got != "a 1014x1882@2" {
+		t.Errorf("followed %s", got)
+	}
+	s.SelectDisplay(client.AllDisplays)
+	want(client.Limits{NoResize: true})
+	s.SelectDisplay("a")
+	want(client.Limits{})
+	receive(t, d.follows)
+
+	// Asked again as the capture starts over, the user lets no input in.
+	gate.watch(false)
+	want(client.Limits{NoInput: true, NoResize: true})
+	if modes, journal, _ := d.state(); modes["a"] != "2560x1440" || len(journal) != 0 {
+		t.Errorf("shared for viewing only, the display has %v, journaled %v, want its own mode back", modes, journal)
+	}
+	s.Resize(1880, 1000, 2)
+	noFollow(t, d)
+	s.Close()
+	receive(t, f.served)
+
+	// The next user is asked anew, whatever the last one said.
+	s = connect()
+	noFollow(t, d)
+	if got := s.Limits(); got != (client.Limits{}) {
+		t.Errorf("a session whose user has yet to answer heard %+v", got)
+	}
+	gate.watch(false)
+	want(client.Limits{NoInput: true, NoResize: true})
+	noFollow(t, d)
+	s.Close()
+	receive(t, f.served)
+
+	// A display with one mode.
+	fixed.fixed.Store(true)
+	s = connect()
+	want(client.Limits{NoResize: true})
+	gate.watch(false)
+	want(client.Limits{NoInput: true, NoResize: true})
+	if got := s.Limits(); got != (client.Limits{NoInput: true, NoResize: true}) {
+		t.Errorf("Limits = %+v", got)
+	}
+}
+
+type gatedInjector struct {
+	server.Injector
+	watch func(bool)
+}
+
+func (g *gatedInjector) WatchInput(f func(bool)) { g.watch = f }
+
+type fixedDesk struct {
+	*desk
+	fixed atomic.Bool
+}
+
+func (d *fixedDesk) Fixed(string) bool { return d.fixed.Load() }
 
 func noFollow(t *testing.T, d *desk) {
 	t.Helper()
@@ -406,4 +494,40 @@ func TestDisplayError(t *testing.T) {
 	if len(heard) != 0 {
 		t.Errorf("heard %q too", <-heard)
 	}
+}
+
+// A client that keeps the display from then on gets it back in its own mode
+// while the session goes on, and may have it follow again.
+func TestDisplayKeptInSession(t *testing.T) {
+	_, d, s, _ := deskFixture(t)
+	if got := receive(t, d.follows); got != "a 1280x800@2" {
+		t.Fatalf("followed %s", got)
+	}
+	if err := s.SetKeepDisplay(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Resize(800, 600, 1); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Resize = %v while the display is kept", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		modes, journal, _ := d.state()
+		if modes["a"] == "2560x1440" && len(journal) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the display has %v, journaled %v, want its own mode back", modes, journal)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.SelectDisplay("b")
+	noFollow(t, d)
+	if err := s.SetKeepDisplay(false); err != nil {
+		t.Fatal(err)
+	}
+	s.Resize(1000, 700, 2)
+	if got := receive(t, d.follows); got != "b 1000x700@2" {
+		t.Errorf("followed %s", got)
+	}
+	s.Close()
 }

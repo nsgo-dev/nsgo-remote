@@ -101,10 +101,27 @@ type Desktop struct {
 	// inputUnused leaves a session opened from now on without EIS until its
 	// first input.
 	inputUnused atomic.Bool
-	answerWait  time.Duration
+	// callWait, openWait and answerWait are probeTimeout and the constants of
+	// their names but in tests.
+	callWait, openWait, answerWait time.Duration
 
-	startMu   sync.Mutex
-	mu        sync.Mutex
+	// typing is held while a run of text is typed, so that a session that
+	// closes gives the user's input method back after it, not before.
+	typing sync.Mutex
+	// startMu is held while a session opens or closes, and guards lost, how
+	// many of lostCtx's sessions lost their streams in a row.
+	startMu sync.Mutex
+	lost    int
+	lostCtx context.Context
+
+	mu sync.Mutex
+	// unreleased counts the sessions acquired whose release has not ended,
+	// and released is closed and replaced as one does.
+	unreleased int
+	released   chan struct{}
+	// watch hears whether the user lets input in.
+	watch func(allowed bool)
+
 	cur       *session
 	changed   chan struct{}
 	inj       server.ReleaseInjector
@@ -128,7 +145,8 @@ func New(tokenPath string) (*Desktop, error) {
 }
 
 func newDesktop(tokenPath string, dial func() (*dbus.Conn, error)) *Desktop {
-	return &Desktop{tokenPath: tokenPath, dial: dial, changed: make(chan struct{}), answerWait: answerWait,
+	return &Desktop{tokenPath: tokenPath, dial: dial, changed: make(chan struct{}), released: make(chan struct{}),
+		callWait: probeTimeout, openWait: openWait, answerWait: answerWait,
 		typist: ibus.NewDial(func() (*dbus.Conn, error) { return nil, errors.New("portal: no IBus") })}
 }
 
@@ -293,21 +311,83 @@ func (d *Desktop) acquire(ctx context.Context) (*session, error) {
 		return nil, err
 	}
 	d.set(s)
+	d.mu.Lock()
+	d.unreleased++
+	d.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		d.startMu.Lock()
-		defer d.startMu.Unlock()
 		d.release(s)
+		d.startMu.Unlock()
+		d.mu.Lock()
+		d.unreleased--
+		close(d.released)
+		d.released = make(chan struct{})
+		d.mu.Unlock()
 	}()
 	return s, nil
 }
 
-// restart releases s so the next acquire opens a fresh portal session, as
-// needed when Mutter destroys its PipeWire stream on a monitor mode change.
-func (d *Desktop) restart(s *session) {
+// settle waits until every session is released, once their contexts are done,
+// or until ctx is.
+func (d *Desktop) settle(ctx context.Context) error {
+	for {
+		d.mu.Lock()
+		n, released := d.unreleased, d.released
+		d.mu.Unlock()
+		if n == 0 {
+			return nil
+		}
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return errors.New("portal: the desktop did not let go of the session in time")
+		}
+	}
+}
+
+// WatchInput has f, in place of the last one, hear whether the user lets input
+// in, as each session's first picture comes and not before: a display that f
+// has change its mode takes the stream from a session that still opens it.
+func (d *Desktop) WatchInput(f func(allowed bool)) {
+	d.mu.Lock()
+	d.watch = f
+	d.mu.Unlock()
+}
+
+func (d *Desktop) allowInput(allowed bool) {
+	d.mu.Lock()
+	f := d.watch
+	d.mu.Unlock()
+	if f != nil {
+		f(allowed)
+	}
+}
+
+// restart releases s, whose stream was lost with why, so that the next acquire
+// opens a fresh portal session, as needed when Mutter destroys its PipeWire
+// stream on a monitor mode change. It fails once too many are lost in a row.
+func (d *Desktop) restart(s *session, why error) error {
+	s.mu.Lock()
+	pictured := s.pictured
+	s.mu.Unlock()
 	d.startMu.Lock()
-	defer d.startMu.Unlock()
 	d.release(s)
+	if s.ctx != d.lostCtx || pictured {
+		d.lostCtx, d.lost = s.ctx, 0
+	}
+	d.lost++
+	n := d.lost
+	d.startMu.Unlock()
+	if n > maxRestarts {
+		return fmt.Errorf("portal: the desktop sends no picture: %w", why)
+	}
+	select {
+	case <-time.After(time.Duration(n-1) * restartPause):
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
 }
 
 // release lets go of the input s holds and closes it, unless it closed.
@@ -322,8 +402,10 @@ func (d *Desktop) release(s *session) {
 	if inj != nil {
 		inj.ReleaseAll()
 	}
-	d.typist.Release()
 	d.set(nil)
+	d.typing.Lock()
+	d.typist.Release()
+	d.typing.Unlock()
 	s.close()
 }
 
@@ -413,6 +495,10 @@ func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session,
 	if t, ok := value(res, "restore_token").(string); ok && t != "" {
 		d.saveRestoreToken(t)
 	}
+	// GNOME starts a session the user shares without remote interaction as
+	// one with no devices.
+	devs, known := value(res, "devices").(uint32)
+	s.viewOnly = known && devs&(devicesKeyboard|devicesPointer) == 0
 	first, _ := streams[0].([]any)
 	if len(first) != 2 {
 		return nil, errors.New("portal: the portal described its stream wrongly")
@@ -434,7 +520,9 @@ func (d *Desktop) startSession(ctx context.Context, restore string) (_ *session,
 		s.connectInput(ctx)
 	}
 
-	reply, err := s.call(ctx, objectPath, screenCast, "OpenPipeWireRemote", "oa{sv}", s.handle, map[string]any{})
+	octx, cancel := context.WithTimeoutCause(ctx, d.openWait, errNoAnswer)
+	defer cancel()
+	reply, err := s.call(octx, objectPath, screenCast, "OpenPipeWireRemote", "oa{sv}", s.handle, map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("portal: opening PipeWire: %w", err)
 	}

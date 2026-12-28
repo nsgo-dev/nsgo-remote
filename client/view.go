@@ -17,8 +17,22 @@ const resizeSettleDelay = 250 * time.Millisecond
 // reports, scaled to the protocol's 120ths of a notch.
 const wheelNotchPoints = 100.0
 
-// maxZoom is how far a pinch zooms the picture in.
+// maxZoom is how far a pinch zooms the picture in, or twice as far as it
+// opens where that is more.
 const maxZoom = 5.0
+
+const (
+	// fillUnder is the part of the view that a fitted picture covers less of
+	// where View.Fill opens it larger.
+	fillUnder = 0.75
+	// tapMargin is how far, in points, the place last tapped stays from the
+	// edges of what View.Covered leaves of the view.
+	tapMargin = 48.0
+	// leap is how far, in points, the picture moves at once before it is seen
+	// to go there, in leapTime.
+	leap     = 40.0
+	leapTime = 250 * time.Millisecond
+)
 
 // Hooks for measuring the picture's cost in tests: drawnHook, when set,
 // hears each new picture handed to the platform to draw, and noGPU draws
@@ -38,7 +52,7 @@ var (
 // drag holds the left button, two fingers scroll and a pinch zooms the
 // picture, which a pinch back out restores; OneFingerScrolls and Trackpad
 // change what one finger does. A new view size restores it too where the
-// server's display may follow it; in a session with Config.KeepDisplay or one
+// server's display may follow it; in a session that keeps the display or one
 // that cannot control, the picture stays, and so do its size and the point in
 // the view's middle, as a keyboard opens or a phone turns. When the
 // server hides its cursor after a press, as a game turning its camera does,
@@ -50,18 +64,46 @@ type View struct {
 	// by requesting a correspondingly smaller or larger server resolution.
 	// Values <= 0 or nil default to 1.
 	PictureScale func() float64
+	// DisplaySize, when set, names the size the server's display is asked for
+	// from the view's, in points, in place of PictureScale: such as twice as
+	// many pixels as the points the desktop is to have, at a scale of 2,
+	// whatever the device's own. A size without a width or height leaves it to
+	// PictureScale.
+	DisplaySize func(view core.Size) DisplaySize
 	// InvertScroll, when set and returning true, negates mouse wheel deltas
 	// sent to the server.
 	InvertScroll func() bool
-	// OneFingerScrolls, when set and returning true, makes a one-finger drag
-	// scroll, or move a zoomed picture, rather than hold the left button,
-	// and a finger held still right-click.
+	// DisplayFollows, when set, says in place of the session's KeepDisplay
+	// whether the server's display follows the view, by PictureScale. It may
+	// change while the session lasts: the display then gets its own mode back,
+	// or follows, at once.
+	DisplayFollows func() bool
+	// Covered, when set, is how much of the view's bottom something covers,
+	// such as a software keyboard and the bar over it. What it covers changes
+	// neither the size the server's display follows nor the picture's: the
+	// picture only moves, to keep the place last tapped in sight above, and
+	// back as the cover goes. A view that is made smaller instead has a new
+	// size.
+	Covered func() core.Points
+	// Fill, when set and returning true, opens a picture whose shape would
+	// leave much of the view empty, as a monitor's does on a phone held
+	// upright, as large as fills the view, to be moved about. A pinch in still
+	// shows all of it.
+	Fill func() bool
+	// OneFingerScrolls, when set and returning true, makes touches act as on
+	// a phone rather than hold the left button: one finger scrolls, and moves
+	// a picture larger than the view first, each way until its edge; two
+	// always scroll; and what a flick moves goes on by itself. A finger that
+	// held still, felt as a buzz, drags with the left button as it moves,
+	// bringing in the rest of a larger picture at the view's edges, and
+	// right-clicks as it lifts.
 	OneFingerScrolls func() bool
 	// Trackpad, when set and returning true, makes the view a trackpad for
 	// fingers, whatever OneFingerScrolls says: one moves the server's pointer
 	// from where it is, a tap clicks there, one that first held still drags,
-	// and two scroll or right-click there. A zoomed picture follows the
-	// pointer.
+	// and two scroll, on by themselves after a flick, or right-click there. A
+	// zoomed picture follows the pointer. It may change at any time; a gesture
+	// ends as it began.
 	Trackpad func() bool
 	// ReadOnly, when set and returning true, puts the view in read-only mode,
 	// suppressing input, file drops, pointer lock, local cursor hiding, and
@@ -133,7 +175,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 	pad := core.NewSignal(cx, padPointer{})
 	// zoom is how far a pinch zoomed the picture in, in the view of that
 	// time; zoomNow is what it is in the view of now.
-	zoom := core.NewSignal(cx, zoomed{scale: 1})
+	zoom := core.NewSignal(cx, zoomed{})
+	cover := core.NewSignal(cx, covering{})
+	// slip is how far the picture is still from where it goes.
+	slip := core.NewSignal(cx, core.Point{})
 	var ref core.Ref
 
 	var (
@@ -151,12 +196,16 @@ func (v View) Render(cx *core.Scope) core.Node {
 		unlockRel    func()
 		frameTime    time.Time
 		padMoved     time.Time
+		tapped       *picturePoint
+		slide        slipping
+		touches      *touchGestures
 	)
 
-	var lastW, lastH int
-	var lastScale float64
+	var lastAsk DisplaySize
 	if s != nil {
-		lastW, lastH, lastScale = s.cfg.Width, s.cfg.Height, s.cfg.Scale
+		if s.sendsSize() {
+			lastAsk = DisplaySize{s.cfg.Width, s.cfg.Height, s.cfg.Scale}
+		}
 		if s.HasAudio() {
 			playAudio(cx, s)
 		}
@@ -234,19 +283,89 @@ func (v View) Render(cx *core.Scope) core.Node {
 		return p.X, p.Y
 	}
 
-	zoomNow := func() zoomed {
-		pw, ph := picSize(false)
-		return zoom.GetUntracked().in(box.GetUntracked(), pw, ph)
+	// openedAt is how the picture opens in the view.
+	openedAt := func(box core.Size) zoomed {
+		pw, ph := picSize(true)
+		return opened(box, pw, ph, v.Fill != nil && v.Fill())
 	}
 
-	// placed is where the picture is in the view.
+	// zoomTracked is what the picture is zoomed to in the view of now.
+	zoomTracked := func() zoomed {
+		b := box.Get()
+		z := zoom.Get()
+		if c := cover.Get(); c.moved {
+			z = c.zoom
+		}
+		if z.scale == 0 {
+			return openedAt(b)
+		}
+		pw, ph := picSize(true)
+		return z.in(b, pw, ph)
+	}
+	zoomNow := func() zoomed { return core.Untracked(cx, zoomTracked) }
+
+	// room is the part of the view nothing covers.
+	room := func() core.Size {
+		b := box.Get()
+		if c := cover.Get(); c.points > 0 {
+			b.Height = max(b.Height-c.points, 1)
+		}
+		return b
+	}
+
+	// goal is where the picture goes in the view, and placed where it is.
+	goal := func() core.Bounds {
+		pw, ph := picSize(true)
+		b, r, c := box.Get(), room(), cover.Get()
+		if c.points <= 0 || c.moved {
+			return placeRect(b, r, pw, ph, zoomTracked())
+		}
+		return liftOver(placeRect(b, b, pw, ph, zoomTracked()), b, r, c.tapped)
+	}
+	placedTracked := func() core.Bounds {
+		b, d := goal(), slip.Get()
+		b.Origin.X += d.X
+		b.Origin.Y += d.Y
+		return b
+	}
 	placed := func(tracked bool) core.Bounds {
 		if tracked {
-			pw, ph := picSize(true)
-			return placeRect(box.Get(), pw, ph, zoom.Get().in(box.Get(), pw, ph))
+			return placedTracked()
 		}
-		pw, ph := picSize(false)
-		return placeRect(box.GetUntracked(), pw, ph, zoomNow())
+		return core.Untracked(cx, placedTracked)
+	}
+
+	// setZoom zooms the picture, while something covers the view only until
+	// it goes unless the user did.
+	setZoom := func(z zoomed) {
+		if c := cover.GetUntracked(); c.points > 0 {
+			c.moved, c.zoom = true, z
+			cover.Set(c)
+			return
+		}
+		zoom.Set(z)
+	}
+	resetZoom := func() {
+		zoom.Set(zoomed{})
+		if c := cover.GetUntracked(); c.moved {
+			c.moved = false
+			cover.Set(c)
+		}
+	}
+
+	// slipping has the picture seen to go from where it is to where change
+	// puts it.
+	slipTo := func(d time.Duration, change func()) {
+		from := placed(false)
+		change()
+		to := core.Untracked(cx, goal)
+		if from.Size != to.Size || from.Size.Width <= 0 {
+			slide = slipping{}
+			slip.Set(core.Point{})
+			return
+		}
+		slide = slipping{from: core.Point{X: from.Origin.X - to.Origin.X, Y: from.Origin.Y - to.Origin.Y}, length: d}
+		slip.Set(slide.from)
 	}
 
 	sendPointer := func(pos core.Point) {
@@ -265,6 +384,14 @@ func (v View) Render(cx *core.Scope) core.Node {
 			return
 		}
 		lastPX, lastPY, hasLastPos = px, py, true
+		if buttons != 0 {
+			tapped = &picturePoint{float64(px) / float64(pw), float64(py) / float64(ph)}
+		}
+		if v.Trackpad != nil {
+			// A trackpad goes on from here.
+			pad.Set(padPointer{active: true, x: float64(px), y: float64(py)})
+			padMoved = frameTime
+		}
 		_ = s.Pointer(px, py, buttons)
 	}
 
@@ -282,23 +409,49 @@ func (v View) Render(cx *core.Scope) core.Node {
 	padSend := func(p padPointer) {
 		pad.Set(p)
 		lastPX, lastPY, hasLastPos = int(p.x), int(p.y), true
+		if pw, ph := picSize(false); buttons != 0 && pw > 0 && ph > 0 {
+			tapped = &picturePoint{p.x / float64(pw), p.y / float64(ph)}
+		}
 		_ = s.Pointer(lastPX, lastPY, buttons)
 	}
 
 	padSlide := func(dx, dy float64) {
 		pw, ph := picSize(false)
-		pic := placed(false)
+		pic := core.Untracked(cx, goal)
 		if s == nil || pw <= 0 || ph <= 0 || pic.Size.Width <= 0 || pic.Size.Height <= 0 {
 			return
 		}
 		p := padAt()
 		p.x = min(max(p.x+dx/float64(pic.Size.Width)*float64(pw), 0), float64(pw-1))
 		p.y = min(max(p.y+dy/float64(pic.Size.Height)*float64(ph), 0), float64(ph-1))
-		if z := zoomNow(); z.scale > 1 {
-			z.origin = keepInView(z.box, pic, padPoint(pic, pw, ph, p))
-			zoom.Set(z)
+		if r := core.Untracked(cx, room); larger(pic, r) {
+			z := zoomNow()
+			z.origin = keepInView(r, pic, padPoint(pic, pw, ph, p))
+			if to := z.origin; dist(to, pic.Origin) > leap {
+				slipTo(leapTime, func() { setZoom(z) })
+			} else if to != pic.Origin {
+				setZoom(z)
+			}
 		}
 		padSend(p)
+	}
+
+	// padStart brings the pointer to the middle of what the view shows as it
+	// becomes a trackpad, unless it is in sight.
+	padStart := func() {
+		pw, ph := picSize(false)
+		if s == nil || pw <= 0 || ph <= 0 || isReadOnly(false) {
+			return
+		}
+		pic, r := core.Untracked(cx, goal), core.Untracked(cx, room)
+		p := padAt()
+		if at := padPoint(pic, pw, ph, p); at.X >= 0 && at.Y >= 0 && at.X < r.Width && at.Y < r.Height {
+			return
+		}
+		if x, y, ok := mapPointer(core.Point{X: r.Width / 2, Y: r.Height / 2}, pic, pw, ph); ok {
+			p.x, p.y = float64(x), float64(y)
+			padSend(p)
+		}
 	}
 
 	syncModifiers := func(mods core.Modifiers, skipUsage uint16) {
@@ -418,6 +571,10 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			frameTime = t
 			tick(t)
+			touches.frame(t)
+			if slip.GetUntracked() != (core.Point{}) {
+				slip.Set(slide.at(t))
+			}
 			stopFrame = cx.RequestAnimationFrame(loop)
 		}
 		stopFrame = cx.RequestAnimationFrame(loop)
@@ -428,6 +585,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 			hasBox       bool
 			hasZoomBox   bool
 			lastPicScale float64
+			lastWant     DisplaySize
 		)
 		cx.Effect(func() {
 			sz := box.Get()
@@ -446,13 +604,23 @@ func (v View) Render(cx *core.Scope) core.Node {
 				}
 			}
 			ro := isReadOnly(false)
+			switched := false
+			if v.DisplayFollows != nil {
+				if keep := !v.DisplayFollows(); !ro && keep != s.keepsDisplay() {
+					switched = s.SetKeepDisplay(keep) == nil
+				}
+			}
+			if switched {
+				lastAsk = DisplaySize{}
+				resetZoom()
+			}
 			// The display follows the view to another picture; otherwise the
 			// picture stays, and zoomNow what was zoomed to.
 			follows := s.sendsSize()
 			if sz.Width > 0 && sz.Height > 0 && (!hasZoomBox || sz != lastZoomBox) {
 				lastZoomBox, hasZoomBox = sz, true
 				if follows {
-					zoom.Set(zoomed{scale: 1})
+					resetZoom()
 				}
 			}
 			if ro || !follows {
@@ -464,41 +632,40 @@ func (v View) Render(cx *core.Scope) core.Node {
 			}
 			pixelRatio := float64(cx.Env().PixelRatio())
 			picScale := effectivePictureScale(v.PictureScale)
-			w, h, scale := requestedViewSize(sz, pixelRatio, picScale)
-			if w <= 0 || h <= 0 {
+			want := askedSize(sz, pixelRatio, v.PictureScale, v.DisplaySize)
+			if want.Width <= 0 || want.Height <= 0 {
 				return
 			}
 			boxChanged := !hasBox || sz != lastBox
-			picScaleChanged := hasBox && picScale != lastPicScale
-			lastBox, hasBox, lastPicScale = sz, true, picScale
+			askChanged := hasBox && (picScale != lastPicScale || v.DisplaySize != nil && want != lastWant)
+			lastBox, hasBox, lastPicScale, lastWant = sz, true, picScale, want
 
-			zoom.Set(zoomed{scale: 1})
 			if stopResize != nil {
 				stopResize()
 				stopResize = nil
 			}
-			if w == lastW && h == lastH && scale == lastScale {
+			if want == lastAsk {
 				return
 			}
-			if picScaleChanged && !boxChanged {
+			resetZoom()
+			if switched || askChanged && !boxChanged {
 				if stopped || isReadOnly(false) {
 					return
 				}
-				lastW, lastH, lastScale = w, h, scale
-				_ = s.Resize(w, h, scale)
+				lastAsk = want
+				_ = s.ResizeDisplay(want)
 				return
 			}
-			targetW, targetH, targetScale := w, h, scale
 			stopResize = cx.AfterFunc(resizeSettleDelay, func() {
 				stopResize = nil
 				if stopped || isReadOnly(false) {
 					return
 				}
-				if targetW == lastW && targetH == lastH && targetScale == lastScale {
+				if want == lastAsk {
 					return
 				}
-				lastW, lastH, lastScale = targetW, targetH, targetScale
-				_ = s.Resize(targetW, targetH, targetScale)
+				lastAsk = want
+				_ = s.ResizeDisplay(want)
 			})
 		})
 	}
@@ -520,7 +687,7 @@ func (v View) Render(cx *core.Scope) core.Node {
 		frame.Set(frameRef{})
 	})
 
-	touches := newTouchGestures(touchActions{
+	touches = newTouchGestures(touchActions{
 		pointer: func(at core.Point, b Buttons) {
 			if isReadOnly(false) {
 				return
@@ -539,22 +706,40 @@ func (v View) Render(cx *core.Scope) core.Node {
 		zoom: func(scale float64, from, to core.Point) {
 			if pinchFrom.scale == 0 {
 				pinchFrom = zoomNow()
-				pinchFrom.origin = placed(false).Origin
+				pinchFrom.origin = core.Untracked(cx, goal).Origin
 			}
-			zoom.Set(pinchZoom(pinchFrom, scale, from, to))
+			most := max(maxZoom, 2*core.Untracked(cx, func() zoomed { return openedAt(pinchFrom.box) }).scale)
+			setZoom(pinchZoom(pinchFrom, scale, most, from, to))
 		},
 		zoomEnd: func() {
 			pinchFrom = zoomed{}
 			if z := zoomNow(); z.scale > 1 {
 				// Keep the picture where the view shows it.
-				z.origin = placed(false).Origin
-				zoom.Set(z)
+				z.origin = core.Untracked(cx, goal).Origin
+				setZoom(z)
 			}
 		},
-		oneScrolls: func() bool { return v.OneFingerScrolls != nil && core.Untracked(cx, v.OneFingerScrolls) },
-		zoomedIn:   func() bool { return zoomNow().scale > 1 },
-		onPad: func() bool {
-			return v.Trackpad != nil && core.Untracked(cx, v.Trackpad) && !isReadOnly(false)
+		move: func(dx, dy float64, try bool) (restX, restY float64) {
+			pic, r := core.Untracked(cx, goal), core.Untracked(cx, room)
+			var to core.Point
+			to.X, restX = moveIn(pic.Origin.X, pic.Size.Width, r.Width, dx)
+			to.Y, restY = moveIn(pic.Origin.Y, pic.Size.Height, r.Height, dy)
+			if !try && to != pic.Origin {
+				z := zoomNow()
+				z.origin = to
+				setZoom(z)
+			}
+			return restX, restY
+		},
+		room: func() core.Size { return core.Untracked(cx, room) },
+		mode: func() touchMode {
+			switch {
+			case v.Trackpad != nil && core.Untracked(cx, v.Trackpad) && !isReadOnly(false):
+				return modePad
+			case v.OneFingerScrolls != nil && core.Untracked(cx, v.OneFingerScrolls):
+				return modeScroll
+			}
+			return modeDrag
 		},
 		slide: padSlide,
 		here: func(b Buttons) {
@@ -566,6 +751,41 @@ func (v View) Render(cx *core.Scope) core.Node {
 		buzz:  func() { cx.PlayHaptic(core.HapticMedium) },
 		after: cx.AfterFunc,
 	})
+	if v.Trackpad != nil {
+		was, first := false, true
+		cx.Effect(func() {
+			on := v.Trackpad()
+			cx.Untrack(func() {
+				touches.stopGlide()
+				if on && !was && !first {
+					padStart()
+				}
+			})
+			was, first = on, false
+		})
+	}
+	if v.Covered != nil {
+		cx.Effect(func() {
+			points := max(v.Covered(), 0)
+			cx.Untrack(func() {
+				c := cover.GetUntracked()
+				if points == c.points {
+					return
+				}
+				slipTo(cx.Env().KeyboardDuration(), func() {
+					if points == 0 {
+						cover.Set(covering{})
+						if c.moved {
+							zoom.Set(c.zoom)
+						}
+						return
+					}
+					c.points, c.tapped = points, tapped
+					cover.Set(c)
+				})
+			})
+		})
+	}
 
 	baseStyle := v.Style
 	if baseStyle.Overflow == 0 {
@@ -883,6 +1103,18 @@ func requestedViewSize(sz core.Size, pixelRatio, picScale float64) (w, h int, sc
 	return w, h, pixelRatio
 }
 
+// askedSize is what a view of sz points asks the server's display for: what
+// named says, else its own pixels by picScale.
+func askedSize(sz core.Size, pixelRatio float64, picScale func() float64, named func(core.Size) DisplaySize) DisplaySize {
+	if named != nil && sz.Width > 0 && sz.Height > 0 {
+		if d := named(sz); d.Width > 0 && d.Height > 0 {
+			return d
+		}
+	}
+	w, h, scale := requestedViewSize(sz, pixelRatio, effectivePictureScale(picScale))
+	return DisplaySize{Width: w, Height: h, Scale: scale}
+}
+
 // fitRect fits a picture of picW×picH pixels into box preserving its aspect
 // ratio, centered with bars on the extra axis.
 func fitRect(box core.Size, picW, picH int) core.Bounds {
@@ -900,7 +1132,8 @@ func fitRect(box core.Size, picW, picH int) core.Bounds {
 }
 
 // zoomed is how far the picture is zoomed in, from the size that fits the
-// view, and where its top-left corner is in the view, whose size is box.
+// view, and where its top-left corner is in the view, whose size is box. The
+// zero one is as the picture opens.
 type zoomed struct {
 	scale  float64
 	origin core.Point
@@ -915,7 +1148,7 @@ func (z zoomed) in(box core.Size, picW, picH int) zoomed {
 	if z.scale <= 1 || z.box == box {
 		return zoomed{scale: z.scale, origin: z.origin, box: box}
 	}
-	was, fit := placeRect(z.box, picW, picH, z), fitRect(box, picW, picH)
+	was, fit := placeRect(z.box, z.box, picW, picH, z), fitRect(box, picW, picH)
 	if was.Size.Width <= 0 || fit.Size.Width <= 0 || was.Size.Width <= fit.Size.Width {
 		return zoomed{scale: 1, box: box}
 	}
@@ -925,15 +1158,107 @@ func (z zoomed) in(box core.Size, picW, picH int) zoomed {
 	}}
 }
 
-// placeRect places a picture of picW×picH pixels in box: fitted, or z.scale
-// times as large at z.origin, kept over the view where it is larger and
-// centered where it is not.
-func placeRect(box core.Size, picW, picH int, z zoomed) core.Bounds {
+// opened is how a picture of picW×picH pixels opens in box: fitted, or with
+// fill, where that leaves much of box empty, as large as fills it.
+func opened(box core.Size, picW, picH int, fill bool) zoomed {
+	z := zoomed{scale: 1, box: box}
+	fit := fitRect(box, picW, picH).Size
+	if !fill || fit.Width <= 0 || fit.Height <= 0 {
+		return z
+	}
+	x, y := float64(box.Width/fit.Width), float64(box.Height/fit.Height)
+	if x*y <= 1/fillUnder {
+		return z
+	}
+	z.scale = max(x, y)
+	z.origin = core.Point{
+		X: (box.Width - fit.Width*core.Points(z.scale)) / 2,
+		Y: (box.Height - fit.Height*core.Points(z.scale)) / 2,
+	}
+	return z
+}
+
+// covering is what covers the view's bottom: how much of it, the place last
+// tapped as it came, and, once the user moved the picture since, how it is
+// zoomed.
+type covering struct {
+	points core.Points
+	tapped *picturePoint
+	moved  bool
+	zoom   zoomed
+}
+
+// picturePoint is a place in the picture, as parts of its width and height.
+type picturePoint struct{ x, y float64 }
+
+// liftOver moves a picture placed at pic in box, of which only room is not
+// covered, by as little as brings tapped, or else what is in box's middle, in
+// sight. One that fits room is in its middle.
+func liftOver(pic core.Bounds, box, room core.Size, tapped *picturePoint) core.Bounds {
+	if pic.Size.Height <= room.Height {
+		pic.Origin.Y = (room.Height - pic.Size.Height) / 2
+		return pic
+	}
+	at := box.Height / 2
+	if tapped != nil {
+		at = pic.Origin.Y + pic.Size.Height*core.Points(tapped.y)
+	}
+	margin := min(tapMargin, room.Height/3)
+	y := pic.Origin.Y - max(at-(room.Height-margin), 0) + max(margin-at, 0)
+	pic.Origin.Y = min(max(y, room.Height-pic.Size.Height), 0)
+	return pic
+}
+
+// slipping is a picture's way from where it was shown to where it goes, by how
+// far that is, slowing down over length from the first frame.
+type slipping struct {
+	from   core.Point
+	start  time.Time
+	length time.Duration
+}
+
+func (p *slipping) at(now time.Time) core.Point {
+	if p.start.IsZero() {
+		p.start = now
+	}
+	left := 1 - float64(now.Sub(p.start))/float64(max(p.length, 1))
+	if left <= 0 {
+		return core.Point{}
+	}
+	k := core.Points(left * left * left)
+	return core.Point{X: p.from.X * k, Y: p.from.Y * k}
+}
+
+// larger reports whether a picture placed at pic has more to show than room
+// does.
+func larger(pic core.Bounds, room core.Size) bool {
+	return pic.Size.Width > room.Width || pic.Size.Height > room.Height
+}
+
+// moveIn moves a picture at o, of size along an axis, by d in a view of length,
+// no farther than its edges, and returns what of d is left.
+func moveIn(o, size, length core.Points, d float64) (to core.Points, rest float64) {
+	to = min(max(o+core.Points(d), length-size), 0)
+	moved := float64(to - o)
+	switch {
+	case size <= length || math.Abs(moved) < 0.01:
+		return o, d
+	case math.Abs(d-moved) < 0.01:
+		return to, 0
+	}
+	return to, d - moved
+}
+
+// placeRect places a picture of picW×picH pixels, z.scale times as large as
+// fits box, at z.origin in room, the part of box that shows it: kept over room
+// where it is larger and centered where it is not.
+func placeRect(box, room core.Size, picW, picH int, z zoomed) core.Bounds {
 	fit := fitRect(box, picW, picH)
-	if z.scale <= 1 || fit.Size.Width <= 0 {
+	if fit.Size.Width <= 0 {
 		return fit
 	}
-	w, h := fit.Size.Width*core.Points(z.scale), fit.Size.Height*core.Points(z.scale)
+	k := core.Points(max(z.scale, 1))
+	w, h := fit.Size.Width*k, fit.Size.Height*k
 	place := func(o, size, length core.Points) core.Points {
 		if size <= length {
 			return (length - size) / 2
@@ -941,16 +1266,16 @@ func placeRect(box core.Size, picW, picH int, z zoomed) core.Bounds {
 		return min(max(o, length-size), 0)
 	}
 	return core.Bounds{
-		Origin: core.Point{X: place(z.origin.X, w, box.Width), Y: place(z.origin.Y, h, box.Height)},
+		Origin: core.Point{X: place(z.origin.X, w, room.Width), Y: place(z.origin.Y, h, room.Height)},
 		Size:   core.Size{Width: w, Height: h},
 	}
 }
 
 // pinchZoom is the zoom a pinch of scale makes from start, keeping the
-// picture's point under from under to. A view that shrank may start past
-// maxZoom, which then goes no further.
-func pinchZoom(start zoomed, scale float64, from, to core.Point) zoomed {
-	z := min(max(start.scale*scale, 1), max(maxZoom, start.scale))
+// picture's point under from under to, up to most. A view that shrank may
+// start past it, and then goes no further.
+func pinchZoom(start zoomed, scale, most float64, from, to core.Point) zoomed {
+	z := min(max(start.scale*scale, 1), max(most, start.scale))
 	k := core.Points(z / start.scale)
 	return zoomed{scale: z, box: start.box, origin: core.Point{
 		X: to.X - (from.X-start.origin.X)*k,
