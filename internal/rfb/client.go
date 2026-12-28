@@ -16,13 +16,27 @@ import (
 	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
-// Frame is a BGRA snapshot of the remote RFB framebuffer.
+// Frame is a BGRA snapshot of the remote RFB framebuffer. Call Done once
+// Data is no longer read so the client can recycle its backing storage.
 type Frame struct {
 	Width  int
 	Height int
 	Stride int
 	Data   []byte
 	At     time.Time
+	client *Client
+}
+
+// Done returns the frame's pixel buffer to the client's pool when it was
+// created by a Client. Extra calls are a no-op.
+func (f *Frame) Done() {
+	if f != nil && f.client != nil {
+		c, b := f.client, f.Data
+		f.client = nil
+		if b != nil {
+			c.releaseFrameBuf(b)
+		}
+	}
 }
 
 const (
@@ -52,6 +66,7 @@ type Client struct {
 	mu          sync.Mutex
 	fbW, fbH    int
 	latestFrame *Frame
+	framePool   [][]byte
 	frameReady  chan struct{}
 	pendingCur  bool
 	curShape    *server.CursorShape
@@ -349,6 +364,30 @@ func (c *Client) setReadErr(err error) {
 	}
 }
 
+func (c *Client) acquireFrameBuf(size int) []byte {
+	c.mu.Lock()
+	for len(c.framePool) > 0 {
+		last := len(c.framePool) - 1
+		b := c.framePool[last]
+		c.framePool[last] = nil
+		c.framePool = c.framePool[:last]
+		if len(b) == size {
+			c.mu.Unlock()
+			return b
+		}
+	}
+	c.mu.Unlock()
+	return make([]byte, size)
+}
+
+func (c *Client) releaseFrameBuf(b []byte) {
+	c.mu.Lock()
+	if !c.closed && len(c.framePool) < 3 {
+		c.framePool = append(c.framePool, b)
+	}
+	c.mu.Unlock()
+}
+
 func (c *Client) pushFrame(fb *framebuffer) {
 	// Align to even pixel dimensions so downstream H.264/NV12 encoders accept
 	// every framebuffer size.
@@ -357,17 +396,32 @@ func (c *Client) pushFrame(fb *framebuffer) {
 		return
 	}
 	stride := w * 4
-	data := make([]byte, stride*h)
+	data := c.acquireFrameBuf(stride * h)
 	srcStride := fb.width * 4
-	for y := range h {
-		copy(data[y*stride:(y+1)*stride], fb.pix[y*srcStride:y*srcStride+stride])
+	if stride == srcStride {
+		copy(data, fb.pix[:h*stride])
+	} else {
+		for y := range h {
+			copy(data[y*stride:(y+1)*stride], fb.pix[y*srcStride:y*srcStride+stride])
+		}
 	}
-	f := &Frame{Width: w, Height: h, Stride: stride, Data: data, At: time.Now()}
+	f := &Frame{
+		Width:  w,
+		Height: h,
+		Stride: stride,
+		Data:   data,
+		At:     time.Now(),
+		client: c,
+	}
 
 	c.mu.Lock()
 	c.fbW, c.fbH = fb.width, fb.height
+	old := c.latestFrame
 	c.latestFrame = f
 	c.mu.Unlock()
+	if old != nil {
+		old.Done()
+	}
 	select {
 	case c.frameReady <- struct{}{}:
 	default:

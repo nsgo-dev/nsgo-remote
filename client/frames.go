@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/binary"
 	"image"
 	"image/draw"
 	"math"
@@ -82,11 +83,28 @@ func (fs *frameStore) pushNV12(planes *codec.Frame) {
 	fs.mu.Lock()
 	if !fs.nv12 {
 		fs.mu.Unlock()
-		fs.pushPicture(nv12ToRGBA(planes))
+		fs.pushNV12AsRGBA(planes)
 		return
 	}
 	fs.planes = planes
 	fs.planesSeq++
+	fs.mu.Unlock()
+}
+
+// pushNV12AsRGBA converts NV12 planes directly into a pooled RGBA buffer,
+// avoiding an intermediate RGBA allocation and full-frame copy.
+func (fs *frameStore) pushNV12AsRGBA(planes *codec.Frame) {
+	if planes == nil || planes.Width <= 0 || planes.Height <= 0 {
+		return
+	}
+	buf := fs.acquire(planes.Width, planes.Height)
+	nv12ToRGBAInto(buf.img, planes)
+
+	fs.mu.Lock()
+	if fs.pending != nil {
+		fs.free = append(fs.free, fs.pending)
+	}
+	fs.pending = buf
 	fs.mu.Unlock()
 }
 
@@ -130,7 +148,7 @@ func (fs *frameStore) setNV12(on bool) bool {
 	fs.planes = nil
 	fs.mu.Unlock()
 	if planes != nil {
-		fs.pushPicture(nv12ToRGBA(planes))
+		fs.pushNV12AsRGBA(planes)
 	}
 	return false
 }
@@ -369,10 +387,17 @@ func clampUint8(v int32) uint8 {
 // nv12ToRGBA converts planes to RGBA through streamMatrix, for the picture
 // a View falling back from the GPU shows until the next one.
 func nv12ToRGBA(f *codec.Frame) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, f.Width, f.Height))
+	nv12ToRGBAInto(img, f)
+	return img
+}
+
+// nv12ToRGBAInto converts planes into dst through streamMatrix without
+// allocating a new image.
+func nv12ToRGBAInto(img *image.RGBA, f *codec.Frame) {
 	w, h := f.Width, f.Height
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	if w <= 0 || h <= 0 {
-		return img
+		return
 	}
 	evenW, evenH := w&^1, h&^1
 	for y := 0; y < evenH; y += 2 {
@@ -383,6 +408,11 @@ func nv12ToRGBA(f *codec.Frame) *image.RGBA {
 		drow1 := img.Pix[(y+1)*img.Stride : (y+1)*img.Stride+w*4]
 		_ = drow0[w*4-1]
 		_ = drow1[w*4-1]
+		if evenW > 0 {
+			_ = yrow0[evenW-1]
+			_ = yrow1[evenW-1]
+			_ = uvrow[evenW-1]
+		}
 		for x := 0; x < evenW; x += 2 {
 			u, v := uvrow[x], uvrow[x+1]
 			rv := streamRVTab[v]
@@ -438,6 +468,7 @@ func nv12ToRGBA(f *codec.Frame) *image.RGBA {
 		yrow := f.Data[evenH*f.Stride : evenH*f.Stride+w]
 		uvrow := f.UV[(evenH/2)*f.UVStride:]
 		drow := img.Pix[evenH*img.Stride : evenH*img.Stride+w*4]
+		_ = drow[w*4-1]
 		for x := 0; x < w; x++ {
 			uv := x &^ 1
 			u, v := uvrow[uv], uvrow[uv+1]
@@ -449,7 +480,6 @@ func nv12ToRGBA(f *codec.Frame) *image.RGBA {
 			drow[o+3] = 255
 		}
 	}
-	return img
 }
 
 // rgbaToNV12 converts an opaque picture to limited-range BT.709 planes, for
@@ -470,6 +500,9 @@ func rgbaToNV12(img *image.RGBA) *codec.Frame {
 		uvrow := f.UV[(y/2)*f.UVStride : (y/2)*f.UVStride+cw*2]
 		_ = srow0[w*4-1]
 		_ = srow1[w*4-1]
+		_ = yrow0[w-1]
+		_ = yrow1[w-1]
+		_ = uvrow[cw*2-1]
 		for x := 0; x < evenW; x += 2 {
 			o := x * 4
 			r00, g00, b00 := int32(srow0[o]), int32(srow0[o+1]), int32(srow0[o+2])
@@ -490,8 +523,10 @@ func rgbaToNV12(img *image.RGBA) *codec.Frame {
 		}
 		if evenW < w {
 			o := evenW * 4
-			r00, g00, b00 := int32(srow0[o]), int32(srow0[o+1]), int32(srow0[o+2])
-			r01, g01, b01 := int32(srow1[o]), int32(srow1[o+1]), int32(srow1[o+2])
+			p00 := binary.LittleEndian.Uint32(srow0[o:])
+			p01 := binary.LittleEndian.Uint32(srow1[o:])
+			r00, g00, b00 := int32(p00&0xFF), int32((p00>>8)&0xFF), int32((p00>>16)&0xFF)
+			r01, g01, b01 := int32(p01&0xFF), int32((p01>>8)&0xFF), int32((p01>>16)&0xFF)
 			yrow0[evenW] = byte((11966*r00+40255*g00+4064*b00+32768)>>16 + 16)
 			yrow1[evenW] = byte((11966*r01+40255*g01+4064*b01+32768)>>16 + 16)
 			sr := (r00 + r01) << 1
@@ -547,18 +582,20 @@ func premultiplyCursor(s CursorShape) *image.RGBA {
 	n := s.Width * s.Height * 4
 	src := s.Pixels[:n]
 	dst := img.Pix[:n]
+	_ = src[n-1]
+	_ = dst[n-1]
 	for i := 0; i < n; i += 4 {
-		a := uint16(src[i+3])
+		a := uint32(src[i+3])
 		switch a {
 		case 0:
-			dst[i], dst[i+1], dst[i+2], dst[i+3] = 0, 0, 0, 0
+			// dst is already zero-initialized.
 		case 255:
-			dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i], src[i+1], src[i+2], 255
+			binary.LittleEndian.PutUint32(dst[i:], binary.LittleEndian.Uint32(src[i:]))
 		default:
-			dst[i] = byte((uint16(src[i])*a + 127) / 255)
-			dst[i+1] = byte((uint16(src[i+1])*a + 127) / 255)
-			dst[i+2] = byte((uint16(src[i+2])*a + 127) / 255)
-			dst[i+3] = byte(a)
+			r := ((uint32(src[i])*a + 128) * 257) >> 16
+			g := ((uint32(src[i+1])*a + 128) * 257) >> 16
+			b := ((uint32(src[i+2])*a + 128) * 257) >> 16
+			binary.LittleEndian.PutUint32(dst[i:], r|g<<8|b<<16|a<<24)
 		}
 	}
 	return img

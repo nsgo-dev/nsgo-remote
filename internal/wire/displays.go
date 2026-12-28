@@ -42,16 +42,6 @@ type SelectDisplay struct{ ID string }
 func (*DisplayList) Type() Type   { return TypeDisplayList }
 func (*SelectDisplay) Type() Type { return TypeSelectDisplay }
 
-func newDisplayMessage(t Type) Message {
-	switch t {
-	case TypeDisplayList:
-		return new(DisplayList)
-	case TypeSelectDisplay:
-		return new(SelectDisplay)
-	}
-	return nil
-}
-
 func (m *DisplayList) appendTo(b []byte) []byte {
 	b = binary.AppendUvarint(b, uint64(len(m.Displays)))
 	for _, d := range m.Displays {

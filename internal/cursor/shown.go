@@ -28,6 +28,11 @@ type Shown struct {
 	shown string
 	one   server.Cursor
 	all   *merged
+
+	watchParent  context.Context
+	watchChanged <-chan struct{}
+	watchCtx     context.Context
+	watchCancel  context.CancelFunc
 }
 
 var _ server.AuthAware = (*Shown)(nil)
@@ -80,6 +85,36 @@ func (c *Shown) opened(id string, lead bool) (server.Cursor, error) {
 	return cur, nil
 }
 
+func (c *Shown) watchContext(ctx context.Context, changed <-chan struct{}) context.Context {
+	if c.watchCtx != nil && c.watchParent == ctx && c.watchChanged == changed && c.watchCtx.Err() == nil {
+		return c.watchCtx
+	}
+	c.stopWatch()
+	next, cancel := context.WithCancel(ctx)
+	c.watchParent = ctx
+	c.watchChanged = changed
+	c.watchCtx = next
+	c.watchCancel = cancel
+	go func() {
+		select {
+		case <-changed:
+			cancel()
+		case <-next.Done():
+		}
+	}()
+	return next
+}
+
+func (c *Shown) stopWatch() {
+	if c.watchCancel != nil {
+		c.watchCancel()
+		c.watchCancel = nil
+		c.watchCtx = nil
+		c.watchParent = nil
+		c.watchChanged = nil
+	}
+}
+
 // Next returns the cursor's state once it changes, or when ctx is done,
 // when it stops every cursor. The first state after the selection changes
 // carries the shape.
@@ -93,14 +128,7 @@ func (c *Shown) Next(ctx context.Context) (server.CursorState, error) {
 				return server.CursorState{}, err
 			}
 		}
-		next, cancel := context.WithCancel(ctx)
-		go func() {
-			select {
-			case <-changed:
-				cancel()
-			case <-next.Done():
-			}
-		}()
+		next := c.watchContext(ctx, changed)
 		var st server.CursorState
 		var err error
 		if c.one != nil {
@@ -108,7 +136,6 @@ func (c *Shown) Next(ctx context.Context) (server.CursorState, error) {
 		} else {
 			st, err = c.all.next(next, c.sel)
 		}
-		cancel()
 		if err == nil {
 			return st, nil
 		}
@@ -154,6 +181,7 @@ func (c *Shown) start() error {
 }
 
 func (c *Shown) close() {
+	c.stopWatch()
 	c.mu.Lock()
 	one, all := c.one, c.all
 	c.one, c.all = nil, nil

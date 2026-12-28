@@ -559,7 +559,7 @@ func (c *macCapturer) nextLocked(ctx context.Context) (f *Frame, unlocked bool, 
 				Height: rf.Height,
 				Data:   rf.Data,
 				Stride: rf.Stride,
-			}, rf.At, nil), false, nil
+			}, rf.At, rf.Done), false, nil
 		}
 
 		select {

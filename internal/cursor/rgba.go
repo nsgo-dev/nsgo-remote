@@ -1,5 +1,21 @@
 package cursor
 
+import "encoding/binary"
+
+var (
+	// Fixed-point 32-bit reciprocal tables matching (c*255 + a/2) / a
+	// bit-for-bit for all c in [0..255] and a in [1..254].
+	unpremulMul [256]uint64
+	unpremulAdd [256]uint64
+)
+
+func init() {
+	for a := uint64(1); a < 256; a++ {
+		unpremulMul[a] = ((255 << 32) + a - 1) / a
+		unpremulAdd[a] = (((a / 2) << 32) + a - 1) / a
+	}
+}
+
 // StraightRGBA returns rows of premultiplied 4-byte pixels, in B, G, R, A
 // order when bgra and R, G, B, A otherwise, as straight RGBA, and whether
 // any pixel shows. Without alpha every pixel is opaque.
@@ -17,11 +33,12 @@ func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]b
 			_ = dst[rowBytes-1]
 			if bgra {
 				for i := 0; i < rowBytes; i += 4 {
-					dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i+2], row[i+1], row[i], 255
+					v := binary.LittleEndian.Uint32(row[i:])
+					binary.LittleEndian.PutUint32(dst[i:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16)|0xFF000000)
 				}
 			} else {
 				for i := 0; i < rowBytes; i += 4 {
-					dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i], row[i+1], row[i+2], 255
+					binary.LittleEndian.PutUint32(dst[i:], binary.LittleEndian.Uint32(row[i:])|0xFF000000)
 				}
 			}
 		}
@@ -44,9 +61,10 @@ func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]b
 					dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i+2], row[i+1], row[i], 255
 					continue
 				}
-				dst[i] = unpremultiply(row[i+2], a)
-				dst[i+1] = unpremultiply(row[i+1], a)
-				dst[i+2] = unpremultiply(row[i], a)
+				mul, add := unpremulMul[a], unpremulAdd[a]
+				dst[i] = unpremulFast(row[i+2], mul, add)
+				dst[i+1] = unpremulFast(row[i+1], mul, add)
+				dst[i+2] = unpremulFast(row[i], mul, add)
 				dst[i+3] = a
 			}
 		}
@@ -64,20 +82,29 @@ func StraightRGBA(data []byte, width, height, stride int, bgra, alpha bool) ([]b
 			}
 			opaque = true
 			if a == 255 {
-				dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i], row[i+1], row[i+2], 255
+				binary.LittleEndian.PutUint32(dst[i:], binary.LittleEndian.Uint32(row[i:]))
 				continue
 			}
-			dst[i] = unpremultiply(row[i], a)
-			dst[i+1] = unpremultiply(row[i+1], a)
-			dst[i+2] = unpremultiply(row[i+2], a)
+			mul, add := unpremulMul[a], unpremulAdd[a]
+			dst[i] = unpremulFast(row[i], mul, add)
+			dst[i+1] = unpremulFast(row[i+1], mul, add)
+			dst[i+2] = unpremulFast(row[i+2], mul, add)
 			dst[i+3] = a
 		}
 	}
 	return out, opaque
 }
 
+func unpremulFast(c byte, mul, add uint64) byte {
+	v := (uint64(c)*mul + add) >> 32
+	if v > 255 {
+		return 255
+	}
+	return byte(v)
+}
+
 func unpremultiply(c, a byte) byte {
-	return byte(min(255, (int(c)*255+int(a)/2)/int(a)))
+	return unpremulFast(c, unpremulMul[a], unpremulAdd[a])
 }
 
 // Painted is a picture of the screen with the cursor painted in, and one
@@ -118,20 +145,22 @@ func (p painted) cursorAt(x, y, width, height int) ([]byte, bool) {
 		_ = oRow[span-1]
 		if p.bgra {
 			for i := 0; i < span; i += 4 {
-				c0, c1, c2 := wRow[i], wRow[i+1], wRow[i+2]
-				if c0 == woRow[i] && c1 == woRow[i+1] && c2 == woRow[i+2] {
+				wPix := binary.LittleEndian.Uint32(wRow[i:])
+				woPix := binary.LittleEndian.Uint32(woRow[i:])
+				if (wPix^woPix)&0x00FFFFFF == 0 {
 					continue
 				}
-				oRow[i], oRow[i+1], oRow[i+2], oRow[i+3] = c2, c1, c0, 255
+				binary.LittleEndian.PutUint32(oRow[i:], (wPix&0x0000FF00)|((wPix&0x000000FF)<<16)|((wPix&0x00FF0000)>>16)|0xFF000000)
 				shows = true
 			}
 		} else {
 			for i := 0; i < span; i += 4 {
-				c0, c1, c2 := wRow[i], wRow[i+1], wRow[i+2]
-				if c0 == woRow[i] && c1 == woRow[i+1] && c2 == woRow[i+2] {
+				wPix := binary.LittleEndian.Uint32(wRow[i:])
+				woPix := binary.LittleEndian.Uint32(woRow[i:])
+				if (wPix^woPix)&0x00FFFFFF == 0 {
 					continue
 				}
-				oRow[i], oRow[i+1], oRow[i+2], oRow[i+3] = c0, c1, c2, 255
+				binary.LittleEndian.PutUint32(oRow[i:], wPix|0xFF000000)
 				shows = true
 			}
 		}

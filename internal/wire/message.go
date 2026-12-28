@@ -158,62 +158,6 @@ func (*SAS) Type() Type             { return TypeSAS }
 func (*AuthRequest) Type() Type     { return TypeAuthRequest }
 func (*AuthResponse) Type() Type    { return TypeAuthResponse }
 
-// newMessage returns an empty message of type t, or nil for a type this
-// version does not know.
-func newMessage(t Type) Message {
-	switch t {
-	case TypeHello:
-		return new(Hello)
-	case TypeBye:
-		return new(Bye)
-	case TypeHeartbeat:
-		return new(Heartbeat)
-	case TypeView:
-		return new(View)
-	case TypeAccessUnit:
-		return new(AccessUnit)
-	case TypeKeyframeRequest:
-		return new(KeyframeRequest)
-	case TypeCursorShape:
-		return new(CursorShape)
-	case TypeCursorPosition:
-		return new(CursorPosition)
-	case TypeKey:
-		return new(Key)
-	case TypeText:
-		return new(Text)
-	case TypePointer:
-		return new(Pointer)
-	case TypePointerDelta:
-		return new(PointerDelta)
-	case TypeWheel:
-		return new(Wheel)
-	case TypeSAS:
-		return new(SAS)
-	case TypeAuthRequest:
-		return new(AuthRequest)
-	case TypeAuthResponse:
-		return new(AuthResponse)
-	case TypeAudio:
-		return new(Audio)
-	case TypePreferSharp:
-		return new(PreferSharp)
-	case TypeSaveData:
-		return new(SaveData)
-	case TypePrivacyScreen:
-		return new(PrivacyScreen)
-	case TypePrivacyScreenState:
-		return new(PrivacyScreenState)
-	}
-	if m := newFileMessage(t); m != nil {
-		return m
-	}
-	if m := newDisplayMessage(t); m != nil {
-		return m
-	}
-	return nil
-}
-
 // errUnknownType reports a message type this version does not know, which a
 // reader skips.
 var errUnknownType = errors.New("wire: unknown message type")
@@ -221,14 +165,132 @@ var errUnknownType = errors.New("wire: unknown message type")
 // marshal returns m's payload.
 func marshal(m Message) []byte { return m.appendTo(nil) }
 
-// unmarshal decodes a payload of type t.
+// unmarshal decodes a payload of type t. Decoding through concrete message
+// pointers keeps decoder on the stack instead of escaping through interface
+// dispatch on every message.
 func unmarshal(t Type, payload []byte) (Message, error) {
-	m := newMessage(t)
-	if m == nil {
+	d := decoder{b: payload}
+	var m Message
+	switch t {
+	case TypeAccessUnit:
+		v := new(AccessUnit)
+		v.decode(&d)
+		m = v
+	case TypePointer:
+		v := new(Pointer)
+		v.decode(&d)
+		m = v
+	case TypePointerDelta:
+		v := new(PointerDelta)
+		v.decode(&d)
+		m = v
+	case TypeKey:
+		v := new(Key)
+		v.decode(&d)
+		m = v
+	case TypeCursorPosition:
+		v := new(CursorPosition)
+		v.decode(&d)
+		m = v
+	case TypeAudio:
+		v := new(Audio)
+		v.decode(&d)
+		m = v
+	case TypeHeartbeat:
+		v := new(Heartbeat)
+		v.decode(&d)
+		m = v
+	case TypeFileData:
+		v := new(FileData)
+		v.decode(&d)
+		m = v
+	case TypeWheel:
+		v := new(Wheel)
+		v.decode(&d)
+		m = v
+	case TypeText:
+		v := new(Text)
+		v.decode(&d)
+		m = v
+	case TypeCursorShape:
+		v := new(CursorShape)
+		v.decode(&d)
+		m = v
+	case TypeKeyframeRequest:
+		v := new(KeyframeRequest)
+		v.decode(&d)
+		m = v
+	case TypeView:
+		v := new(View)
+		v.decode(&d)
+		m = v
+	case TypeHello:
+		v := new(Hello)
+		v.decode(&d)
+		m = v
+	case TypeBye:
+		v := new(Bye)
+		v.decode(&d)
+		m = v
+	case TypeSAS:
+		v := new(SAS)
+		v.decode(&d)
+		m = v
+	case TypeAuthRequest:
+		v := new(AuthRequest)
+		v.decode(&d)
+		m = v
+	case TypeAuthResponse:
+		v := new(AuthResponse)
+		v.decode(&d)
+		m = v
+	case TypePreferSharp:
+		v := new(PreferSharp)
+		v.decode(&d)
+		m = v
+	case TypeSaveData:
+		v := new(SaveData)
+		v.decode(&d)
+		m = v
+	case TypePrivacyScreen:
+		v := new(PrivacyScreen)
+		v.decode(&d)
+		m = v
+	case TypePrivacyScreenState:
+		v := new(PrivacyScreenState)
+		v.decode(&d)
+		m = v
+	case TypeClipboard:
+		v := new(Clipboard)
+		v.decode(&d)
+		m = v
+	case TypeFileStart:
+		v := new(FileStart)
+		v.decode(&d)
+		m = v
+	case TypeFileEntry:
+		v := new(FileEntry)
+		v.decode(&d)
+		m = v
+	case TypeFileEnd:
+		v := new(FileEnd)
+		v.decode(&d)
+		m = v
+	case TypeFileResult:
+		v := new(FileResult)
+		v.decode(&d)
+		m = v
+	case TypeDisplayList:
+		v := new(DisplayList)
+		v.decode(&d)
+		m = v
+	case TypeSelectDisplay:
+		v := new(SelectDisplay)
+		v.decode(&d)
+		m = v
+	default:
 		return nil, errUnknownType
 	}
-	d := decoder{b: payload}
-	m.decode(&d)
 	if d.short {
 		return nil, fmt.Errorf("wire: a short message of type %d", t)
 	}

@@ -31,6 +31,11 @@ type Shown struct {
 	shown string
 	one   server.Capturer
 	all   *composite
+
+	watchParent  context.Context
+	watchChanged <-chan struct{}
+	watchCtx     context.Context
+	watchCancel  context.CancelFunc
 }
 
 var _ server.AuthAware = (*Shown)(nil)
@@ -90,6 +95,36 @@ func (c *Shown) opened(cp server.Capturer) server.Capturer {
 	return cp
 }
 
+func (c *Shown) watchContext(ctx context.Context, changed <-chan struct{}) context.Context {
+	if c.watchCtx != nil && c.watchParent == ctx && c.watchChanged == changed && c.watchCtx.Err() == nil {
+		return c.watchCtx
+	}
+	c.stopWatch()
+	next, cancel := context.WithCancel(ctx)
+	c.watchParent = ctx
+	c.watchChanged = changed
+	c.watchCtx = next
+	c.watchCancel = cancel
+	go func() {
+		select {
+		case <-changed:
+			cancel()
+		case <-next.Done():
+		}
+	}()
+	return next
+}
+
+func (c *Shown) stopWatch() {
+	if c.watchCancel != nil {
+		c.watchCancel()
+		c.watchCancel = nil
+		c.watchCtx = nil
+		c.watchParent = nil
+		c.watchChanged = nil
+	}
+}
+
 // Next returns the next picture of what the selector shows, waiting until
 // it changes or ctx is done, when it stops every capturer.
 func (c *Shown) Next(ctx context.Context) (server.Frame, error) {
@@ -102,14 +137,7 @@ func (c *Shown) Next(ctx context.Context) (server.Frame, error) {
 				return nil, err
 			}
 		}
-		next, cancel := context.WithCancel(ctx)
-		go func() {
-			select {
-			case <-changed:
-				cancel()
-			case <-next.Done():
-			}
-		}()
+		next := c.watchContext(ctx, changed)
 		var f server.Frame
 		var err error
 		if c.one != nil {
@@ -117,10 +145,10 @@ func (c *Shown) Next(ctx context.Context) (server.Frame, error) {
 		} else {
 			f, err = c.all.next(next, c.sel)
 		}
-		cancel()
 		if err == nil {
 			return f, nil
 		}
+		c.stopWatch()
 		if ctx.Err() != nil {
 			c.close()
 			return nil, ctx.Err()
@@ -174,6 +202,7 @@ func (c *Shown) start() error {
 // close stops the capturers open: each stops as a Next of a done context
 // returns.
 func (c *Shown) close() {
+	c.stopWatch()
 	c.mu.Lock()
 	one, all := c.one, c.all
 	c.one, c.all = nil, nil

@@ -323,7 +323,8 @@ func onSample(self objc.ID, _ objc.SEL, _ objc.ID, sbuf uintptr, kind int) {
 		}
 		planes[i] = unsafe.Slice((*float32)(b.data), b.size/4)
 	}
-	var at func(i, ch int) float32
+	c.conv.channels, c.conv.rate, c.conv.format = channels, int(asbd.sampleRate), sampleFloat32
+	var pcm []float32
 	if asbd.formatFlags&formatFlagNonInterl != 0 {
 		if len(planes) < channels {
 			return
@@ -333,16 +334,13 @@ func onSample(self objc.ID, _ objc.SEL, _ objc.ID, sbuf uintptr, kind int) {
 				return
 			}
 		}
-		at = func(i, ch int) float32 { return planes[ch][i] }
+		pcm = c.conv.convertPlanarFloat32(make([]float32, 0, n*server.AudioChannels), planes[:channels], n)
 	} else {
 		if len(planes) == 0 || len(planes[0]) < n*channels {
 			return
 		}
-		p := planes[0]
-		at = func(i, ch int) float32 { return p[i*channels+ch] }
+		pcm = c.conv.convertInterleaved(make([]float32, 0, n*server.AudioChannels), unsafe.Pointer(&planes[0][0]), n)
 	}
-	c.conv.channels, c.conv.rate = channels, int(asbd.sampleRate)
-	pcm := c.conv.convert(make([]float32, 0, n*server.AudioChannels), n, at)
 	// The buffer's last frame was captured about now.
 	c.put(pcm, now.Add(-framesDuration(n, c.conv.rate)))
 }

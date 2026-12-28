@@ -92,24 +92,6 @@ func (*FileData) Type() Type   { return TypeFileData }
 func (*FileEnd) Type() Type    { return TypeFileEnd }
 func (*FileResult) Type() Type { return TypeFileResult }
 
-func newFileMessage(t Type) Message {
-	switch t {
-	case TypeClipboard:
-		return new(Clipboard)
-	case TypeFileStart:
-		return new(FileStart)
-	case TypeFileEntry:
-		return new(FileEntry)
-	case TypeFileData:
-		return new(FileData)
-	case TypeFileEnd:
-		return new(FileEnd)
-	case TypeFileResult:
-		return new(FileResult)
-	}
-	return nil
-}
-
 // isBulk reports whether t goes in the bulk lane, behind input and pictures.
 func isBulk(t Type) bool {
 	switch t {

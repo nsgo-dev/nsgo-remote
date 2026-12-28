@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/png"
 	"testing"
 )
@@ -62,5 +63,54 @@ func TestDIBTopDown24(t *testing.T) {
 	}
 	if _, err := dibToPNG(dib[:30]); err == nil {
 		t.Error("a short bitmap decoded")
+	}
+}
+
+func TestPNGToDIBParityWithDraw(t *testing.T) {
+	const w, h = 16, 16
+	// Test both NRGBA and RGBA inputs with every alpha level 0..255.
+	nrgba := image.NewNRGBA(image.Rect(0, 0, w, h))
+	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			a := byte(y*16 + x)
+			r := byte((x*17 + 5) & 0xFF)
+			g := byte((y*23 + 11) & 0xFF)
+			b := byte(((x + y) * 13) & 0xFF)
+			nrgba.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: a})
+			// Valid premultiplied RGBA pixel.
+			pr := byte(uint16(r) * uint16(a) / 255)
+			pg := byte(uint16(g) * uint16(a) / 255)
+			pb := byte(uint16(b) * uint16(a) / 255)
+			rgba.SetRGBA(x, y, color.RGBA{R: pr, G: pg, B: pb, A: a})
+		}
+	}
+	for name, img := range map[string]image.Image{"NRGBA": nrgba, "RGBA": rgba} {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatalf("%s encode: %v", name, err)
+		}
+		got, err := pngToDIB(buf.Bytes())
+		if err != nil {
+			t.Fatalf("%s pngToDIB: %v", name, err)
+		}
+		// Reference implementation via image/draw over white.
+		src, err := png.Decode(bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			t.Fatalf("%s decode: %v", name, err)
+		}
+		ref := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(ref, ref.Rect, image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.Draw(ref, ref.Rect, src, src.Bounds().Min, draw.Over)
+		for y := range h {
+			for x := range w {
+				so := y*ref.Stride + x*4
+				do := 40 + (h-1-y)*w*4 + x*4
+				if got[do] != ref.Pix[so+2] || got[do+1] != ref.Pix[so+1] || got[do+2] != ref.Pix[so] || got[do+3] != 0 {
+					t.Fatalf("%s (%d,%d): got BGRA=%v want [%d %d %d 0]",
+						name, x, y, got[do:do+4], ref.Pix[so+2], ref.Pix[so+1], ref.Pix[so])
+				}
+			}
+		}
 	}
 }

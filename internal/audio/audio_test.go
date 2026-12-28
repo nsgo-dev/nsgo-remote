@@ -98,3 +98,77 @@ func TestReadFormats(t *testing.T) {
 		t.Errorf("float: %v", got)
 	}
 }
+
+func TestConvertInterleavedAndPlanarParity(t *testing.T) {
+	const n = 257
+	for _, rate := range []int{48000, 44100} {
+		for _, ch := range []int{1, 2, 6} {
+			// float32 interleaved & planar
+			f32 := make([]float32, n*ch)
+			planes := make([][]float32, ch)
+			for c := range ch {
+				planes[c] = make([]float32, n)
+			}
+			for i := range n {
+				for c := range ch {
+					v := float32(((i*17+c*31)%100)-50) * 0.015
+					f32[i*ch+c] = v
+					planes[c][i] = v
+				}
+			}
+			refConv := converter{channels: ch, rate: rate, format: sampleFloat32}
+			fastConv := converter{channels: ch, rate: rate, format: sampleFloat32}
+			planarConv := converter{channels: ch, rate: rate, format: sampleFloat32}
+			ref := refConv.convert(nil, n, refConv.read(unsafe.Pointer(&f32[0]), n))
+			gotInter := fastConv.convertInterleaved(nil, unsafe.Pointer(&f32[0]), n)
+			gotPlanar := planarConv.convertPlanarFloat32(nil, planes, n)
+			if len(gotInter) != len(ref) || len(gotPlanar) != len(ref) {
+				t.Fatalf("f32 rate=%d ch=%d len mismatch: %d/%d vs %d", rate, ch, len(gotInter), len(gotPlanar), len(ref))
+			}
+			for i := range ref {
+				if gotInter[i] != ref[i] {
+					t.Fatalf("f32 interleaved rate=%d ch=%d [%d]=%v want %v", rate, ch, i, gotInter[i], ref[i])
+				}
+				if gotPlanar[i] != ref[i] {
+					t.Fatalf("f32 planar rate=%d ch=%d [%d]=%v want %v", rate, ch, i, gotPlanar[i], ref[i])
+				}
+			}
+
+			// int16 interleaved
+			i16 := make([]int16, n*ch)
+			for i := range i16 {
+				i16[i] = int16((i*257)%65535 - 32768)
+			}
+			ref16 := converter{channels: ch, rate: rate, format: sampleInt16}
+			fast16 := converter{channels: ch, rate: rate, format: sampleInt16}
+			want16 := ref16.convert(nil, n, ref16.read(unsafe.Pointer(&i16[0]), n))
+			got16 := fast16.convertInterleaved(nil, unsafe.Pointer(&i16[0]), n)
+			if len(got16) != len(want16) {
+				t.Fatalf("i16 rate=%d ch=%d len %d want %d", rate, ch, len(got16), len(want16))
+			}
+			for i := range want16 {
+				if math.Abs(float64(got16[i]-want16[i])) > 1e-6 {
+					t.Fatalf("i16 rate=%d ch=%d [%d]=%v want %v", rate, ch, i, got16[i], want16[i])
+				}
+			}
+
+			// int32 interleaved
+			i32 := make([]int32, n*ch)
+			for i := range i32 {
+				i32[i] = int32(i*16777213 - (1 << 30))
+			}
+			ref32 := converter{channels: ch, rate: rate, format: sampleInt32}
+			fast32 := converter{channels: ch, rate: rate, format: sampleInt32}
+			want32 := ref32.convert(nil, n, ref32.read(unsafe.Pointer(&i32[0]), n))
+			got32 := fast32.convertInterleaved(nil, unsafe.Pointer(&i32[0]), n)
+			if len(got32) != len(want32) {
+				t.Fatalf("i32 rate=%d ch=%d len %d want %d", rate, ch, len(got32), len(want32))
+			}
+			for i := range want32 {
+				if math.Abs(float64(got32[i]-want32[i])) > 1e-6 {
+					t.Fatalf("i32 rate=%d ch=%d [%d]=%v want %v", rate, ch, i, got32[i], want32[i])
+				}
+			}
+		}
+	}
+}

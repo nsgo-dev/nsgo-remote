@@ -1,6 +1,7 @@
 package client
 
 import (
+	"math"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -440,23 +441,39 @@ func (r *resampler) process(in []float32, step float64, out []float32) []float32
 	r.buf = append(r.buf, in...)
 	buf := r.buf
 	n := len(buf) / AudioChannels
-	if avail := float64(n-2) - r.pos; avail > 0 && step > 0 {
-		out = slices.Grow(out, (int(avail/step)+2)*AudioChannels)
-	}
 	pos := r.pos
-	for {
-		i := int(pos)
-		if i+2 >= n {
-			break
+	if step == 1 && pos == math.Trunc(pos) {
+		start := int(pos)
+		if count := n - 2 - start; count > 0 {
+			out = append(out, buf[start*AudioChannels:(start+count)*AudioChannels]...)
+			pos += float64(count)
 		}
-		f := float32(pos - float64(i))
-		base := i * 2
-		s := buf[base-2 : base+6]
-		out = append(out,
-			hermite(s[0], s[2], s[4], s[6], f),
-			hermite(s[1], s[3], s[5], s[7], f),
-		)
-		pos += step
+	} else {
+		if avail := float64(n-2) - pos; avail > 0 && step > 0 {
+			out = slices.Grow(out, (int(avail/step)+4)*AudioChannels)
+		}
+		outLen := len(out)
+		outCap := cap(out)
+		dst := out[:outCap]
+		for {
+			i := int(pos)
+			if i+2 >= n {
+				break
+			}
+			if outLen+2 > outCap {
+				out = slices.Grow(dst[:outLen], 64)
+				outCap = cap(out)
+				dst = out[:outCap]
+			}
+			f := float32(pos - float64(i))
+			base := i * 2
+			s := buf[base-2 : base+6]
+			dst[outLen] = hermite(s[0], s[2], s[4], s[6], f)
+			dst[outLen+1] = hermite(s[1], s[3], s[5], s[7], f)
+			outLen += 2
+			pos += step
+		}
+		out = dst[:outLen]
 	}
 	r.pos = pos
 	// Keep the frame before the next one out and those after it.

@@ -230,3 +230,145 @@ func BenchmarkConn_WriteRead_ControlAndAudio(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkFrameReader_AccessUnit128KB_Interleaved(b *testing.B) {
+	au := &AccessUnit{
+		Width:  1920,
+		Height: 1080,
+		Time:   123456789,
+		Key:    false,
+		Data:   bytes.Repeat([]byte{0xab, 0xcd, 0xef, 0x01}, 32<<10),
+	}
+	auPayload := marshal(au)
+	ptrPayload := marshal(&Pointer{X: 960, Y: 540, Buttons: ButtonLeft})
+	hbPayload := marshal(&Heartbeat{Time: 1000, Echo: 900, Held: 5})
+
+	// Interleave Pointer and Heartbeat frames between AccessUnit chunks.
+	var stream []byte
+	rem := auPayload
+	i := 0
+	for len(rem) > chunkSize {
+		stream = appendFrame(stream, byte(TypeAccessUnit)|moreFlag, rem[:chunkSize])
+		rem = rem[chunkSize:]
+		if i&1 == 0 {
+			stream = appendFrame(stream, byte(TypePointer), ptrPayload)
+		} else {
+			stream = appendFrame(stream, byte(TypeHeartbeat), hbPayload)
+		}
+		i++
+	}
+	stream = appendFrame(stream, byte(TypeAccessUnit), rem)
+	totalMsgs := 1 + i
+
+	var sr bytes.Reader
+	r := newFrameReader(&sr)
+	b.SetBytes(int64(len(au.Data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		sr.Reset(stream)
+		r.r.Reset(&sr)
+		for range totalMsgs {
+			typ, payload, err := r.next()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := unmarshal(typ, payload); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+}
+
+func BenchmarkConn_WriteRead_FileData16KB(b *testing.B) {
+	c1, c2 := newBenchConns(b)
+	data := bytes.Repeat([]byte{0x55, 0xaa, 0x11, 0x22}, MaxFileData/4)
+	fd := &FileData{ID: 1, Data: data}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := c1.SendBulk(b.Context(), fd); err != nil {
+			b.Fatal(err)
+		}
+		m, err := c2.Receive()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(m.(*FileData).Data) != len(data) {
+			b.Fatal("short file data")
+		}
+	}
+}
+
+func TestFrameReaderPartialOverflowAndTruncatedPeek(t *testing.T) {
+	// Simultaneously interleave 6 chunked message types (> inline 4 slots) to
+	// exercise partialOverflow as well as inline partial slots.
+	msgs := []Message{
+		&AccessUnit{Width: 100, Height: 50, Time: 1, Key: true, Data: bytes.Repeat([]byte{0x11}, chunkSize+17)},
+		&CursorShape{Width: 64, Height: 64, HotX: 1, HotY: 2, Pixels: bytes.Repeat([]byte{0x22}, 2*chunkSize+13)},
+		&FileData{ID: 7, Data: bytes.Repeat([]byte{0x33}, 2*chunkSize+19)},
+		&Clipboard{Text: "hi", PNG: bytes.Repeat([]byte{0x44}, 2*chunkSize+23), Skipped: 5},
+		&Text{Text: string(bytes.Repeat([]byte("a"), 3*chunkSize+29))},
+		&Bye{Reason: string(bytes.Repeat([]byte("b"), 3*chunkSize+31))},
+	}
+	type chunked struct {
+		t    Type
+		rem  []byte
+		want Message
+	}
+	items := make([]chunked, len(msgs))
+	for i, m := range msgs {
+		items[i] = chunked{t: m.Type(), rem: marshal(m), want: m}
+	}
+	var stream []byte
+	for {
+		any := false
+		for i := range items {
+			if len(items[i].rem) == 0 {
+				continue
+			}
+			any = true
+			if len(items[i].rem) > chunkSize {
+				stream = appendFrame(stream, byte(items[i].t)|moreFlag, items[i].rem[:chunkSize])
+				items[i].rem = items[i].rem[chunkSize:]
+			} else {
+				stream = appendFrame(stream, byte(items[i].t), items[i].rem)
+				items[i].rem = nil
+			}
+		}
+		if !any {
+			break
+		}
+	}
+	r := newFrameReader(bytes.NewReader(stream))
+	got := map[Type]Message{}
+	for range msgs {
+		typ, payload, err := r.next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := unmarshal(typ, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[typ] = m
+	}
+	for _, want := range msgs {
+		g := got[want.Type()]
+		if g == nil || !bytes.Equal(marshal(g), marshal(want)) {
+			t.Fatalf("type %d mismatch", want.Type())
+		}
+	}
+
+	if r.partialN != 0 || len(r.partialOverflow) != 0 {
+		t.Fatalf("leaked partial entries: partialN=%d overflow=%d", r.partialN, len(r.partialOverflow))
+	}
+
+	// Truncated first chunk of multi-chunk AccessUnit must return ErrUnexpectedEOF.
+	trunc := appendFrame(nil, byte(TypeAccessUnit)|moreFlag, make([]byte, 100))
+	trunc = trunc[:headerSize+10]
+	if _, _, err := newFrameReader(bytes.NewReader(trunc)).next(); err != io.ErrUnexpectedEOF {
+		t.Fatalf("truncated multi-chunk AccessUnit: got %v, want ErrUnexpectedEOF", err)
+	}
+}

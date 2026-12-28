@@ -291,27 +291,6 @@ func (c *macCursor) readShape() *server.CursorShape {
 // premulBGRAToStraightRGBA converts macOS's premultiplied BGRA cursor rows
 // into tightly packed straight RGBA rows.
 func premulBGRAToStraightRGBA(src []byte, w, h, rowBytes int) []byte {
-	dst := make([]byte, w*h*4)
-	for y := range h {
-		sRow := src[y*rowBytes : y*rowBytes+w*4]
-		dRow := dst[y*w*4 : (y+1)*w*4]
-		for x := range w {
-			si := x * 4
-			b, g, r, a := sRow[si], sRow[si+1], sRow[si+2], sRow[si+3]
-			switch a {
-			case 0:
-				// dst is already zeroed.
-			case 255:
-				dRow[si], dRow[si+1], dRow[si+2], dRow[si+3] = r, g, b, 255
-			default:
-				ai := int(a)
-				half := ai / 2
-				dRow[si] = byte(min(255, (int(r)*255+half)/ai))
-				dRow[si+1] = byte(min(255, (int(g)*255+half)/ai))
-				dRow[si+2] = byte(min(255, (int(b)*255+half)/ai))
-				dRow[si+3] = a
-			}
-		}
-	}
-	return dst
+	out, _ := StraightRGBA(src, w, h, rowBytes, true, true)
+	return out
 }

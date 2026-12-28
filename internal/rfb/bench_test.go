@@ -179,3 +179,471 @@ func BenchmarkDecodeZlib_PersistentStream(b *testing.B) {
 		idx = (idx + 1) % len(chunks)
 	}
 }
+
+func BenchmarkDecodeZRLE_PlainRLE_640x480(b *testing.B) {
+	const w, h = 640, 480
+	var raw bytes.Buffer
+	for ty := 0; ty < h; ty += 64 {
+		th := min(64, h-ty)
+		for tx := 0; tx < w; tx += 64 {
+			tw := min(64, w-tx)
+			raw.WriteByte(128) // Plain RLE
+			rem := tw * th
+			c := byte(0)
+			for rem > 0 {
+				run := min(24, rem)
+				raw.WriteByte(c * 17)
+				raw.WriteByte(c * 31)
+				raw.WriteByte(c * 47)
+				raw.WriteByte(byte(run - 1))
+				rem -= run
+				c++
+			}
+		}
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	_, _ = zw.Write(raw.Bytes())
+	_ = zw.Close()
+	var pkt bytes.Buffer
+	_ = binary.Write(&pkt, binary.BigEndian, uint32(comp.Len()))
+	pkt.Write(comp.Bytes())
+	encoded := pkt.Bytes()
+
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	var r bytes.Reader
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		fb.zrleDec.close()
+		r.Reset(encoded)
+		if err := fb.decodeZRLE(&r, 0, 0, w, h); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecodeZRLE_Solid_640x480(b *testing.B) {
+	const w, h = 640, 480
+	var raw bytes.Buffer
+	for ty := 0; ty < h; ty += 64 {
+		for tx := 0; tx < w; tx += 64 {
+			raw.WriteByte(1) // Solid
+			raw.WriteByte(byte(tx))
+			raw.WriteByte(byte(ty))
+			raw.WriteByte(0x80)
+		}
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	_, _ = zw.Write(raw.Bytes())
+	_ = zw.Close()
+	var pkt bytes.Buffer
+	_ = binary.Write(&pkt, binary.BigEndian, uint32(comp.Len()))
+	pkt.Write(comp.Bytes())
+	encoded := pkt.Bytes()
+
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	var r bytes.Reader
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		fb.zrleDec.close()
+		r.Reset(encoded)
+		if err := fb.decodeZRLE(&r, 0, 0, w, h); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecodeZRLE_PackedPalette_1bpp_640x480(b *testing.B) {
+	const w, h = 640, 480
+	var raw bytes.Buffer
+	for ty := 0; ty < h; ty += 64 {
+		th := min(64, h-ty)
+		for tx := 0; tx < w; tx += 64 {
+			tw := min(64, w-tx)
+			raw.WriteByte(2) // 2-color packed palette (1 bpp)
+			raw.Write([]byte{0x10, 0x20, 0x30, 0xF0, 0xE0, 0xD0})
+			rowBytes := (tw + 7) / 8
+			for row := range th {
+				for col := range rowBytes {
+					raw.WriteByte(byte(0xAA ^ (row + col)))
+				}
+			}
+		}
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	_, _ = zw.Write(raw.Bytes())
+	_ = zw.Close()
+	var pkt bytes.Buffer
+	_ = binary.Write(&pkt, binary.BigEndian, uint32(comp.Len()))
+	pkt.Write(comp.Bytes())
+	encoded := pkt.Bytes()
+
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	var r bytes.Reader
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		fb.zrleDec.close()
+		r.Reset(encoded)
+		if err := fb.decodeZRLE(&r, 0, 0, w, h); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecodeZRLE_PackedPalette_2bpp_640x480(b *testing.B) {
+	const w, h = 640, 480
+	var raw bytes.Buffer
+	for ty := 0; ty < h; ty += 64 {
+		th := min(64, h-ty)
+		for tx := 0; tx < w; tx += 64 {
+			tw := min(64, w-tx)
+			raw.WriteByte(4) // 4-color packed palette (2 bpp)
+			raw.Write([]byte{1, 2, 3, 40, 50, 60, 100, 110, 120, 200, 210, 220})
+			rowBytes := (tw*2 + 7) / 8
+			for row := range th {
+				for col := range rowBytes {
+					raw.WriteByte(byte(0xE4 ^ (row + col)))
+				}
+			}
+		}
+	}
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	_, _ = zw.Write(raw.Bytes())
+	_ = zw.Close()
+	var pkt bytes.Buffer
+	_ = binary.Write(&pkt, binary.BigEndian, uint32(comp.Len()))
+	pkt.Write(comp.Bytes())
+	encoded := pkt.Bytes()
+
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	var r bytes.Reader
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		fb.zrleDec.close()
+		r.Reset(encoded)
+		if err := fb.decodeZRLE(&r, 0, 0, w, h); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecodeCopyRect_1080p(b *testing.B) {
+	const w, h = 1920, 1080
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	for i := range fb.pix {
+		fb.pix[i] = byte(i)
+	}
+	var pos [4]byte
+	binary.BigEndian.PutUint16(pos[0:2], 0)
+	binary.BigEndian.PutUint16(pos[2:4], 16)
+	var r bytes.Reader
+	b.SetBytes(int64(w * (h - 16) * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		r.Reset(pos[:])
+		if err := fb.decodeCopyRect(&r, 0, 0, w, h-16); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDecodeCursor_64x64(b *testing.B) {
+	const w, h = 64, 64
+	maskStride := (w + 7) / 8
+	raw := make([]byte, w*h*4+maskStride*h)
+	for i := range w * h * 4 {
+		raw[i] = byte(i)
+	}
+	for i := w * h * 4; i < len(raw); i++ {
+		raw[i] = 0xAA
+	}
+	var r bytes.Reader
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		r.Reset(raw)
+		sh, err := decodeCursor(&r, 4, 4, w, h)
+		if err != nil || sh == nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPushFrame_1080p(b *testing.B) {
+	const w, h = 1920, 1080
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	c := &Client{
+		fbW:        w,
+		fbH:        h,
+		frameReady: make(chan struct{}, 1),
+		curReady:   make(chan struct{}, 1),
+		stopCh:     make(chan struct{}),
+		done:       make(chan struct{}),
+	}
+	ctx := b.Context()
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		c.pushFrame(fb)
+		f, err := c.NextFrame(ctx)
+		if err != nil || f == nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestDecodeZRLE_PersistentMultiRectAllSubencodings(t *testing.T) {
+	// Mix all ZRLE subencodings across multiple Z_SYNC_FLUSH rectangles on a
+	// single persistent zlib stream, verifying exact pixel placement for both
+	// full 64x64 and odd-sized edge tiles.
+	const fbW, fbH = 73, 71
+	fb := newFramebuffer(fbW, fbH)
+	defer fb.close()
+
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+
+	sendRect := func(x, y, w, h int, tilePayload []byte) {
+		t.Helper()
+		start := comp.Len()
+		if _, err := zw.Write(tilePayload); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		chunk := comp.Bytes()[start:]
+		var pkt bytes.Buffer
+		_ = binary.Write(&pkt, binary.BigEndian, uint32(len(chunk)))
+		pkt.Write(chunk)
+		if err := fb.decodeZRLE(&pkt, x, y, w, h); err != nil {
+			t.Fatalf("decodeZRLE(%d,%d,%dx%d): %v", x, y, w, h, err)
+		}
+	}
+
+	// Rect 1: Solid fill whole 73x71 framebuffer (4 tiles: 64x64, 9x64, 64x7, 9x7).
+	var p1 bytes.Buffer
+	for range 4 {
+		p1.Write([]byte{1, 0x11, 0x22, 0x33})
+	}
+	sendRect(0, 0, fbW, fbH, p1.Bytes())
+	for i := 0; i < len(fb.pix); i += 4 {
+		if fb.pix[i] != 0x11 || fb.pix[i+1] != 0x22 || fb.pix[i+2] != 0x33 || fb.pix[i+3] != 0xFF {
+			t.Fatalf("solid pixel %d = %x", i/4, fb.pix[i:i+4])
+		}
+	}
+
+	// Rect 2: 1bpp packed palette (2 colors) on odd 11x5 sub-rect at (3, 4).
+	var p2 bytes.Buffer
+	p2.WriteByte(2)
+	p2.Write([]byte{0xAA, 0xBB, 0xCC, 0x10, 0x20, 0x30})
+	// Row width 11 -> 2 bytes/row: 0b10101010, 0b110_00000 -> bits: 1,0,1,0,1,0,1,0, 1,1,0.
+	for range 5 {
+		p2.Write([]byte{0xAA, 0xC0})
+	}
+	sendRect(3, 4, 11, 5, p2.Bytes())
+	bits1 := [11]int{1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 0}
+	for dy := range 5 {
+		for dx := range 11 {
+			off := ((4+dy)*fbW + (3 + dx)) * 4
+			want := [4]byte{0xAA, 0xBB, 0xCC, 0xFF}
+			if bits1[dx] == 1 {
+				want = [4]byte{0x10, 0x20, 0x30, 0xFF}
+			}
+			if [4]byte(fb.pix[off:off+4]) != want {
+				t.Fatalf("1bpp (%d,%d) = %x, want %x", dx, dy, fb.pix[off:off+4], want)
+			}
+		}
+	}
+
+	// Rect 3: 2bpp packed palette (3 colors, tests bounds-checked 2bpp path) on 7x3 at (20, 10).
+	var p3 bytes.Buffer
+	p3.WriteByte(3)
+	p3.Write([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9})
+	// 7 pixels -> 2 bytes/row: (0,1,2,0)=0x18, (2,1,0,_)=0x90.
+	for range 3 {
+		p3.Write([]byte{0x18, 0x90})
+	}
+	sendRect(20, 10, 7, 3, p3.Bytes())
+	idx2 := [7]int{0, 1, 2, 0, 2, 1, 0}
+	pal2 := [3][4]byte{{1, 2, 3, 255}, {4, 5, 6, 255}, {7, 8, 9, 255}}
+	for dy := range 3 {
+		for dx := range 7 {
+			off := ((10+dy)*fbW + (20 + dx)) * 4
+			if [4]byte(fb.pix[off:off+4]) != pal2[idx2[dx]] {
+				t.Fatalf("2bpp (%d,%d) = %x, want %x", dx, dy, fb.pix[off:off+4], pal2[idx2[dx]])
+			}
+		}
+	}
+
+	// Rect 4: Plain RLE with run > 255 on 64x10 at (0, 20).
+	var p4 bytes.Buffer
+	p4.WriteByte(128)
+	// 300 pixels of (50,60,70): run-1 = 299 = 255 + 44 -> bytes [255, 44]
+	p4.Write([]byte{50, 60, 70, 255, 44})
+	// 1 pixel of (80,90,100): run-1 = 0 -> [0]
+	p4.Write([]byte{80, 90, 100, 0})
+	// Remaining 339 pixels of (110,120,130): run-1 = 338 = 255 + 83 -> [255, 83]
+	p4.Write([]byte{110, 120, 130, 255, 83})
+	sendRect(0, 20, 64, 10, p4.Bytes())
+	for i := range 64 * 10 {
+		px, py := i%64, 20+i/64
+		off := (py*fbW + px) * 4
+		var want [4]byte
+		switch {
+		case i < 300:
+			want = [4]byte{50, 60, 70, 255}
+		case i == 300:
+			want = [4]byte{80, 90, 100, 255}
+		default:
+			want = [4]byte{110, 120, 130, 255}
+		}
+		if [4]byte(fb.pix[off:off+4]) != want {
+			t.Fatalf("plain RLE pixel %d = %x, want %x", i, fb.pix[off:off+4], want)
+		}
+	}
+
+	// Rect 5: Palette RLE mixing run=1 (high bit clear) and long run > 255 on 64x6 at (5, 35).
+	var p5 bytes.Buffer
+	p5.WriteByte(128 + 2)
+	p5.Write([]byte{0xDE, 0xAD, 0xBE, 0xCA, 0xFE, 0xBA})
+	p5.WriteByte(0)                  // 1 pixel of idx 0
+	p5.Write([]byte{0x81, 255, 127}) // 1 + 255 + 127 = 383 pixels of idx 1 (total 384 = 64*6)
+	sendRect(5, 35, 64, 6, p5.Bytes())
+	for i := range 64 * 6 {
+		px, py := 5+i%64, 35+i/64
+		off := (py*fbW + px) * 4
+		want := [4]byte{0xCA, 0xFE, 0xBA, 255}
+		if i == 0 {
+			want = [4]byte{0xDE, 0xAD, 0xBE, 255}
+		}
+		if [4]byte(fb.pix[off:off+4]) != want {
+			t.Fatalf("palette RLE pixel %d = %x, want %x", i, fb.pix[off:off+4], want)
+		}
+	}
+}
+
+func TestDecodeCopyRectOverlapDirections(t *testing.T) {
+	const w, h = 16, 12
+	for _, tc := range []struct {
+		name                   string
+		sx, sy, dx, dy, rw, rh int
+	}{
+		{"scroll_up_full", 0, 3, 0, 0, w, h - 3},
+		{"scroll_down_full", 0, 0, 0, 3, w, h - 3},
+		{"overlap_right", 2, 2, 5, 2, 8, 6},
+		{"overlap_left", 5, 2, 2, 2, 8, 6},
+		{"overlap_down_right", 1, 1, 4, 4, 8, 6},
+		{"overlap_up_left", 4, 4, 1, 1, 8, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := newFramebuffer(w, h)
+			ref := make([]byte, w*h*4)
+			for i := range fb.pix {
+				fb.pix[i] = byte(i*13 + 5)
+			}
+			copy(ref, fb.pix)
+			// Snapshot source region into reference.
+			stride := w * 4
+			srcSnap := make([]byte, tc.rw*tc.rh*4)
+			for row := range tc.rh {
+				copy(srcSnap[row*tc.rw*4:(row+1)*tc.rw*4], ref[(tc.sy+row)*stride+tc.sx*4:(tc.sy+row)*stride+(tc.sx+tc.rw)*4])
+			}
+			for row := range tc.rh {
+				copy(ref[(tc.dy+row)*stride+tc.dx*4:(tc.dy+row)*stride+(tc.dx+tc.rw)*4], srcSnap[row*tc.rw*4:(row+1)*tc.rw*4])
+			}
+
+			var pos [4]byte
+			binary.BigEndian.PutUint16(pos[0:2], uint16(tc.sx))
+			binary.BigEndian.PutUint16(pos[2:4], uint16(tc.sy))
+			if err := fb.decodeCopyRect(bytes.NewReader(pos[:]), tc.dx, tc.dy, tc.rw, tc.rh); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(fb.pix, ref) {
+				t.Fatalf("CopyRect %s mismatch", tc.name)
+			}
+		})
+	}
+}
+
+func TestClientFramePoolReuse(t *testing.T) {
+	const w, h = 16, 12
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	c := &Client{
+		fbW:        w,
+		fbH:        h,
+		frameReady: make(chan struct{}, 1),
+		curReady:   make(chan struct{}, 1),
+		stopCh:     make(chan struct{}),
+		done:       make(chan struct{}),
+	}
+	c.pushFrame(fb)
+	f1, err := c.NextFrame(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := &f1.Data[0]
+	f1.Done()
+	f1.Done() // double Done must be safe
+	c.pushFrame(fb)
+	f2, err := c.NextFrame(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if &f2.Data[0] != p1 {
+		t.Error("expected pushFrame to reuse released frame buffer")
+	}
+	f2.Done()
+}
+
+func BenchmarkPushFrame_1080p_Reuse(b *testing.B) {
+	const w, h = 1920, 1080
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	c := &Client{
+		fbW:        w,
+		fbH:        h,
+		frameReady: make(chan struct{}, 1),
+		curReady:   make(chan struct{}, 1),
+		stopCh:     make(chan struct{}),
+		done:       make(chan struct{}),
+	}
+	ctx := b.Context()
+	// Warm up pool.
+	c.pushFrame(fb)
+	f, _ := c.NextFrame(ctx)
+	f.Done()
+
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		c.pushFrame(fb)
+		f, err := c.NextFrame(ctx)
+		if err != nil || f == nil {
+			b.Fatal(err)
+		}
+		f.Done()
+	}
+}

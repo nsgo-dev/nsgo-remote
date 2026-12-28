@@ -1,6 +1,12 @@
 package cursor
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo-remote/internal/display"
+	"github.com/nsgo-dev/nsgo-remote/server"
+)
 
 func BenchmarkStraightRGBA_64x64(b *testing.B) {
 	const w, h = 64, 64
@@ -46,6 +52,35 @@ func BenchmarkPaintedCursorAt_64x64(b *testing.B) {
 		out, ok := p.cursorAt(500, 400, 64, 64)
 		if !ok || len(out) == 0 {
 			b.Fatal("missing cursor")
+		}
+	}
+}
+
+type noopCursor struct{ st server.CursorState }
+
+func (c *noopCursor) Next(ctx context.Context) (server.CursorState, error) {
+	if err := ctx.Err(); err != nil {
+		return server.CursorState{}, err
+	}
+	return c.st, nil
+}
+
+func BenchmarkShown_Next(b *testing.B) {
+	list := []display.Info{{ID: "a", Primary: true, Bounds: display.Rect{W: 1920, H: 1080}, Width: 1920, Height: 1080}}
+	sel := display.NewSelector(func() ([]display.Info, error) { return list, nil })
+	shown := NewShown(sel, func(string, bool) (server.Cursor, error) {
+		return &noopCursor{st: server.CursorState{X: 100, Y: 200, Visible: true}}, nil
+	})
+	ctx := context.Background()
+	if _, err := shown.Next(ctx); err != nil {
+		b.Fatal(err)
+	}
+	defer shown.close()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := shown.Next(ctx); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

@@ -83,17 +83,70 @@ func chunkHint(t Type, first []byte, n int) int {
 	return min(max(n*2, chunkSize*2), maxMessage)
 }
 
+type partialEntry struct {
+	t   Type
+	buf []byte
+}
+
 // frameReader reads frames and joins the chunks of each message.
 type frameReader struct {
-	r       *bufio.Reader
-	header  [headerSize]byte
-	scratch [256]byte
-	first   []byte
-	partial map[Type][]byte
+	r               *bufio.Reader
+	header          [headerSize]byte
+	scratch         [256]byte
+	partial         [4]partialEntry
+	partialN        int
+	partialOverflow map[Type][]byte
 }
 
 func newFrameReader(r io.Reader) *frameReader {
-	return &frameReader{r: bufio.NewReaderSize(r, 64<<10), partial: map[Type][]byte{}}
+	return &frameReader{r: bufio.NewReaderSize(r, 64<<10)}
+}
+
+func (r *frameReader) getPartial(t Type) ([]byte, int) {
+	for i := range r.partialN {
+		if r.partial[i].t == t {
+			return r.partial[i].buf, i
+		}
+	}
+	if r.partialOverflow != nil {
+		if buf, ok := r.partialOverflow[t]; ok {
+			return buf, -2
+		}
+	}
+	return nil, -1
+}
+
+func (r *frameReader) setPartial(t Type, buf []byte, idx int) {
+	if idx >= 0 {
+		r.partial[idx].buf = buf
+		return
+	}
+	if idx == -2 {
+		r.partialOverflow[t] = buf
+		return
+	}
+	if r.partialN < len(r.partial) {
+		r.partial[r.partialN] = partialEntry{t: t, buf: buf}
+		r.partialN++
+		return
+	}
+	if r.partialOverflow == nil {
+		r.partialOverflow = make(map[Type][]byte, 4)
+	}
+	r.partialOverflow[t] = buf
+}
+
+func (r *frameReader) delPartial(t Type, idx int) {
+	if idx >= 0 {
+		last := r.partialN - 1
+		if idx != last {
+			r.partial[idx] = r.partial[last]
+		}
+		r.partial[last] = partialEntry{}
+		r.partialN = last
+		return
+	}
+	delete(r.partialOverflow, t)
 }
 
 // next returns the next whole message's type and payload.
@@ -109,8 +162,9 @@ func (r *frameReader) next() (Type, []byte, error) {
 			return 0, nil, fmt.Errorf("%w: a frame of %d bytes", errTooLarge, n)
 		}
 		var prev []byte
-		if len(r.partial) > 0 {
-			prev = r.partial[t]
+		idx := -1
+		if r.partialN > 0 || len(r.partialOverflow) > 0 {
+			prev, idx = r.getPartial(t)
 		}
 		if prev == nil {
 			if !more {
@@ -125,25 +179,22 @@ func (r *frameReader) next() (Type, []byte, error) {
 				}
 				return t, payload, nil
 			}
-			if int(n) <= chunkSize && (t == TypeAccessUnit || t == TypeCursorShape || t == TypeFileData) {
-				if r.first == nil {
-					r.first = make([]byte, chunkSize)
+			var capHint int
+			if t == TypeAccessUnit || t == TypeCursorShape || t == TypeFileData {
+				peekN := min(int(n), 28)
+				if pfx, err := r.r.Peek(peekN); err == nil {
+					capHint = chunkHint(t, pfx, int(n))
+				} else {
+					capHint = min(max(int(n)*2, chunkSize*2), maxMessage)
 				}
-				if _, err := io.ReadFull(r.r, r.first[:n]); err != nil {
-					return 0, nil, noEOF(err)
-				}
-				capHint := chunkHint(t, r.first[:n], int(n))
-				payload := make([]byte, n, capHint)
-				copy(payload, r.first[:n])
-				r.partial[t] = payload
-				continue
+			} else {
+				capHint = min(max(int(n)*2, chunkSize*2), maxMessage)
 			}
-			capHint := min(max(int(n)*2, chunkSize*2), maxMessage)
 			payload := make([]byte, n, capHint)
 			if _, err := io.ReadFull(r.r, payload); err != nil {
 				return 0, nil, noEOF(err)
 			}
-			r.partial[t] = payload
+			r.setPartial(t, payload, -1)
 			continue
 		}
 		off := len(prev)
@@ -163,10 +214,10 @@ func (r *frameReader) next() (Type, []byte, error) {
 			return 0, nil, noEOF(err)
 		}
 		if more {
-			r.partial[t] = prev
+			r.setPartial(t, prev, idx)
 			continue
 		}
-		delete(r.partial, t)
+		r.delPartial(t, idx)
 		return t, prev, nil
 	}
 }

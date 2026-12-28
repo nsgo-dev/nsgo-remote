@@ -359,6 +359,17 @@ func (c *Conn) Receive() (Message, error) {
 			c.fail(err)
 			return nil, c.err
 		}
+		if t == TypeHeartbeat {
+			var hb Heartbeat
+			d := decoder{b: payload}
+			hb.decode(&d)
+			if d.short {
+				c.fail(fmt.Errorf("wire: a short message of type %d", t))
+				return nil, c.err
+			}
+			c.heartbeat(&hb)
+			continue
+		}
 		m, err := unmarshal(t, payload)
 		if err == errUnknownType {
 			continue
@@ -420,6 +431,8 @@ func (c *Conn) write() {
 	var (
 		msgBuf     []byte
 		bulkBuf    []byte
+		bulkFD     *FileData
+		bulkFDHdr  [4 + binary.MaxVarintLen64]byte
 		bulkType   Type
 		bulkOff    int
 		bulkActive bool
@@ -532,10 +545,15 @@ func (c *Conn) write() {
 			picOff = 0
 			queued = c.q.poppedAt
 		case m != nil && isBulk(m.Type()):
-			bulkType = m.Type()
-			bulkBuf = m.appendTo(bulkBuf[:0])
-			bulkOff = 0
-			bulkActive = true
+			if fd, ok := m.(*FileData); ok && 4+uvarintLen(uint64(len(fd.Data)))+len(fd.Data) <= chunkSize {
+				bulkFD = fd
+				bulkActive = true
+			} else {
+				bulkType = m.Type()
+				bulkBuf = m.appendTo(bulkBuf[:0])
+				bulkOff = 0
+				bulkActive = true
+			}
 		case m != nil:
 			msgBuf = m.appendTo(msgBuf[:0])
 			_, bye := m.(*Bye)
@@ -563,20 +581,44 @@ func (c *Conn) write() {
 			if controlled && !flush() {
 				return
 			}
-			rem := len(bulkBuf) - bulkOff
-			n := min(rem, chunkSize)
-			t := byte(bulkType)
-			if rem > chunkSize {
-				t |= moreFlag
-			}
-			if !writeFrame(t, bulkBuf[bulkOff:bulkOff+n], false) {
-				return
-			}
-			bulkOff += n
-			if bulkOff >= len(bulkBuf) {
+			if bulkFD != nil {
+				h := bulkFDHdr[:0]
+				h = binary.BigEndian.AppendUint32(h, bulkFD.ID)
+				h = binary.AppendUvarint(h, uint64(len(bulkFD.Data)))
+				fh[0] = byte(TypeFileData)
+				binary.BigEndian.PutUint32(fh[1:], uint32(len(h)+len(bulkFD.Data)))
+				if _, err := c.w.Write(fh[:]); err != nil {
+					c.fail(err)
+					return
+				}
+				if _, err := c.w.Write(h); err != nil {
+					c.fail(err)
+					return
+				}
+				if len(bulkFD.Data) > 0 {
+					if _, err := c.w.Write(bulkFD.Data); err != nil {
+						c.fail(err)
+						return
+					}
+				}
+				bulkFD = nil
 				bulkActive = false
-				if cap(bulkBuf) > maxRetainBuf {
-					bulkBuf = nil
+			} else {
+				rem := len(bulkBuf) - bulkOff
+				n := min(rem, chunkSize)
+				t := byte(bulkType)
+				if rem > chunkSize {
+					t |= moreFlag
+				}
+				if !writeFrame(t, bulkBuf[bulkOff:bulkOff+n], false) {
+					return
+				}
+				bulkOff += n
+				if bulkOff >= len(bulkBuf) {
+					bulkActive = false
+					if cap(bulkBuf) > maxRetainBuf {
+						bulkBuf = nil
+					}
 				}
 			}
 			controlled, bulkTurn = false, false

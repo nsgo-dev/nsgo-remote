@@ -51,3 +51,15 @@ func TestPaintedCursorAt(t *testing.T) {
 		t.Errorf("an inverted picture's pixel is %v", got)
 	}
 }
+
+func TestUnpremultiplyExactAll(t *testing.T) {
+	for a := 1; a < 255; a++ {
+		for c := 0; c < 256; c++ {
+			want := byte(min(255, (c*255+a/2)/a))
+			got := unpremultiply(byte(c), byte(a))
+			if got != want {
+				t.Fatalf("unpremultiply(c=%d, a=%d) = %d, want %d", c, a, got, want)
+			}
+		}
+	}
+}
