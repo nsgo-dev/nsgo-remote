@@ -5,7 +5,6 @@ import (
 	"math"
 	"testing"
 	"time"
-	"unsafe"
 )
 
 func TestConvertChannels(t *testing.T) {
@@ -83,18 +82,18 @@ func TestQueue(t *testing.T) {
 func TestReadFormats(t *testing.T) {
 	i16 := []int16{-32768, 16384, 0, 32767}
 	v := converter{channels: 2, rate: 48000, format: sampleInt16}
-	got := v.convert(nil, 2, v.read(unsafe.Pointer(&i16[0]), 2))
+	got := v.convert(nil, 2, v.readInt16(i16))
 	if got[0] != -1 || got[1] != 0.5 || got[2] != 0 || got[3] < 0.9999 {
 		t.Errorf("16-bit: %v", got)
 	}
 	i32 := []int32{math.MinInt32, 1 << 30}
 	v = converter{channels: 2, rate: 48000, format: sampleInt32}
-	if got := v.convert(nil, 1, v.read(unsafe.Pointer(&i32[0]), 1)); got[0] != -1 || got[1] != 0.5 {
+	if got := v.convert(nil, 1, v.readInt32(i32)); got[0] != -1 || got[1] != 0.5 {
 		t.Errorf("32-bit: %v", got)
 	}
 	f32 := []float32{0.25, -0.75}
 	v = converter{channels: 1, rate: 48000}
-	if got := v.convert(nil, 2, v.read(unsafe.Pointer(&f32[0]), 2)); got[0] != 0.25 || got[3] != -0.75 {
+	if got := v.convert(nil, 2, v.readFloat32(f32)); got[0] != 0.25 || got[3] != -0.75 {
 		t.Errorf("float: %v", got)
 	}
 }
@@ -125,8 +124,8 @@ func TestConvertInterleavedAndPlanarParity(t *testing.T) {
 						planes[c][i] = v
 					}
 				}
-				ref := refConv.convert(nil, n, refConv.read(unsafe.Pointer(&f32[0]), n))
-				gotInter := fastConv.convertInterleaved(nil, unsafe.Pointer(&f32[0]), n)
+				ref := refConv.convert(nil, n, refConv.readFloat32(f32))
+				gotInter := fastConv.convertInterleavedFloat32(nil, f32, n)
 				gotPlanar := planarConv.convertPlanarFloat32(nil, planes, n)
 				if len(gotInter) != len(ref) || len(gotPlanar) != len(ref) {
 					t.Fatalf("f32 rate=%d ch=%d chunk=%d len mismatch: %d/%d vs %d", rate, ch, ci, len(gotInter), len(gotPlanar), len(ref))
@@ -145,8 +144,8 @@ func TestConvertInterleavedAndPlanarParity(t *testing.T) {
 				for i := range i16 {
 					i16[i] = int16(((i+ci*7)*257)%65535 - 32768)
 				}
-				want16 := ref16.convert(nil, n, ref16.read(unsafe.Pointer(&i16[0]), n))
-				got16 := fast16.convertInterleaved(nil, unsafe.Pointer(&i16[0]), n)
+				want16 := ref16.convert(nil, n, ref16.readInt16(i16))
+				got16 := fast16.convertInterleavedInt16(nil, i16, n)
 				if len(got16) != len(want16) {
 					t.Fatalf("i16 rate=%d ch=%d chunk=%d len %d want %d", rate, ch, ci, len(got16), len(want16))
 				}
@@ -161,8 +160,8 @@ func TestConvertInterleavedAndPlanarParity(t *testing.T) {
 				for i := range i32 {
 					i32[i] = int32((i+ci*11)*16777213 - (1 << 30))
 				}
-				want32 := ref32.convert(nil, n, ref32.read(unsafe.Pointer(&i32[0]), n))
-				got32 := fast32.convertInterleaved(nil, unsafe.Pointer(&i32[0]), n)
+				want32 := ref32.convert(nil, n, ref32.readInt32(i32))
+				got32 := fast32.convertInterleavedInt32(nil, i32, n)
 				if len(got32) != len(want32) {
 					t.Fatalf("i32 rate=%d ch=%d chunk=%d len %d want %d", rate, ch, ci, len(got32), len(want32))
 				}

@@ -62,6 +62,20 @@ func aliasesPayload(t Type) bool {
 // first chunk so reassembly allocates once instead of doubling.
 func chunkHint(t Type, first []byte, n int) int {
 	const maxHint = 2 << 20
+	if t == TypeClipboard {
+		textLen, k1 := binary.Uvarint(first)
+		if k1 > 0 && textLen <= uint64(len(first)-k1) {
+			pngOff := k1 + int(textLen)
+			if pngOff < len(first) {
+				if pngLen, k2 := binary.Uvarint(first[pngOff:]); k2 > 0 && pngLen <= uint64(maxHint-pngOff-k2-1) {
+					if exact := pngOff + k2 + int(pngLen) + 1; exact >= n {
+						return exact
+					}
+				}
+			}
+		}
+		return min(max(n*2, chunkSize*2), maxMessage)
+	}
 	var off int
 	switch t {
 	case TypeAccessUnit:
@@ -81,6 +95,27 @@ func chunkHint(t Type, first []byte, n int) int {
 		}
 	}
 	return min(max(n*2, chunkSize*2), maxMessage)
+}
+
+func readFull(r *bufio.Reader, dst []byte) error {
+	if len(dst) == 0 {
+		return nil
+	}
+	n, err := r.Read(dst)
+	if n == len(dst) {
+		return nil
+	}
+	if err != nil {
+		if n > 0 && err == io.EOF {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	_, err = io.ReadFull(r, dst[n:])
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 type partialEntry struct {
@@ -152,12 +187,19 @@ func (r *frameReader) delPartial(t Type, idx int) {
 // next returns the next whole message's type and payload.
 func (r *frameReader) next() (Type, []byte, error) {
 	for {
-		if _, err := io.ReadFull(r.r, r.header[:]); err != nil {
-			return 0, nil, err
+		var hdr []byte
+		if r.r.Buffered() >= headerSize {
+			hdr, _ = r.r.Peek(headerSize)
+			_, _ = r.r.Discard(headerSize)
+		} else {
+			if err := readFull(r.r, r.header[:]); err != nil {
+				return 0, nil, err
+			}
+			hdr = r.header[:]
 		}
-		t := Type(r.header[0] &^ moreFlag)
-		more := r.header[0]&moreFlag != 0
-		n := binary.BigEndian.Uint32(r.header[1:])
+		t := Type(hdr[0] &^ moreFlag)
+		more := hdr[0]&moreFlag != 0
+		n := binary.BigEndian.Uint32(hdr[1:])
 		if n > maxFrame {
 			return 0, nil, fmt.Errorf("%w: a frame of %d bytes", errTooLarge, n)
 		}
@@ -168,30 +210,50 @@ func (r *frameReader) next() (Type, []byte, error) {
 		}
 		if prev == nil {
 			if !more {
-				var payload []byte
-				if int(n) <= len(r.scratch) && !aliasesPayload(t) {
-					payload = r.scratch[:n]
-				} else {
-					payload = make([]byte, n)
+				if n == 0 {
+					return t, r.scratch[:0], nil
 				}
-				if _, err := io.ReadFull(r.r, payload); err != nil {
+				if !aliasesPayload(t) {
+					if r.r.Buffered() >= int(n) {
+						payload, _ := r.r.Peek(int(n))
+						_, _ = r.r.Discard(int(n))
+						return t, payload, nil
+					}
+					var payload []byte
+					if int(n) <= len(r.scratch) {
+						payload = r.scratch[:n]
+					} else {
+						payload = make([]byte, n)
+					}
+					if err := readFull(r.r, payload); err != nil {
+						return 0, nil, noEOF(err)
+					}
+					return t, payload, nil
+				}
+				payload := make([]byte, n)
+				if err := readFull(r.r, payload); err != nil {
 					return 0, nil, noEOF(err)
 				}
 				return t, payload, nil
 			}
 			var capHint int
-			if t == TypeAccessUnit || t == TypeCursorShape || t == TypeFileData {
-				peekN := min(int(n), 28)
+			switch t {
+			case TypeAccessUnit, TypeCursorShape, TypeFileData, TypeClipboard:
+				peekLimit := 28
+				if t == TypeClipboard {
+					peekLimit = 64
+				}
+				peekN := min(int(n), peekLimit)
 				if pfx, err := r.r.Peek(peekN); err == nil {
 					capHint = chunkHint(t, pfx, int(n))
 				} else {
 					capHint = min(max(int(n)*2, chunkSize*2), maxMessage)
 				}
-			} else {
+			default:
 				capHint = min(max(int(n)*2, chunkSize*2), maxMessage)
 			}
 			payload := make([]byte, n, capHint)
-			if _, err := io.ReadFull(r.r, payload); err != nil {
+			if err := readFull(r.r, payload); err != nil {
 				return 0, nil, noEOF(err)
 			}
 			r.setPartial(t, payload, -1)
@@ -210,7 +272,7 @@ func (r *frameReader) next() (Type, []byte, error) {
 		} else {
 			prev = prev[:need]
 		}
-		if _, err := io.ReadFull(r.r, prev[off:]); err != nil {
+		if err := readFull(r.r, prev[off:]); err != nil {
 			return 0, nil, noEOF(err)
 		}
 		if more {

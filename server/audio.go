@@ -119,23 +119,28 @@ func (f *audioFramer) add(pcm []float32, at time.Time, emit func(frame []float32
 			f.at = f.at.Add(off / 16)
 		}
 	}
-	const n = AudioFrame * AudioChannels
-	if len(f.buf) == 0 && len(pcm) >= n {
-		i := 0
-		for ; len(pcm)-i >= n; i += n {
-			emit(pcm[i:i+n], f.at)
-			f.at = f.at.Add(samplesDuration(AudioFrame))
+	const (
+		n        = AudioFrame * AudioChannels
+		frameDur = time.Duration(int64(AudioFrame) * int64(time.Second) / AudioSampleRate)
+	)
+	if len(f.buf) > 0 {
+		need := n - len(f.buf)
+		if len(pcm) < need {
+			f.buf = append(f.buf, pcm...)
+			return
 		}
-		if i < len(pcm) {
-			f.buf = append(f.buf, pcm[i:]...)
-		}
-		return
+		f.buf = append(f.buf, pcm[:need]...)
+		emit(f.buf[:n], f.at)
+		f.at = f.at.Add(frameDur)
+		f.buf = f.buf[:0]
+		pcm = pcm[need:]
 	}
-	f.buf = append(f.buf, pcm...)
 	i := 0
-	for ; len(f.buf)-i >= n; i += n {
-		emit(f.buf[i:i+n], f.at)
-		f.at = f.at.Add(samplesDuration(AudioFrame))
+	for ; len(pcm)-i >= n; i += n {
+		emit(pcm[i:i+n], f.at)
+		f.at = f.at.Add(frameDur)
 	}
-	f.buf = f.buf[:copy(f.buf, f.buf[i:])]
+	if i < len(pcm) {
+		f.buf = append(f.buf, pcm[i:]...)
+	}
 }

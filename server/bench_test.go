@@ -142,3 +142,54 @@ func BenchmarkAudioFramer_Add(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkAudioFramer_Add_Unaligned512(b *testing.B) {
+	var f audioFramer
+	const chunkFrames = 512
+	pcm := make([]float32, chunkFrames*AudioChannels)
+	t0 := time.Now()
+	step := samplesDuration(chunkFrames)
+	b.SetBytes(int64(len(pcm) * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		f.add(pcm, t0.Add(time.Duration(i)*step), func(frame []float32, _ time.Time) {
+			if len(frame) != AudioFrame*AudioChannels {
+				b.Fatal("bad frame")
+			}
+		})
+	}
+}
+
+func TestAudioFramerUnalignedParity(t *testing.T) {
+	var f audioFramer
+	t0 := time.Unix(1_700_000_000, 0)
+	// Feed mixed unaligned chunk sizes (512, 100, 1024, 37) and verify sample
+	// continuity across every emitted 480-frame packet.
+	chunks := []int{512, 100, 1024, 37, 512, 512, 480, 200}
+	var got []float32
+	var totalIn int
+	for _, frames := range chunks {
+		pcm := make([]float32, frames*AudioChannels)
+		for i := range pcm {
+			pcm[i] = float32(totalIn*AudioChannels + i)
+		}
+		at := t0.Add(samplesDuration(totalIn))
+		f.add(pcm, at, func(frame []float32, _ time.Time) {
+			if len(frame) != AudioFrame*AudioChannels {
+				t.Fatalf("frame len %d, want %d", len(frame), AudioFrame*AudioChannels)
+			}
+			got = append(got, frame...)
+		})
+		totalIn += frames
+	}
+	wantFrames := (totalIn / AudioFrame) * AudioFrame
+	if len(got) != wantFrames*AudioChannels {
+		t.Fatalf("emitted %d samples, want %d", len(got), wantFrames*AudioChannels)
+	}
+	for i, v := range got {
+		if v != float32(i) {
+			t.Fatalf("sample %d = %v, want %v", i, v, float32(i))
+		}
+	}
+}

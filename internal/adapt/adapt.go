@@ -86,10 +86,12 @@ type Controller struct {
 	started  bool
 	last     wire.Stats // the counters as the window began
 	windowAt time.Time
-	// worst is the highest fresh round trip in the window, rtts the recent
-	// ones and lastRTTs the counter that tells a fresh one.
+	// worst is the highest fresh round trip in the window, rtts a monotonic
+	// queue of recent round trips for O(1) sliding-window minimum, and
+	// lastRTTs the counter that tells a fresh one.
 	worst    time.Duration
 	rtts     []rttSample
+	rttHead  int
 	lastRTTs uint64
 
 	holdUntil  time.Time // no decrease before
@@ -196,7 +198,7 @@ func (c *Controller) Update(now time.Time, st wire.Stats) (changed bool) {
 	if st.RTTs != c.lastRTTs {
 		c.lastRTTs = st.RTTs
 		c.worst = max(c.worst, st.RTT)
-		c.rtts = append(c.rtts, rttSample{now, st.RTT})
+		c.pushRTT(now, st.RTT)
 	}
 	if now.Sub(c.windowAt) < c.cfg.Window {
 		return false
@@ -289,23 +291,35 @@ func (c *Controller) sends(level int) float64 {
 	return float64(c.max) * c.frac / float64(divisors[level])
 }
 
+// pushRTT adds a fresh round-trip sample to the monotonic increasing queue
+// used by base for O(1) sliding-window minimum queries.
+func (c *Controller) pushRTT(now time.Time, rtt time.Duration) {
+	for len(c.rtts) > c.rttHead && c.rtts[len(c.rtts)-1].rtt >= rtt {
+		c.rtts = c.rtts[:len(c.rtts)-1]
+	}
+	if c.rttHead > 0 && c.rttHead == len(c.rtts) {
+		c.rtts = c.rtts[:0]
+		c.rttHead = 0
+	} else if c.rttHead > 0 && len(c.rtts) == cap(c.rtts) {
+		n := copy(c.rtts, c.rtts[c.rttHead:])
+		c.rtts = c.rtts[:n]
+		c.rttHead = 0
+	}
+	c.rtts = append(c.rtts, rttSample{now, rtt})
+}
+
 // base returns the least round trip of the recent ones, dropping those too
 // old to count; ok is false without any.
 func (c *Controller) base(now time.Time) (least time.Duration, ok bool) {
-	i := 0
-	for i < len(c.rtts) && now.Sub(c.rtts[i].at) > rttBase {
-		i++
+	for c.rttHead < len(c.rtts) && now.Sub(c.rtts[c.rttHead].at) > rttBase {
+		c.rttHead++
 	}
-	if i > 0 {
-		n := copy(c.rtts, c.rtts[i:])
-		c.rtts = c.rtts[:n]
+	if c.rttHead == len(c.rtts) {
+		c.rtts = c.rtts[:0]
+		c.rttHead = 0
+		return 0, false
 	}
-	for j, s := range c.rtts {
-		if j == 0 || s.rtt < least {
-			least = s.rtt
-		}
-	}
-	return least, len(c.rtts) > 0
+	return c.rtts[c.rttHead].rtt, true
 }
 
 // delta is the counters of a window, from a at its start to b at its end.

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo-remote/server"
 )
@@ -107,137 +106,71 @@ const (
 	sampleInt32
 )
 
-// read returns the reader of n interleaved frames at data in the
-// converter's channels and format.
-func (v *converter) read(data unsafe.Pointer, n int) sample {
+const (
+	int16Scale   = float32(1.0 / (1 << 15))
+	int32Scale   = float32(1.0 / (1 << 31))
+	surroundHalf = float32(0.70710678)
+)
+
+// readFloat32 returns the reader of interleaved float32 frames in the
+// converter's channels.
+func (v *converter) readFloat32(s []float32) sample {
 	ch := v.channels
-	switch v.format {
-	case sampleInt16:
-		s := unsafe.Slice((*int16)(data), n*ch)
-		const scale = float32(1.0 / (1 << 15))
-		return func(i, c int) float32 { return float32(s[i*ch+c]) * scale }
-	case sampleInt32:
-		s := unsafe.Slice((*int32)(data), n*ch)
-		const scale = float32(1.0 / (1 << 31))
-		return func(i, c int) float32 { return float32(s[i*ch+c]) * scale }
-	}
-	s := unsafe.Slice((*float32)(data), n*ch)
 	return func(i, c int) float32 { return s[i*ch+c] }
 }
 
-const surroundHalf = float32(0.70710678)
+// readInt16 returns the reader of interleaved int16 frames in the converter's
+// channels.
+func (v *converter) readInt16(s []int16) sample {
+	ch := v.channels
+	return func(i, c int) float32 { return float32(s[i*ch+c]) * int16Scale }
+}
 
-// convertInterleaved appends to dst n interleaved frames from data in the
-// converter's channels, format, and rate without per-sample closure calls.
-func (v *converter) convertInterleaved(dst []float32, data unsafe.Pointer, n int) []float32 {
+// readInt32 returns the reader of interleaved int32 frames in the converter's
+// channels.
+func (v *converter) readInt32(s []int32) sample {
+	ch := v.channels
+	return func(i, c int) float32 { return float32(s[i*ch+c]) * int32Scale }
+}
+
+// convertInterleavedFloat32 appends to dst n interleaved float32 frames from s
+// in the converter's channels and rate without per-sample closure calls.
+func (v *converter) convertInterleavedFloat32(dst, s []float32, n int) []float32 {
 	if n <= 0 {
 		return dst
 	}
 	ch := v.channels
+	s = s[:n*ch]
 	if v.rate == server.AudioSampleRate {
 		base := len(dst)
 		dst = slices.Grow(dst, n*2)[:base+n*2]
 		out := dst[base:]
 		_ = out[n*2-1]
-		switch v.format {
-		case sampleFloat32:
-			s := unsafe.Slice((*float32)(data), n*ch)
-			switch ch {
-			case 2:
-				copy(out, s)
-			case 1:
-				for i := range n {
-					x := s[i]
-					out[i*2], out[i*2+1] = x, x
-				}
-			default:
-				for i := range n {
-					off := i * ch
-					l, r := s[off], s[off+1]
-					c := s[off+2] * surroundHalf
-					l, r = l+c, r+c
-					for k := 4; k+1 < ch; k += 2 {
-						l += s[off+k] * surroundHalf
-						r += s[off+k+1] * surroundHalf
-					}
-					out[i*2], out[i*2+1] = l, r
-				}
+		switch ch {
+		case 2:
+			copy(out, s)
+		case 1:
+			_ = s[n-1]
+			for i := range n {
+				x := s[i]
+				out[i*2], out[i*2+1] = x, x
 			}
-		case sampleInt16:
-			const scale = float32(1.0 / (1 << 15))
-			s := unsafe.Slice((*int16)(data), n*ch)
-			switch ch {
-			case 2:
-				total := n * 2
-				_ = s[total-1]
-				i := 0
-				for ; i+4 <= total; i += 4 {
-					out[i] = float32(s[i]) * scale
-					out[i+1] = float32(s[i+1]) * scale
-					out[i+2] = float32(s[i+2]) * scale
-					out[i+3] = float32(s[i+3]) * scale
+		default:
+			for i := range n {
+				off := i * ch
+				l, r := s[off], s[off+1]
+				c := s[off+2] * surroundHalf
+				l, r = l+c, r+c
+				for k := 4; k+1 < ch; k += 2 {
+					l += s[off+k] * surroundHalf
+					r += s[off+k+1] * surroundHalf
 				}
-				for ; i < total; i++ {
-					out[i] = float32(s[i]) * scale
-				}
-			case 1:
-				for i := range n {
-					x := float32(s[i]) * scale
-					out[i*2], out[i*2+1] = x, x
-				}
-			default:
-				for i := range n {
-					off := i * ch
-					l, r := float32(s[off])*scale, float32(s[off+1])*scale
-					c := float32(s[off+2]) * scale * surroundHalf
-					l, r = l+c, r+c
-					for k := 4; k+1 < ch; k += 2 {
-						l += float32(s[off+k]) * scale * surroundHalf
-						r += float32(s[off+k+1]) * scale * surroundHalf
-					}
-					out[i*2], out[i*2+1] = l, r
-				}
-			}
-		case sampleInt32:
-			const scale = float32(1.0 / (1 << 31))
-			s := unsafe.Slice((*int32)(data), n*ch)
-			switch ch {
-			case 2:
-				total := n * 2
-				_ = s[total-1]
-				i := 0
-				for ; i+4 <= total; i += 4 {
-					out[i] = float32(s[i]) * scale
-					out[i+1] = float32(s[i+1]) * scale
-					out[i+2] = float32(s[i+2]) * scale
-					out[i+3] = float32(s[i+3]) * scale
-				}
-				for ; i < total; i++ {
-					out[i] = float32(s[i]) * scale
-				}
-			case 1:
-				for i := range n {
-					x := float32(s[i]) * scale
-					out[i*2], out[i*2+1] = x, x
-				}
-			default:
-				for i := range n {
-					off := i * ch
-					l, r := float32(s[off])*scale, float32(s[off+1])*scale
-					c := float32(s[off+2]) * scale * surroundHalf
-					l, r = l+c, r+c
-					for k := 4; k+1 < ch; k += 2 {
-						l += float32(s[off+k]) * scale * surroundHalf
-						r += float32(s[off+k+1]) * scale * surroundHalf
-					}
-					out[i*2], out[i*2+1] = l, r
-				}
+				out[i*2], out[i*2+1] = l, r
 			}
 		}
 		return dst
 	}
-	if v.format == sampleFloat32 && ch == 2 {
-		s := unsafe.Slice((*float32)(data), n*2)
+	if ch == 2 {
 		_ = s[n*2-1]
 		step := float64(v.rate) / server.AudioSampleRate
 		fn := float64(n)
@@ -287,7 +220,215 @@ func (v *converter) convertInterleaved(dst []float32, data unsafe.Pointer, n int
 		v.last[0], v.last[1] = s[(n-1)*2], s[(n-1)*2+1]
 		return dst
 	}
-	return v.convert(dst, n, v.read(data, n))
+	return v.convert(dst, n, v.readFloat32(s))
+}
+
+// convertInterleavedInt16 appends to dst n interleaved int16 frames from s in
+// the converter's channels and rate without per-sample closure calls.
+func (v *converter) convertInterleavedInt16(dst []float32, s []int16, n int) []float32 {
+	if n <= 0 {
+		return dst
+	}
+	ch := v.channels
+	s = s[:n*ch]
+	if v.rate == server.AudioSampleRate {
+		base := len(dst)
+		dst = slices.Grow(dst, n*2)[:base+n*2]
+		out := dst[base:]
+		_ = out[n*2-1]
+		switch ch {
+		case 2:
+			total := n * 2
+			_ = s[total-1]
+			i := 0
+			for ; i+4 <= total; i += 4 {
+				out[i] = float32(s[i]) * int16Scale
+				out[i+1] = float32(s[i+1]) * int16Scale
+				out[i+2] = float32(s[i+2]) * int16Scale
+				out[i+3] = float32(s[i+3]) * int16Scale
+			}
+			for ; i < total; i++ {
+				out[i] = float32(s[i]) * int16Scale
+			}
+		case 1:
+			_ = s[n-1]
+			for i := range n {
+				x := float32(s[i]) * int16Scale
+				out[i*2], out[i*2+1] = x, x
+			}
+		default:
+			const surroundScale = int16Scale * surroundHalf
+			for i := range n {
+				off := i * ch
+				l, r := float32(s[off])*int16Scale, float32(s[off+1])*int16Scale
+				c := float32(s[off+2]) * surroundScale
+				l, r = l+c, r+c
+				for k := 4; k+1 < ch; k += 2 {
+					l += float32(s[off+k]) * surroundScale
+					r += float32(s[off+k+1]) * surroundScale
+				}
+				out[i*2], out[i*2+1] = l, r
+			}
+		}
+		return dst
+	}
+	if ch == 2 {
+		_ = s[n*2-1]
+		step := float64(v.rate) / server.AudioSampleRate
+		fn := float64(n)
+		s0L, s0R := float32(s[0])*int16Scale, float32(s[1])*int16Scale
+		if !v.started {
+			v.last[0], v.last[1] = s0L, s0R
+			v.pos, v.started = 1, true
+		}
+		pos := v.pos
+		if pos < fn {
+			est := int((fn-pos)/step) + 4
+			dst = slices.Grow(dst, est*2)
+			outLen, outCap := len(dst), cap(dst)
+			out := dst[:outCap]
+			lLast, rLast := v.last[0], v.last[1]
+			for pos < 1 && pos < fn && outLen+2 <= outCap {
+				f := float32(pos)
+				out[outLen] = lLast + (s0L-lLast)*f
+				out[outLen+1] = rLast + (s0R-rLast)*f
+				outLen += 2
+				pos += step
+			}
+			for pos < fn && outLen+2 <= outCap {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				o := k * 2
+				l0, r0 := float32(s[o-2])*int16Scale, float32(s[o-1])*int16Scale
+				l1, r1 := float32(s[o])*int16Scale, float32(s[o+1])*int16Scale
+				out[outLen] = l0 + (l1-l0)*f
+				out[outLen+1] = r0 + (r1-r0)*f
+				outLen += 2
+				pos += step
+			}
+			dst = out[:outLen]
+			for ; pos < fn; pos += step {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				var l0, r0 float32
+				if k == 0 {
+					l0, r0 = lLast, rLast
+				} else {
+					l0, r0 = float32(s[(k-1)*2])*int16Scale, float32(s[(k-1)*2+1])*int16Scale
+				}
+				l1, r1 := float32(s[k*2])*int16Scale, float32(s[k*2+1])*int16Scale
+				dst = append(dst, l0+(l1-l0)*f, r0+(r1-r0)*f)
+			}
+		}
+		v.pos = pos - fn
+		v.last[0], v.last[1] = float32(s[(n-1)*2])*int16Scale, float32(s[(n-1)*2+1])*int16Scale
+		return dst
+	}
+	return v.convert(dst, n, v.readInt16(s))
+}
+
+// convertInterleavedInt32 appends to dst n interleaved int32 frames from s in
+// the converter's channels and rate without per-sample closure calls.
+func (v *converter) convertInterleavedInt32(dst []float32, s []int32, n int) []float32 {
+	if n <= 0 {
+		return dst
+	}
+	ch := v.channels
+	s = s[:n*ch]
+	if v.rate == server.AudioSampleRate {
+		base := len(dst)
+		dst = slices.Grow(dst, n*2)[:base+n*2]
+		out := dst[base:]
+		_ = out[n*2-1]
+		switch ch {
+		case 2:
+			total := n * 2
+			_ = s[total-1]
+			i := 0
+			for ; i+4 <= total; i += 4 {
+				out[i] = float32(s[i]) * int32Scale
+				out[i+1] = float32(s[i+1]) * int32Scale
+				out[i+2] = float32(s[i+2]) * int32Scale
+				out[i+3] = float32(s[i+3]) * int32Scale
+			}
+			for ; i < total; i++ {
+				out[i] = float32(s[i]) * int32Scale
+			}
+		case 1:
+			_ = s[n-1]
+			for i := range n {
+				x := float32(s[i]) * int32Scale
+				out[i*2], out[i*2+1] = x, x
+			}
+		default:
+			const surroundScale = int32Scale * surroundHalf
+			for i := range n {
+				off := i * ch
+				l, r := float32(s[off])*int32Scale, float32(s[off+1])*int32Scale
+				c := float32(s[off+2]) * surroundScale
+				l, r = l+c, r+c
+				for k := 4; k+1 < ch; k += 2 {
+					l += float32(s[off+k]) * surroundScale
+					r += float32(s[off+k+1]) * surroundScale
+				}
+				out[i*2], out[i*2+1] = l, r
+			}
+		}
+		return dst
+	}
+	if ch == 2 {
+		_ = s[n*2-1]
+		step := float64(v.rate) / server.AudioSampleRate
+		fn := float64(n)
+		s0L, s0R := float32(s[0])*int32Scale, float32(s[1])*int32Scale
+		if !v.started {
+			v.last[0], v.last[1] = s0L, s0R
+			v.pos, v.started = 1, true
+		}
+		pos := v.pos
+		if pos < fn {
+			est := int((fn-pos)/step) + 4
+			dst = slices.Grow(dst, est*2)
+			outLen, outCap := len(dst), cap(dst)
+			out := dst[:outCap]
+			lLast, rLast := v.last[0], v.last[1]
+			for pos < 1 && pos < fn && outLen+2 <= outCap {
+				f := float32(pos)
+				out[outLen] = lLast + (s0L-lLast)*f
+				out[outLen+1] = rLast + (s0R-rLast)*f
+				outLen += 2
+				pos += step
+			}
+			for pos < fn && outLen+2 <= outCap {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				o := k * 2
+				l0, r0 := float32(s[o-2])*int32Scale, float32(s[o-1])*int32Scale
+				l1, r1 := float32(s[o])*int32Scale, float32(s[o+1])*int32Scale
+				out[outLen] = l0 + (l1-l0)*f
+				out[outLen+1] = r0 + (r1-r0)*f
+				outLen += 2
+				pos += step
+			}
+			dst = out[:outLen]
+			for ; pos < fn; pos += step {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				var l0, r0 float32
+				if k == 0 {
+					l0, r0 = lLast, rLast
+				} else {
+					l0, r0 = float32(s[(k-1)*2])*int32Scale, float32(s[(k-1)*2+1])*int32Scale
+				}
+				l1, r1 := float32(s[k*2])*int32Scale, float32(s[k*2+1])*int32Scale
+				dst = append(dst, l0+(l1-l0)*f, r0+(r1-r0)*f)
+			}
+		}
+		v.pos = pos - fn
+		v.last[0], v.last[1] = float32(s[(n-1)*2])*int32Scale, float32(s[(n-1)*2+1])*int32Scale
+		return dst
+	}
+	return v.convert(dst, n, v.readInt32(s))
 }
 
 // convertPlanarFloat32 appends to dst n non-interleaved float32 frames from
@@ -329,6 +470,57 @@ func (v *converter) convertPlanarFloat32(dst []float32, planes [][]float32, n in
 				out[i*2], out[i*2+1] = l, r
 			}
 		}
+		return dst
+	}
+	if ch == 2 {
+		pl, pr := planes[0][:n], planes[1][:n]
+		_ = pl[n-1]
+		_ = pr[n-1]
+		step := float64(v.rate) / server.AudioSampleRate
+		fn := float64(n)
+		if !v.started {
+			v.last[0], v.last[1] = pl[0], pr[0]
+			v.pos, v.started = 1, true
+		}
+		pos := v.pos
+		if pos < fn {
+			est := int((fn-pos)/step) + 4
+			dst = slices.Grow(dst, est*2)
+			outLen, outCap := len(dst), cap(dst)
+			out := dst[:outCap]
+			s0L, s0R := pl[0], pr[0]
+			lLast, rLast := v.last[0], v.last[1]
+			for pos < 1 && pos < fn && outLen+2 <= outCap {
+				f := float32(pos)
+				out[outLen] = lLast + (s0L-lLast)*f
+				out[outLen+1] = rLast + (s0R-rLast)*f
+				outLen += 2
+				pos += step
+			}
+			for pos < fn && outLen+2 <= outCap {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				l0, r0 := pl[k-1], pr[k-1]
+				out[outLen] = l0 + (pl[k]-l0)*f
+				out[outLen+1] = r0 + (pr[k]-r0)*f
+				outLen += 2
+				pos += step
+			}
+			dst = out[:outLen]
+			for ; pos < fn; pos += step {
+				k := int(pos)
+				f := float32(pos - float64(k))
+				var l0, r0 float32
+				if k == 0 {
+					l0, r0 = lLast, rLast
+				} else {
+					l0, r0 = pl[k-1], pr[k-1]
+				}
+				dst = append(dst, l0+(pl[k]-l0)*f, r0+(pr[k]-r0)*f)
+			}
+		}
+		v.pos = pos - fn
+		v.last[0], v.last[1] = pl[n-1], pr[n-1]
 		return dst
 	}
 	return v.convert(dst, n, func(i, c int) float32 { return planes[c][i] })

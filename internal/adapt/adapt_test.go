@@ -487,3 +487,46 @@ func TestSavingStaysLow(t *testing.T) {
 		t.Errorf("%d bps at %g fps once no longer saving, want all of it", k.c.BitRate(), k.c.FPS())
 	}
 }
+
+func TestBaseMonotonicDequeParity(t *testing.T) {
+	c := New(Config{})
+	var ref []rttSample
+	now := time.Unix(1_700_000_000, 0)
+	rtts := []time.Duration{
+		50 * time.Millisecond, 30 * time.Millisecond, 40 * time.Millisecond,
+		10 * time.Millisecond, 10 * time.Millisecond, 25 * time.Millisecond,
+		60 * time.Millisecond, 15 * time.Millisecond, 80 * time.Millisecond,
+		20 * time.Millisecond, 5 * time.Millisecond, 90 * time.Millisecond,
+	}
+	for step := range 200 {
+		if step%3 == 0 {
+			now = now.Add(250 * time.Millisecond)
+		} else {
+			now = now.Add(2 * time.Second)
+		}
+		if step%5 != 0 {
+			rtt := rtts[step%len(rtts)] + time.Duration((step*7)%19)*time.Millisecond
+			c.pushRTT(now, rtt)
+			ref = append(ref, rttSample{now, rtt})
+		}
+		got, gotOK := c.base(now)
+		// Naive reference sliding-window minimum.
+		var want time.Duration
+		wantOK := false
+		for _, s := range ref {
+			if now.Sub(s.at) <= rttBase {
+				if !wantOK || s.rtt < want {
+					want, wantOK = s.rtt, true
+				}
+			}
+		}
+		if got != want || gotOK != wantOK {
+			t.Fatalf("step %d: got (%v, %v), want (%v, %v)", step, got, gotOK, want, wantOK)
+		}
+	}
+	// Expire everything past rttBase.
+	now = now.Add(rttBase + time.Second)
+	if got, ok := c.base(now); ok || got != 0 {
+		t.Fatalf("after full expiry: got (%v, %v), want (0, false)", got, ok)
+	}
+}

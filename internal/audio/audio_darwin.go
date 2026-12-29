@@ -340,7 +340,7 @@ func onSample(self objc.ID, _ objc.SEL, _ objc.ID, sbuf uintptr, kind int) {
 		if len(planes) == 0 || len(planes[0]) < n*channels {
 			return
 		}
-		pcm = c.conv.convertInterleaved(make([]float32, 0, n*server.AudioChannels), unsafe.Pointer(&planes[0][0]), n)
+		pcm = c.conv.convertInterleavedFloat32(make([]float32, 0, n*server.AudioChannels), planes[0], n)
 	}
 	// The buffer's last frame was captured about now.
 	c.put(pcm, now.Add(-framesDuration(n, c.conv.rate)))

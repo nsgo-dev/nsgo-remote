@@ -347,6 +347,9 @@ func (m *Manager) sendEntries(ctx context.Context, id uint32, kind wire.FileKind
 	}
 	var last time.Time
 	progress := func(name string) {
+		if m.opts.OnProgress == nil {
+			return
+		}
 		if now := time.Now(); now.Sub(last) >= progressEvery {
 			last = now
 			m.report(Progress{ID: id, Kind: kind, Name: name, Bytes: *sent, Total: total})
@@ -377,6 +380,10 @@ var fileWriterPool = sync.Pool{
 	New: func() any { return bufio.NewWriterSize(nil, 128<<10) },
 }
 
+// sendSlabSize reads up to 8 FileData chunks per syscall and allocation while
+// bounding memory retained in flight by the bulk queue.
+const sendSlabSize = wire.MaxFileData * 8
+
 func (m *Manager) sendFile(ctx context.Context, id uint32, e entry, sent *int64, progress func()) error {
 	f, err := os.Open(e.src)
 	if err != nil {
@@ -385,19 +392,28 @@ func (m *Manager) sendFile(ctx context.Context, id uint32, e entry, sent *int64,
 	defer f.Close()
 	rem := e.size
 	for {
-		chunkSize := wire.MaxFileData
-		if rem > 0 && rem < int64(chunkSize) {
-			chunkSize = int(rem)
+		slabLen := sendSlabSize
+		if rem > 0 && rem < int64(slabLen) {
+			slabLen = int(rem)
 		}
-		buf := make([]byte, chunkSize) // the queue keeps it until written
-		n, err := io.ReadFull(f, buf)
+		// Each slab is sliced into immutable FileData payloads kept by the
+		// bulk queue until written.
+		slab := make([]byte, slabLen)
+		n, err := io.ReadFull(f, slab)
 		if n > 0 {
-			if err := m.conn.SendBulk(ctx, &wire.FileData{ID: id, Data: buf[:n]}); err != nil {
-				return err
+			chunks := (n + wire.MaxFileData - 1) / wire.MaxFileData
+			msgs := make([]wire.FileData, chunks)
+			for i, off := 0, 0; off < n; i, off = i+1, off+wire.MaxFileData {
+				end := min(off+wire.MaxFileData, n)
+				msgs[i] = wire.FileData{ID: id, Data: slab[off:end:end]}
+				if err := m.conn.SendBulk(ctx, &msgs[i]); err != nil {
+					return err
+				}
+				chunkN := int64(end - off)
+				*sent += chunkN
+				rem -= chunkN
+				progress()
 			}
-			*sent += int64(n)
-			rem -= int64(n)
-			progress()
 		}
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			return nil
@@ -673,6 +689,9 @@ func (m *Manager) data(in *incoming, b []byte) error {
 }
 
 func (m *Manager) progress(in *incoming, force bool) {
+	if m.opts.OnProgress == nil {
+		return
+	}
 	if now := time.Now(); force || now.Sub(in.last) >= progressEvery {
 		in.last = now
 		m.report(Progress{ID: in.id, Kind: in.kind, Incoming: true, Name: in.name, Bytes: in.bytes, Total: in.total})

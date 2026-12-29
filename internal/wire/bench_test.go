@@ -371,4 +371,22 @@ func TestFrameReaderPartialOverflowAndTruncatedPeek(t *testing.T) {
 	if _, _, err := newFrameReader(bytes.NewReader(trunc)).next(); err != io.ErrUnexpectedEOF {
 		t.Fatalf("truncated multi-chunk AccessUnit: got %v, want ErrUnexpectedEOF", err)
 	}
+
+	// Verify chunkHint computes exact size for multi-chunk Clipboard PNGs and
+	// zero-length frames (SAS, KeyframeRequest) decode cleanly.
+	clip := &Clipboard{Text: "clip", PNG: bytes.Repeat([]byte{0x89}, 3*chunkSize+77)}
+	clipPayload := marshal(clip)
+	if hint := chunkHint(TypeClipboard, clipPayload[:64], chunkSize); hint != len(clipPayload) {
+		t.Fatalf("chunkHint(TypeClipboard) = %d, want %d", hint, len(clipPayload))
+	}
+	var zeroStream []byte
+	zeroStream = appendFrames(zeroStream, TypeSAS, nil)
+	zeroStream = appendFrames(zeroStream, TypeKeyframeRequest, nil)
+	zr := newFrameReader(bytes.NewReader(zeroStream))
+	for _, wantType := range []Type{TypeSAS, TypeKeyframeRequest} {
+		typ, payload, err := zr.next()
+		if err != nil || typ != wantType || len(payload) != 0 {
+			t.Fatalf("zero frame: typ=%d len=%d err=%v, want typ=%d", typ, len(payload), err, wantType)
+		}
+	}
 }

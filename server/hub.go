@@ -50,8 +50,10 @@ type captureHub struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 
-	// snap is reused by captureHub.run's sequential snapshot calls.
-	snap []activeCodec
+	// snap is reused by captureHub.run's sequential snapshot calls and rebuilt
+	// only when streams or session membership change (snapDirty).
+	snap      []activeCodec
+	snapDirty bool
 }
 
 type codecStream struct {
@@ -126,10 +128,11 @@ func (ac activeCodec) repeatIn() (wait time.Duration, ok bool) {
 
 func newCaptureHub(c Capturer, e Encoders) *captureHub {
 	return &captureHub{
-		capturer: c,
-		encoders: e,
-		asked:    make(chan struct{}, 1),
-		streams:  map[string]*codecStream{},
+		capturer:  c,
+		encoders:  e,
+		asked:     make(chan struct{}, 1),
+		streams:   map[string]*codecStream{},
+		snapDirty: true,
 	}
 }
 
@@ -161,6 +164,7 @@ func (h *captureHub) attach(s *session) {
 		h.streams[s.codec] = cs
 	}
 	cs.sessions[s] = struct{}{}
+	h.snapDirty = true
 	h.ask(cs)
 	if !h.running {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -178,6 +182,7 @@ func (h *captureHub) detach(s *session) {
 	var orphaned *codecStream
 	if cs := h.streams[s.codec]; cs != nil {
 		delete(cs.sessions, s)
+		h.snapDirty = true
 		if len(cs.sessions) == 0 {
 			delete(h.streams, s.codec)
 			orphaned = cs
@@ -234,6 +239,13 @@ func (cs *codecStream) closeEncoder() {
 func (h *captureHub) snapshot() []activeCodec {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.snapDirty {
+		for i := range h.snap {
+			h.snap[i].asks = h.snap[i].cs.asks
+		}
+		return h.snap
+	}
+	h.snapDirty = false
 	if len(h.streams) == 0 {
 		for i := range h.snap {
 			clear(h.snap[i].sessions)
@@ -505,7 +517,8 @@ func (h *captureHub) encodeCodec(ac activeCodec, frame Frame, capturedAt time.Ti
 		}
 	}
 
-	cs.encoded = time.Now()
+	now := time.Now()
+	cs.encoded = now
 	w, fh := frame.Size()
 	if cs.enc == nil || w != cs.width || fh != cs.height {
 		if cs.enc != nil {
@@ -534,7 +547,7 @@ func (h *captureHub) encodeCodec(ac activeCodec, frame Frame, capturedAt time.Ti
 	if len(sessions) == 1 {
 		cs.ctrl.SetSharp(sessions[0].sharp.Load())
 		cs.ctrl.SetSaving(sessions[0].saving.Load())
-		cs.ctrl.Update(time.Now(), sessions[0].conn.Stats())
+		cs.ctrl.Update(now, sessions[0].conn.Stats())
 		if b := cs.ctrl.BitRate(); cs.rate != nil && b != cs.bitRate {
 			if cs.rate.SetBitRate(b) == nil {
 				cs.bitRate = b

@@ -221,7 +221,16 @@ func (c *capture) drain(capt *com, conv *converter, freq int64) error {
 		if flags&bufferSilent != 0 || data == nil {
 			pcm = conv.convert(make([]float32, 0, n*server.AudioChannels), n, func(int, int) float32 { return 0 })
 		} else {
-			pcm = conv.convertInterleaved(make([]float32, 0, n*server.AudioChannels), data, n)
+			dst := make([]float32, 0, n*server.AudioChannels)
+			total := n * conv.channels
+			switch conv.format {
+			case sampleInt16:
+				pcm = conv.convertInterleavedInt16(dst, unsafe.Slice((*int16)(data), total), n)
+			case sampleInt32:
+				pcm = conv.convertInterleavedInt32(dst, unsafe.Slice((*int32)(data), total), n)
+			default:
+				pcm = conv.convertInterleavedFloat32(dst, unsafe.Slice((*float32)(data), total), n)
+			}
 		}
 		capt.call(captureReleaseBuffer, uintptr(frames))
 		c.put(pcm, at)

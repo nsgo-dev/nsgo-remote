@@ -3,6 +3,7 @@
 package x11test
 
 import (
+	"encoding/binary"
 	"syscall"
 	"unsafe"
 )
@@ -18,7 +19,7 @@ func attach(id int) ([]byte, error) {
 		return nil, errno
 	}
 	// shm_segsz follows the ipc_perm of 48 bytes on 64-bit Linux.
-	size := *(*uint64)(unsafe.Pointer(&ds[48]))
+	size := binary.NativeEndian.Uint64(ds[48:56])
 	p := *(*unsafe.Pointer)(unsafe.Pointer(&addr))
 	return unsafe.Slice((*byte)(p), int(size)), nil
 }

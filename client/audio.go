@@ -245,19 +245,21 @@ func (p *audioPlayer) render(buf []float32) int {
 	want := len(buf) / AudioChannels
 	p.pull.Store(int64(want))
 	r := p.read.Load()
-	n := min(want, int(p.written.Load()-r))
-	for done := 0; done < n; {
-		at := int(r+uint64(done)) & (ringFrames - 1)
-		k := min(n-done, ringFrames-at)
-		copy(buf[done*AudioChannels:], p.ring[at*AudioChannels:(at+k)*AudioChannels])
-		done += k
-	}
+	w := p.written.Load()
+	n := min(want, int(w-r))
 	if p.muted.Load() {
-		clear(buf[:n*AudioChannels])
+		clear(buf)
+	} else {
+		for done := 0; done < n; {
+			at := int(r+uint64(done)) & (ringFrames - 1)
+			k := min(n-done, ringFrames-at)
+			copy(buf[done*AudioChannels:], p.ring[at*AudioChannels:(at+k)*AudioChannels])
+			done += k
+		}
+		clear(buf[n*AudioChannels:])
 	}
-	clear(buf[n*AudioChannels:])
 	p.read.Store(r + uint64(n))
-	if n < want && p.written.Load() > 0 {
+	if n < want && w > 0 {
 		p.short.Add(uint64(want - n))
 	}
 	return want
