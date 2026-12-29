@@ -3,6 +3,7 @@ package wire
 import (
 	"encoding/binary"
 	"slices"
+	"sync"
 )
 
 // The clipboard and file transfer messages, which a sender sends only to a
@@ -65,6 +66,26 @@ type FileEntry struct {
 type FileData struct {
 	ID   uint32
 	Data []byte
+	// OnWritten, when set, is called once Conn has finished writing Data to
+	// its underlying writer so callers can recycle backing buffers.
+	OnWritten func()
+}
+
+var fileDataPool = sync.Pool{
+	New: func() any {
+		return &FileData{Data: make([]byte, 0, chunkSize)}
+	},
+}
+
+// ReleaseFileData returns a single-chunk FileData returned by Conn.Receive
+// to the internal pool once its Data slice is no longer referenced.
+func ReleaseFileData(fd *FileData) {
+	if fd == nil || cap(fd.Data) != chunkSize || fd.OnWritten != nil {
+		return
+	}
+	fd.ID = 0
+	fd.Data = fd.Data[:0]
+	fileDataPool.Put(fd)
 }
 
 // FileEnd ends transfer ID: complete, or abandoned with Error, after which

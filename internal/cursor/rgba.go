@@ -217,6 +217,38 @@ func (p painted) cursorAt(x, y, width, height int) ([]byte, bool) {
 		_ = oRow[span-1]
 		i := 0
 		if p.bgra {
+			for ; i+16 <= span; i += 16 {
+				w0 := binary.LittleEndian.Uint64(wRow[i:])
+				wo0 := binary.LittleEndian.Uint64(woRow[i:])
+				w1 := binary.LittleEndian.Uint64(wRow[i+8:])
+				wo1 := binary.LittleEndian.Uint64(woRow[i+8:])
+				d0 := (w0 ^ wo0) & 0x00FFFFFF00FFFFFF
+				d1 := (w1 ^ wo1) & 0x00FFFFFF00FFFFFF
+				if (d0 | d1) == 0 {
+					continue
+				}
+				shows = true
+				if d0 != 0 {
+					if d0&0x00FFFFFF != 0 {
+						p0 := uint32(w0)
+						binary.LittleEndian.PutUint32(oRow[i:], (p0&0x0000FF00)|((p0&0x000000FF)<<16)|((p0&0x00FF0000)>>16)|0xFF000000)
+					}
+					if d0>>32 != 0 {
+						p1 := uint32(w0 >> 32)
+						binary.LittleEndian.PutUint32(oRow[i+4:], (p1&0x0000FF00)|((p1&0x000000FF)<<16)|((p1&0x00FF0000)>>16)|0xFF000000)
+					}
+				}
+				if d1 != 0 {
+					if d1&0x00FFFFFF != 0 {
+						p0 := uint32(w1)
+						binary.LittleEndian.PutUint32(oRow[i+8:], (p0&0x0000FF00)|((p0&0x000000FF)<<16)|((p0&0x00FF0000)>>16)|0xFF000000)
+					}
+					if d1>>32 != 0 {
+						p1 := uint32(w1 >> 32)
+						binary.LittleEndian.PutUint32(oRow[i+12:], (p1&0x0000FF00)|((p1&0x000000FF)<<16)|((p1&0x00FF0000)>>16)|0xFF000000)
+					}
+				}
+			}
 			for ; i+8 <= span; i += 8 {
 				w64 := binary.LittleEndian.Uint64(wRow[i:])
 				wo64 := binary.LittleEndian.Uint64(woRow[i:])

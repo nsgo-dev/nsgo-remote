@@ -530,6 +530,7 @@ func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[1
 		return nil
 	}
 	_ = dRow[tw*4-1]
+	_ = pRow[(tw*bitsPerPix+7)/8-1]
 	switch bitsPerPix {
 	case 4:
 		if palSize == 16 {
@@ -766,16 +767,20 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 				}
 
 			case sub == 128: // Plain RLE
+				_ = tile[pixels*4-1]
 				pos := 0
+				buf := zb.buf[:zb.end]
+				zp := zb.pos
 				for pos < pixels {
 					var c uint32
 					var run int
-					if zb.pos+4 <= zb.end && zb.buf[zb.pos+3] != 255 {
-						b := zb.buf[zb.pos : zb.pos+4]
-						zb.pos += 4
+					if zp+4 <= len(buf) && buf[zp+3] != 255 {
+						b := buf[zp : zp+4]
+						zp += 4
 						c = uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | 0xFF000000
 						run = 1 + int(b[3])
 					} else {
+						zb.pos = zp
 						c, err = zb.readCPixel32()
 						if err != nil {
 							return err
@@ -784,8 +789,11 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 						if err != nil {
 							return err
 						}
+						buf = zb.buf[:zb.end]
+						zp = zb.pos
 					}
 					if pos+run > pixels {
+						zb.pos = zp
 						return errors.New("rfb: ZRLE plain RLE overflow")
 					}
 					if run == 1 {
@@ -795,41 +803,53 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					}
 					pos += run
 				}
+				zb.pos = zp
 
 			case sub >= 130: // Palette RLE
 				palSize := int(sub - 128)
 				if err := readPalette(palSize); err != nil {
 					return err
 				}
+				_ = tile[pixels*4-1]
 				pos := 0
+				buf := zb.buf[:zb.end]
+				zp := zb.pos
 				for pos < pixels {
 					var idxByte byte
-					if zb.pos < zb.end {
-						idxByte = zb.buf[zb.pos]
-						zb.pos++
+					if zp < len(buf) {
+						idxByte = buf[zp]
+						zp++
 					} else {
+						zb.pos = zp
 						idxByte, err = zb.readByte()
 						if err != nil {
 							return err
 						}
+						buf = zb.buf[:zb.end]
+						zp = zb.pos
 					}
 					idx := int(idxByte & 0x7F)
 					if idx >= palSize {
+						zb.pos = zp
 						return errors.New("rfb: ZRLE palette RLE index out of range")
 					}
 					run := 1
 					if idxByte&0x80 != 0 {
-						if zb.pos < zb.end && zb.buf[zb.pos] != 255 {
-							run = 1 + int(zb.buf[zb.pos])
-							zb.pos++
+						if zp < len(buf) && buf[zp] != 255 {
+							run = 1 + int(buf[zp])
+							zp++
 						} else {
+							zb.pos = zp
 							run, err = zb.readRunLen()
 							if err != nil {
 								return err
 							}
+							buf = zb.buf[:zb.end]
+							zp = zb.pos
 						}
 					}
 					if pos+run > pixels {
+						zb.pos = zp
 						return errors.New("rfb: ZRLE palette RLE overflow")
 					}
 					c := palette[idx]
@@ -840,6 +860,7 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					}
 					pos += run
 				}
+				zb.pos = zp
 
 			default:
 				return fmt.Errorf("rfb: invalid ZRLE subencoding %d", sub)

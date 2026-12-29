@@ -367,6 +367,12 @@ var (
 	streamClampR   [1024]uint32
 	streamClampG   [1024]uint32
 	streamClampB   [1024]uint32
+
+	// 16-bit fixed-point lookup tables for RGBA-to-NV12 luma conversion,
+	// matching (11966*r + 40255*g + 4064*b + 32768)>>16 + 16 bit-for-bit.
+	rgbYRTab [256]int32
+	rgbYGTab [256]int32
+	rgbYBTab [256]int32
 )
 
 const streamClampOff = 384
@@ -381,6 +387,9 @@ func init() {
 		streamGUTab[i] = int32(math.Round((float64(m[1][1])*f + float64(m[1][3])*255) * 65536))
 		streamGVTab[i] = int32(math.Round(float64(m[1][2]) * f * 65536))
 		streamBUTab[i] = int32(math.Round((float64(m[2][1])*f + float64(m[2][3])*255) * 65536))
+		rgbYRTab[i] = 11966*int32(i) + 32768 + (16 << 16)
+		rgbYGTab[i] = 40255 * int32(i)
+		rgbYBTab[i] = 4064 * int32(i)
 	}
 	for i := range streamClampTab {
 		v := i - streamClampOff
@@ -509,10 +518,14 @@ func nv12ToRGBAInto(img *image.RGBA, f *codec.Frame) {
 func rgbaToNV12(img *image.RGBA) *codec.Frame {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	cw, ch := (w+1)/2, (h+1)/2
-	f := &codec.Frame{Format: codec.NV12, Width: w, Height: h, Data: make([]byte, w*h), Stride: w, UV: make([]byte, cw*2*ch), UVStride: cw * 2}
+	ySize := w * h
+	uvSize := cw * 2 * ch
+	buf := make([]byte, ySize+uvSize)
+	f := &codec.Frame{Format: codec.NV12, Width: w, Height: h, Data: buf[:ySize:ySize], Stride: w, UV: buf[ySize:], UVStride: cw * 2}
 	if w <= 0 || h <= 0 {
 		return f
 	}
+	const uvOff = 32768 + (128 << 16)
 	evenW, evenH := w&^1, h&^1
 	for y := 0; y < evenH; y += 2 {
 		srow0 := img.Pix[y*img.Stride : y*img.Stride+w*4]
@@ -526,81 +539,74 @@ func rgbaToNV12(img *image.RGBA) *codec.Frame {
 		_ = yrow1[w-1]
 		_ = uvrow[cw*2-1]
 		x := 0
+		s0, s1 := srow0, srow1
 		for ; x+4 <= evenW; x += 4 {
-			o := x * 4
-			q0a := binary.LittleEndian.Uint64(srow0[o:])
-			q0b := binary.LittleEndian.Uint64(srow0[o+8:])
-			q1a := binary.LittleEndian.Uint64(srow1[o:])
-			q1b := binary.LittleEndian.Uint64(srow1[o+8:])
+			r00, g00, b00 := s0[0], s0[1], s0[2]
+			r10, g10, b10 := s0[4], s0[5], s0[6]
+			r20, g20, b20 := s0[8], s0[9], s0[10]
+			r30, g30, b30 := s0[12], s0[13], s0[14]
+			s0 = s0[16:]
 
-			r00, g00, b00 := int32(q0a&0xFF), int32((q0a>>8)&0xFF), int32((q0a>>16)&0xFF)
-			r10, g10, b10 := int32((q0a>>32)&0xFF), int32((q0a>>40)&0xFF), int32((q0a>>48)&0xFF)
-			r20, g20, b20 := int32(q0b&0xFF), int32((q0b>>8)&0xFF), int32((q0b>>16)&0xFF)
-			r30, g30, b30 := int32((q0b>>32)&0xFF), int32((q0b>>40)&0xFF), int32((q0b>>48)&0xFF)
+			r01, g01, b01 := s1[0], s1[1], s1[2]
+			r11, g11, b11 := s1[4], s1[5], s1[6]
+			r21, g21, b21 := s1[8], s1[9], s1[10]
+			r31, g31, b31 := s1[12], s1[13], s1[14]
+			s1 = s1[16:]
 
-			r01, g01, b01 := int32(q1a&0xFF), int32((q1a>>8)&0xFF), int32((q1a>>16)&0xFF)
-			r11, g11, b11 := int32((q1a>>32)&0xFF), int32((q1a>>40)&0xFF), int32((q1a>>48)&0xFF)
-			r21, g21, b21 := int32(q1b&0xFF), int32((q1b>>8)&0xFF), int32((q1b>>16)&0xFF)
-			r31, g31, b31 := int32((q1b>>32)&0xFF), int32((q1b>>40)&0xFF), int32((q1b>>48)&0xFF)
-
-			y00 := uint32(byte((11966*r00+40255*g00+4064*b00+32768)>>16 + 16))
-			y10 := uint32(byte((11966*r10+40255*g10+4064*b10+32768)>>16 + 16))
-			y20 := uint32(byte((11966*r20+40255*g20+4064*b20+32768)>>16 + 16))
-			y30 := uint32(byte((11966*r30+40255*g30+4064*b30+32768)>>16 + 16))
+			y00 := uint32((rgbYRTab[r00] + rgbYGTab[g00] + rgbYBTab[b00]) >> 16)
+			y10 := uint32((rgbYRTab[r10] + rgbYGTab[g10] + rgbYBTab[b10]) >> 16)
+			y20 := uint32((rgbYRTab[r20] + rgbYGTab[g20] + rgbYBTab[b20]) >> 16)
+			y30 := uint32((rgbYRTab[r30] + rgbYGTab[g30] + rgbYBTab[b30]) >> 16)
 			binary.LittleEndian.PutUint32(yrow0[x:], y00|y10<<8|y20<<16|y30<<24)
 
-			y01 := uint32(byte((11966*r01+40255*g01+4064*b01+32768)>>16 + 16))
-			y11 := uint32(byte((11966*r11+40255*g11+4064*b11+32768)>>16 + 16))
-			y21 := uint32(byte((11966*r21+40255*g21+4064*b21+32768)>>16 + 16))
-			y31 := uint32(byte((11966*r31+40255*g31+4064*b31+32768)>>16 + 16))
+			y01 := uint32((rgbYRTab[r01] + rgbYGTab[g01] + rgbYBTab[b01]) >> 16)
+			y11 := uint32((rgbYRTab[r11] + rgbYGTab[g11] + rgbYBTab[b11]) >> 16)
+			y21 := uint32((rgbYRTab[r21] + rgbYGTab[g21] + rgbYBTab[b21]) >> 16)
+			y31 := uint32((rgbYRTab[r31] + rgbYGTab[g31] + rgbYBTab[b31]) >> 16)
 			binary.LittleEndian.PutUint32(yrow1[x:], y01|y11<<8|y21<<16|y31<<24)
 
-			sr0 := r00 + r10 + r01 + r11
-			sg0 := g00 + g10 + g01 + g11
-			sb0 := b00 + b10 + b01 + b11
-			u0 := uint32(byte((-1649*sr0-5546*sg0+7195*sb0+32768)>>16 + 128))
-			v0 := uint32(byte((7195*sr0-6535*sg0-660*sb0+32768)>>16 + 128))
+			sr0 := int32(r00) + int32(r10) + int32(r01) + int32(r11)
+			sg0 := int32(g00) + int32(g10) + int32(g01) + int32(g11)
+			sb0 := int32(b00) + int32(b10) + int32(b01) + int32(b11)
+			u0 := uint32(byte((-1649*sr0 - 5546*sg0 + 7195*sb0 + uvOff) >> 16))
+			v0 := uint32(byte((7195*sr0 - 6535*sg0 - 660*sb0 + uvOff) >> 16))
 
-			sr1 := r20 + r30 + r21 + r31
-			sg1 := g20 + g30 + g21 + g31
-			sb1 := b20 + b30 + b21 + b31
-			u1 := uint32(byte((-1649*sr1-5546*sg1+7195*sb1+32768)>>16 + 128))
-			v1 := uint32(byte((7195*sr1-6535*sg1-660*sb1+32768)>>16 + 128))
+			sr1 := int32(r20) + int32(r30) + int32(r21) + int32(r31)
+			sg1 := int32(g20) + int32(g30) + int32(g21) + int32(g31)
+			sb1 := int32(b20) + int32(b30) + int32(b21) + int32(b31)
+			u1 := uint32(byte((-1649*sr1 - 5546*sg1 + 7195*sb1 + uvOff) >> 16))
+			v1 := uint32(byte((7195*sr1 - 6535*sg1 - 660*sb1 + uvOff) >> 16))
 			binary.LittleEndian.PutUint32(uvrow[x:], u0|v0<<8|u1<<16|v1<<24)
 		}
 		for ; x < evenW; x += 2 {
-			o := x * 4
-			q0 := binary.LittleEndian.Uint64(srow0[o:])
-			q1 := binary.LittleEndian.Uint64(srow1[o:])
-			r00, g00, b00 := int32(q0&0xFF), int32((q0>>8)&0xFF), int32((q0>>16)&0xFF)
-			r10, g10, b10 := int32((q0>>32)&0xFF), int32((q0>>40)&0xFF), int32((q0>>48)&0xFF)
-			r01, g01, b01 := int32(q1&0xFF), int32((q1>>8)&0xFF), int32((q1>>16)&0xFF)
-			r11, g11, b11 := int32((q1>>32)&0xFF), int32((q1>>40)&0xFF), int32((q1>>48)&0xFF)
+			r00, g00, b00 := s0[0], s0[1], s0[2]
+			r10, g10, b10 := s0[4], s0[5], s0[6]
+			s0 = s0[8:]
+			r01, g01, b01 := s1[0], s1[1], s1[2]
+			r11, g11, b11 := s1[4], s1[5], s1[6]
+			s1 = s1[8:]
 
-			yrow0[x] = byte((11966*r00+40255*g00+4064*b00+32768)>>16 + 16)
-			yrow0[x+1] = byte((11966*r10+40255*g10+4064*b10+32768)>>16 + 16)
-			yrow1[x] = byte((11966*r01+40255*g01+4064*b01+32768)>>16 + 16)
-			yrow1[x+1] = byte((11966*r11+40255*g11+4064*b11+32768)>>16 + 16)
+			yrow0[x] = byte((rgbYRTab[r00] + rgbYGTab[g00] + rgbYBTab[b00]) >> 16)
+			yrow0[x+1] = byte((rgbYRTab[r10] + rgbYGTab[g10] + rgbYBTab[b10]) >> 16)
+			yrow1[x] = byte((rgbYRTab[r01] + rgbYGTab[g01] + rgbYBTab[b01]) >> 16)
+			yrow1[x+1] = byte((rgbYRTab[r11] + rgbYGTab[g11] + rgbYBTab[b11]) >> 16)
 
-			sr := r00 + r10 + r01 + r11
-			sg := g00 + g10 + g01 + g11
-			sb := b00 + b10 + b01 + b11
-			uvrow[x] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
-			uvrow[x+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
+			sr := int32(r00) + int32(r10) + int32(r01) + int32(r11)
+			sg := int32(g00) + int32(g10) + int32(g01) + int32(g11)
+			sb := int32(b00) + int32(b10) + int32(b01) + int32(b11)
+			uvrow[x] = byte((-1649*sr - 5546*sg + 7195*sb + uvOff) >> 16)
+			uvrow[x+1] = byte((7195*sr - 6535*sg - 660*sb + uvOff) >> 16)
 		}
 		if evenW < w {
-			o := evenW * 4
-			p00 := binary.LittleEndian.Uint32(srow0[o:])
-			p01 := binary.LittleEndian.Uint32(srow1[o:])
-			r00, g00, b00 := int32(p00&0xFF), int32((p00>>8)&0xFF), int32((p00>>16)&0xFF)
-			r01, g01, b01 := int32(p01&0xFF), int32((p01>>8)&0xFF), int32((p01>>16)&0xFF)
-			yrow0[evenW] = byte((11966*r00+40255*g00+4064*b00+32768)>>16 + 16)
-			yrow1[evenW] = byte((11966*r01+40255*g01+4064*b01+32768)>>16 + 16)
-			sr := (r00 + r01) << 1
-			sg := (g00 + g01) << 1
-			sb := (b00 + b01) << 1
-			uvrow[evenW] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
-			uvrow[evenW+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
+			r00, g00, b00 := s0[0], s0[1], s0[2]
+			r01, g01, b01 := s1[0], s1[1], s1[2]
+			yrow0[evenW] = byte((rgbYRTab[r00] + rgbYGTab[g00] + rgbYBTab[b00]) >> 16)
+			yrow1[evenW] = byte((rgbYRTab[r01] + rgbYGTab[g01] + rgbYBTab[b01]) >> 16)
+			sr := (int32(r00) + int32(r01)) << 1
+			sg := (int32(g00) + int32(g01)) << 1
+			sb := (int32(b00) + int32(b01)) << 1
+			uvrow[evenW] = byte((-1649*sr - 5546*sg + 7195*sb + uvOff) >> 16)
+			uvrow[evenW+1] = byte((7195*sr - 6535*sg - 660*sb + uvOff) >> 16)
 		}
 	}
 	if evenH < h {
@@ -609,23 +615,23 @@ func rgbaToNV12(img *image.RGBA) *codec.Frame {
 		uvrow := f.UV[(evenH/2)*f.UVStride : (evenH/2)*f.UVStride+cw*2]
 		for x := 0; x < evenW; x += 2 {
 			o := x * 4
-			r0, g0, b0 := int32(srow[o]), int32(srow[o+1]), int32(srow[o+2])
-			r1, g1, b1 := int32(srow[o+4]), int32(srow[o+5]), int32(srow[o+6])
-			yrow[x] = byte((11966*r0+40255*g0+4064*b0+32768)>>16 + 16)
-			yrow[x+1] = byte((11966*r1+40255*g1+4064*b1+32768)>>16 + 16)
-			sr := (r0 + r1) << 1
-			sg := (g0 + g1) << 1
-			sb := (b0 + b1) << 1
-			uvrow[x] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
-			uvrow[x+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
+			r0, g0, b0 := srow[o], srow[o+1], srow[o+2]
+			r1, g1, b1 := srow[o+4], srow[o+5], srow[o+6]
+			yrow[x] = byte((rgbYRTab[r0] + rgbYGTab[g0] + rgbYBTab[b0]) >> 16)
+			yrow[x+1] = byte((rgbYRTab[r1] + rgbYGTab[g1] + rgbYBTab[b1]) >> 16)
+			sr := (int32(r0) + int32(r1)) << 1
+			sg := (int32(g0) + int32(g1)) << 1
+			sb := (int32(b0) + int32(b1)) << 1
+			uvrow[x] = byte((-1649*sr - 5546*sg + 7195*sb + uvOff) >> 16)
+			uvrow[x+1] = byte((7195*sr - 6535*sg - 660*sb + uvOff) >> 16)
 		}
 		if evenW < w {
 			o := evenW * 4
-			r0, g0, b0 := int32(srow[o]), int32(srow[o+1]), int32(srow[o+2])
-			yrow[evenW] = byte((11966*r0+40255*g0+4064*b0+32768)>>16 + 16)
-			sr, sg, sb := r0<<2, g0<<2, b0<<2
-			uvrow[evenW] = byte((-1649*sr-5546*sg+7195*sb+32768)>>16 + 128)
-			uvrow[evenW+1] = byte((7195*sr-6535*sg-660*sb+32768)>>16 + 128)
+			r0, g0, b0 := srow[o], srow[o+1], srow[o+2]
+			yrow[evenW] = byte((rgbYRTab[r0] + rgbYGTab[g0] + rgbYBTab[b0]) >> 16)
+			sr, sg, sb := int32(r0)<<2, int32(g0)<<2, int32(b0)<<2
+			uvrow[evenW] = byte((-1649*sr - 5546*sg + 7195*sb + uvOff) >> 16)
+			uvrow[evenW+1] = byte((7195*sr - 6535*sg - 660*sb + uvOff) >> 16)
 		}
 	}
 	return f

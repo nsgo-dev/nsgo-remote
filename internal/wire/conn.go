@@ -354,10 +354,13 @@ func (c *Conn) SendAudio(m *Audio) {
 // connection with a *ClosedError.
 func (c *Conn) Receive() (Message, error) {
 	for {
-		t, payload, err := c.r.next()
+		t, payload, pre, err := c.r.nextMessage()
 		if err != nil {
 			c.fail(err)
 			return nil, c.err
+		}
+		if pre != nil {
+			return pre, nil
 		}
 		if t == TypeHeartbeat {
 			var hb Heartbeat
@@ -570,6 +573,9 @@ func (c *Conn) write() {
 			} else {
 				bulkType = m.Type()
 				bulkBuf = m.appendTo(bulkBuf[:0])
+				if fd, ok := m.(*FileData); ok && fd.OnWritten != nil {
+					fd.OnWritten()
+				}
 				bulkOff = 0
 				bulkActive = true
 			}
@@ -632,8 +638,12 @@ func (c *Conn) write() {
 						return
 					}
 				}
+				onWritten := bulkFD.OnWritten
 				bulkFD = nil
 				bulkActive = false
+				if onWritten != nil {
+					onWritten()
+				}
 			} else {
 				rem := len(bulkBuf) - bulkOff
 				n := min(rem, chunkSize)

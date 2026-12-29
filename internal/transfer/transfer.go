@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-remote/internal/wire"
@@ -380,9 +381,33 @@ var fileWriterPool = sync.Pool{
 	New: func() any { return bufio.NewWriterSize(nil, 128<<10) },
 }
 
-// sendSlabSize reads up to 8 FileData chunks per syscall and allocation while
-// bounding memory retained in flight by the bulk queue.
+// sendSlabSize reads up to 8 FileData chunks per syscall while bounding memory
+// retained in flight by the bulk queue.
 const sendSlabSize = wire.MaxFileData * 8
+
+type sendSlab struct {
+	buf     [sendSlabSize]byte
+	msgs    [8]wire.FileData
+	refs    atomic.Int32
+	release func()
+}
+
+func (s *sendSlab) put() {
+	if s.refs.Add(-1) == 0 {
+		sendSlabPool.Put(s)
+	}
+}
+
+var sendSlabPool sync.Pool
+
+func getSendSlab() *sendSlab {
+	if v := sendSlabPool.Get(); v != nil {
+		return v.(*sendSlab)
+	}
+	s := &sendSlab{}
+	s.release = s.put
+	return s
+}
 
 func (m *Manager) sendFile(ctx context.Context, id uint32, e entry, sent *int64, progress func()) error {
 	f, err := os.Open(e.src)
@@ -397,23 +422,28 @@ func (m *Manager) sendFile(ctx context.Context, id uint32, e entry, sent *int64,
 			slabLen = int(rem)
 		}
 		// Each slab is sliced into immutable FileData payloads kept by the
-		// bulk queue until written.
-		slab := make([]byte, slabLen)
-		n, err := io.ReadFull(f, slab)
+		// bulk queue until wire.Conn writes them and invokes OnWritten.
+		slab := getSendSlab()
+		n, err := io.ReadFull(f, slab.buf[:slabLen])
 		if n > 0 {
 			chunks := (n + wire.MaxFileData - 1) / wire.MaxFileData
-			msgs := make([]wire.FileData, chunks)
+			slab.refs.Store(int32(chunks))
 			for i, off := 0, 0; off < n; i, off = i+1, off+wire.MaxFileData {
 				end := min(off+wire.MaxFileData, n)
-				msgs[i] = wire.FileData{ID: id, Data: slab[off:end:end]}
-				if err := m.conn.SendBulk(ctx, &msgs[i]); err != nil {
-					return err
+				slab.msgs[i] = wire.FileData{ID: id, Data: slab.buf[off:end:end], OnWritten: slab.release}
+				if serr := m.conn.SendBulk(ctx, &slab.msgs[i]); serr != nil {
+					if slab.refs.Add(-int32(chunks-i)) == 0 {
+						sendSlabPool.Put(slab)
+					}
+					return serr
 				}
 				chunkN := int64(end - off)
 				*sent += chunkN
 				rem -= chunkN
 				progress()
 			}
+		} else {
+			sendSlabPool.Put(slab)
 		}
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			return nil
@@ -493,6 +523,7 @@ func (m *Manager) receive(msg wire.Message) {
 				m.fail(in, err, true)
 			}
 		}
+		wire.ReleaseFileData(msg)
 	case *wire.FileEnd:
 		if in := m.incoming(msg.ID); in != nil {
 			m.end(in, msg.Error)

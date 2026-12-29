@@ -26,7 +26,7 @@ type fingerprint [sha256.Size]byte
 
 type fpHasher struct {
 	h   hash.Hash
-	buf [1024]byte
+	buf [8192]byte
 	tag [2]byte
 	sum [sha256.Size]byte
 }

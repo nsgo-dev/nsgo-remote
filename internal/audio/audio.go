@@ -155,6 +155,15 @@ func (v *converter) convertInterleavedFloat32(dst, s []float32, n int) []float32
 				x := s[i]
 				out[i*2], out[i*2+1] = x, x
 			}
+		case 6:
+			_ = s[n*6-1]
+			in := s
+			for i := range n {
+				c := in[2] * surroundHalf
+				out[i*2] = in[0] + c + in[4]*surroundHalf
+				out[i*2+1] = in[1] + c + in[5]*surroundHalf
+				in = in[6:]
+			}
 		default:
 			for i := range n {
 				off := i * ch

@@ -27,6 +27,18 @@ var (
 	yuvClampB   [1024]uint32
 	yuvClampG   [1024]uint32
 	yuvClampR   [1024]uint32
+
+	// BT.709 video-range BGRA-to-NV12 lookup tables matching
+	// (47*r+157*g+16*b+128)>>8+16 and the U/V equivalents bit-for-bit.
+	bgraYRTab [256]int32
+	bgraYGTab [256]int32
+	bgraYBTab [256]int32
+	bgraURTab [256]int32
+	bgraUGTab [256]int32
+	bgraUBTab [256]int32
+	bgraVRTab [256]int32
+	bgraVGTab [256]int32
+	bgraVBTab [256]int32
 )
 
 const yuvClampOff = 384
@@ -40,6 +52,17 @@ func init() {
 		yuvGUTab[i] = -55 * d
 		yuvGVTab[i] = -136 * d
 		yuvRVTab[i] = 459 * d
+
+		v := int32(i)
+		bgraYRTab[i] = 47*v + 128 + (16 << 8)
+		bgraYGTab[i] = 157 * v
+		bgraYBTab[i] = 16 * v
+		bgraURTab[i] = -26*v + 128 + (128 << 8)
+		bgraUGTab[i] = -87 * v
+		bgraUBTab[i] = 112 * v
+		bgraVRTab[i] = 112*v + 128 + (128 << 8)
+		bgraVGTab[i] = -102 * v
+		bgraVBTab[i] = -10 * v
 	}
 	for i := range yuvClampTab {
 		v := i - yuvClampOff
@@ -451,47 +474,41 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 				}
 				if sameW {
 					_ = srow[rw*4-1]
+					s := srow
 					x := 0
 					for ; x+4 <= evenW; x += 4 {
-						o := x * 4
-						q0 := binary.LittleEndian.Uint64(srow[o:])
-						q1 := binary.LittleEndian.Uint64(srow[o+8:])
+						b0, g0, r0 := s[0], s[1], s[2]
+						b1, g1, r1 := s[4], s[5], s[6]
+						b2, g2, r2 := s[8], s[9], s[10]
+						b3, g3, r3 := s[12], s[13], s[14]
+						s = s[16:]
 
-						b0, g0, r0 := int32(q0&0xFF), int32((q0>>8)&0xFF), int32((q0>>16)&0xFF)
-						b1, g1, r1 := int32((q0>>32)&0xFF), int32((q0>>40)&0xFF), int32((q0>>48)&0xFF)
-						b2, g2, r2 := int32(q1&0xFF), int32((q1>>8)&0xFF), int32((q1>>16)&0xFF)
-						b3, g3, r3 := int32((q1>>32)&0xFF), int32((q1>>40)&0xFF), int32((q1>>48)&0xFF)
-
-						y0 := uint32(byte((47*r0+157*g0+16*b0+128)>>8 + 16))
-						y1 := uint32(byte((47*r1+157*g1+16*b1+128)>>8 + 16))
-						y2 := uint32(byte((47*r2+157*g2+16*b2+128)>>8 + 16))
-						y3 := uint32(byte((47*r3+157*g3+16*b3+128)>>8 + 16))
+						y0 := uint32((bgraYRTab[r0] + bgraYGTab[g0] + bgraYBTab[b0]) >> 8)
+						y1 := uint32((bgraYRTab[r1] + bgraYGTab[g1] + bgraYBTab[b1]) >> 8)
+						y2 := uint32((bgraYRTab[r2] + bgraYGTab[g2] + bgraYBTab[b2]) >> 8)
+						y3 := uint32((bgraYRTab[r3] + bgraYGTab[g3] + bgraYBTab[b3]) >> 8)
 						binary.LittleEndian.PutUint32(drow[x:], y0|y1<<8|y2<<16|y3<<24)
 
-						u0 := uint32(byte((-26*r0-87*g0+112*b0+128)>>8 + 128))
-						v0 := uint32(byte((112*r0-102*g0-10*b0+128)>>8 + 128))
-						u2 := uint32(byte((-26*r2-87*g2+112*b2+128)>>8 + 128))
-						v2 := uint32(byte((112*r2-102*g2-10*b2+128)>>8 + 128))
+						u0 := uint32((bgraURTab[r0] + bgraUGTab[g0] + bgraUBTab[b0]) >> 8)
+						v0 := uint32((bgraVRTab[r0] + bgraVGTab[g0] + bgraVBTab[b0]) >> 8)
+						u2 := uint32((bgraURTab[r2] + bgraUGTab[g2] + bgraUBTab[b2]) >> 8)
+						v2 := uint32((bgraVRTab[r2] + bgraVGTab[g2] + bgraVBTab[b2]) >> 8)
 						binary.LittleEndian.PutUint32(uvrow[x:], u0|v0<<8|u2<<16|v2<<24)
 					}
 					for ; x < evenW; x += 2 {
-						o := x * 4
-						px0 := binary.LittleEndian.Uint32(srow[o:])
-						b0, g0, r0 := int32(px0&0xFF), int32((px0>>8)&0xFF), int32((px0>>16)&0xFF)
-						drow[x] = byte((47*r0+157*g0+16*b0+128)>>8 + 16)
-						uvrow[x] = byte((-26*r0-87*g0+112*b0+128)>>8 + 128)
-						uvrow[x+1] = byte((112*r0-102*g0-10*b0+128)>>8 + 128)
-
-						px1 := binary.LittleEndian.Uint32(srow[o+4:])
-						b1, g1, r1 := int32(px1&0xFF), int32((px1>>8)&0xFF), int32((px1>>16)&0xFF)
-						drow[x+1] = byte((47*r1+157*g1+16*b1+128)>>8 + 16)
+						b0, g0, r0 := s[0], s[1], s[2]
+						b1, g1, r1 := s[4], s[5], s[6]
+						s = s[8:]
+						drow[x] = byte((bgraYRTab[r0] + bgraYGTab[g0] + bgraYBTab[b0]) >> 8)
+						uvrow[x] = byte((bgraURTab[r0] + bgraUGTab[g0] + bgraUBTab[b0]) >> 8)
+						uvrow[x+1] = byte((bgraVRTab[r0] + bgraVGTab[g0] + bgraVBTab[b0]) >> 8)
+						drow[x+1] = byte((bgraYRTab[r1] + bgraYGTab[g1] + bgraYBTab[b1]) >> 8)
 					}
 					if evenW < rw {
-						px0 := binary.LittleEndian.Uint32(srow[evenW*4:])
-						b0, g0, r0 := int32(px0&0xFF), int32((px0>>8)&0xFF), int32((px0>>16)&0xFF)
-						drow[evenW] = byte((47*r0+157*g0+16*b0+128)>>8 + 16)
-						uvrow[evenW] = byte((-26*r0-87*g0+112*b0+128)>>8 + 128)
-						uvrow[evenW+1] = byte((112*r0-102*g0-10*b0+128)>>8 + 128)
+						b0, g0, r0 := s[0], s[1], s[2]
+						drow[evenW] = byte((bgraYRTab[r0] + bgraYGTab[g0] + bgraYBTab[b0]) >> 8)
+						uvrow[evenW] = byte((bgraURTab[r0] + bgraUGTab[g0] + bgraUBTab[b0]) >> 8)
+						uvrow[evenW+1] = byte((bgraVRTab[r0] + bgraVGTab[g0] + bgraVBTab[b0]) >> 8)
 					}
 				} else {
 					_ = sx[rw-1]
@@ -502,59 +519,57 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 						px2 := binary.LittleEndian.Uint32(srow[sx[x+2]*4:])
 						px3 := binary.LittleEndian.Uint32(srow[sx[x+3]*4:])
 
-						b0, g0, r0 := int32(px0&0xFF), int32((px0>>8)&0xFF), int32((px0>>16)&0xFF)
-						b1, g1, r1 := int32(px1&0xFF), int32((px1>>8)&0xFF), int32((px1>>16)&0xFF)
-						b2, g2, r2 := int32(px2&0xFF), int32((px2>>8)&0xFF), int32((px2>>16)&0xFF)
-						b3, g3, r3 := int32(px3&0xFF), int32((px3>>8)&0xFF), int32((px3>>16)&0xFF)
+						b0, g0, r0 := byte(px0), byte(px0>>8), byte(px0>>16)
+						b1, g1, r1 := byte(px1), byte(px1>>8), byte(px1>>16)
+						b2, g2, r2 := byte(px2), byte(px2>>8), byte(px2>>16)
+						b3, g3, r3 := byte(px3), byte(px3>>8), byte(px3>>16)
 
-						y0 := uint32(byte((47*r0+157*g0+16*b0+128)>>8 + 16))
-						y1 := uint32(byte((47*r1+157*g1+16*b1+128)>>8 + 16))
-						y2 := uint32(byte((47*r2+157*g2+16*b2+128)>>8 + 16))
-						y3 := uint32(byte((47*r3+157*g3+16*b3+128)>>8 + 16))
+						y0 := uint32((bgraYRTab[r0] + bgraYGTab[g0] + bgraYBTab[b0]) >> 8)
+						y1 := uint32((bgraYRTab[r1] + bgraYGTab[g1] + bgraYBTab[b1]) >> 8)
+						y2 := uint32((bgraYRTab[r2] + bgraYGTab[g2] + bgraYBTab[b2]) >> 8)
+						y3 := uint32((bgraYRTab[r3] + bgraYGTab[g3] + bgraYBTab[b3]) >> 8)
 						binary.LittleEndian.PutUint32(drow[x:], y0|y1<<8|y2<<16|y3<<24)
 
-						u0 := uint32(byte((-26*r0-87*g0+112*b0+128)>>8 + 128))
-						v0 := uint32(byte((112*r0-102*g0-10*b0+128)>>8 + 128))
-						u2 := uint32(byte((-26*r2-87*g2+112*b2+128)>>8 + 128))
-						v2 := uint32(byte((112*r2-102*g2-10*b2+128)>>8 + 128))
+						u0 := uint32((bgraURTab[r0] + bgraUGTab[g0] + bgraUBTab[b0]) >> 8)
+						v0 := uint32((bgraVRTab[r0] + bgraVGTab[g0] + bgraVBTab[b0]) >> 8)
+						u2 := uint32((bgraURTab[r2] + bgraUGTab[g2] + bgraUBTab[b2]) >> 8)
+						v2 := uint32((bgraVRTab[r2] + bgraVGTab[g2] + bgraVBTab[b2]) >> 8)
 						binary.LittleEndian.PutUint32(uvrow[x:], u0|v0<<8|u2<<16|v2<<24)
 					}
 					for ; x < evenW; x += 2 {
 						px0 := binary.LittleEndian.Uint32(srow[sx[x]*4:])
-						b0, g0, r0 := int32(px0&0xFF), int32((px0>>8)&0xFF), int32((px0>>16)&0xFF)
-						drow[x] = byte((47*r0+157*g0+16*b0+128)>>8 + 16)
-						uvrow[x] = byte((-26*r0-87*g0+112*b0+128)>>8 + 128)
-						uvrow[x+1] = byte((112*r0-102*g0-10*b0+128)>>8 + 128)
+						b0, g0, r0 := byte(px0), byte(px0>>8), byte(px0>>16)
+						drow[x] = byte((bgraYRTab[r0] + bgraYGTab[g0] + bgraYBTab[b0]) >> 8)
+						uvrow[x] = byte((bgraURTab[r0] + bgraUGTab[g0] + bgraUBTab[b0]) >> 8)
+						uvrow[x+1] = byte((bgraVRTab[r0] + bgraVGTab[g0] + bgraVBTab[b0]) >> 8)
 
 						px1 := binary.LittleEndian.Uint32(srow[sx[x+1]*4:])
-						b1, g1, r1 := int32(px1&0xFF), int32((px1>>8)&0xFF), int32((px1>>16)&0xFF)
-						drow[x+1] = byte((47*r1+157*g1+16*b1+128)>>8 + 16)
+						drow[x+1] = byte((bgraYRTab[byte(px1>>16)] + bgraYGTab[byte(px1>>8)] + bgraYBTab[byte(px1)]) >> 8)
 					}
 					if evenW < rw {
 						px0 := binary.LittleEndian.Uint32(srow[sx[evenW]*4:])
-						b0, g0, r0 := int32(px0&0xFF), int32((px0>>8)&0xFF), int32((px0>>16)&0xFF)
-						drow[evenW] = byte((47*r0+157*g0+16*b0+128)>>8 + 16)
-						uvrow[evenW] = byte((-26*r0-87*g0+112*b0+128)>>8 + 128)
-						uvrow[evenW+1] = byte((112*r0-102*g0-10*b0+128)>>8 + 128)
+						b0, g0, r0 := byte(px0), byte(px0>>8), byte(px0>>16)
+						drow[evenW] = byte((bgraYRTab[r0] + bgraYGTab[g0] + bgraYBTab[b0]) >> 8)
+						uvrow[evenW] = byte((bgraURTab[r0] + bgraUGTab[g0] + bgraUBTab[b0]) >> 8)
+						uvrow[evenW+1] = byte((bgraVRTab[r0] + bgraVGTab[g0] + bgraVBTab[b0]) >> 8)
 					}
 				}
 			} else {
 				if sameW {
 					_ = srow[rw*4-1]
+					s := srow
 					x := 0
 					for ; x+4 <= rw; x += 4 {
-						o := x * 4
-						q0 := binary.LittleEndian.Uint64(srow[o:])
-						q1 := binary.LittleEndian.Uint64(srow[o+8:])
-						y0 := uint32(byte((47*int32((q0>>16)&0xFF)+157*int32((q0>>8)&0xFF)+16*int32(q0&0xFF)+128)>>8 + 16))
-						y1 := uint32(byte((47*int32((q0>>48)&0xFF)+157*int32((q0>>40)&0xFF)+16*int32((q0>>32)&0xFF)+128)>>8 + 16))
-						y2 := uint32(byte((47*int32((q1>>16)&0xFF)+157*int32((q1>>8)&0xFF)+16*int32(q1&0xFF)+128)>>8 + 16))
-						y3 := uint32(byte((47*int32((q1>>48)&0xFF)+157*int32((q1>>40)&0xFF)+16*int32((q1>>32)&0xFF)+128)>>8 + 16))
+						y0 := uint32((bgraYRTab[s[2]] + bgraYGTab[s[1]] + bgraYBTab[s[0]]) >> 8)
+						y1 := uint32((bgraYRTab[s[6]] + bgraYGTab[s[5]] + bgraYBTab[s[4]]) >> 8)
+						y2 := uint32((bgraYRTab[s[10]] + bgraYGTab[s[9]] + bgraYBTab[s[8]]) >> 8)
+						y3 := uint32((bgraYRTab[s[14]] + bgraYGTab[s[13]] + bgraYBTab[s[12]]) >> 8)
+						s = s[16:]
 						binary.LittleEndian.PutUint32(drow[x:], y0|y1<<8|y2<<16|y3<<24)
 					}
 					for ; x < rw; x++ {
-						px := binary.LittleEndian.Uint32(srow[x*4:])
-						drow[x] = byte((47*int32((px>>16)&0xFF)+157*int32((px>>8)&0xFF)+16*int32(px&0xFF)+128)>>8 + 16)
+						drow[x] = byte((bgraYRTab[s[2]] + bgraYGTab[s[1]] + bgraYBTab[s[0]]) >> 8)
+						s = s[4:]
 					}
 				} else {
 					_ = sx[rw-1]
@@ -564,15 +579,15 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 						px1 := binary.LittleEndian.Uint32(srow[sx[x+1]*4:])
 						px2 := binary.LittleEndian.Uint32(srow[sx[x+2]*4:])
 						px3 := binary.LittleEndian.Uint32(srow[sx[x+3]*4:])
-						y0 := uint32(byte((47*int32((px0>>16)&0xFF)+157*int32((px0>>8)&0xFF)+16*int32(px0&0xFF)+128)>>8 + 16))
-						y1 := uint32(byte((47*int32((px1>>16)&0xFF)+157*int32((px1>>8)&0xFF)+16*int32(px1&0xFF)+128)>>8 + 16))
-						y2 := uint32(byte((47*int32((px2>>16)&0xFF)+157*int32((px2>>8)&0xFF)+16*int32(px2&0xFF)+128)>>8 + 16))
-						y3 := uint32(byte((47*int32((px3>>16)&0xFF)+157*int32((px3>>8)&0xFF)+16*int32(px3&0xFF)+128)>>8 + 16))
+						y0 := uint32((bgraYRTab[byte(px0>>16)] + bgraYGTab[byte(px0>>8)] + bgraYBTab[byte(px0)]) >> 8)
+						y1 := uint32((bgraYRTab[byte(px1>>16)] + bgraYGTab[byte(px1>>8)] + bgraYBTab[byte(px1)]) >> 8)
+						y2 := uint32((bgraYRTab[byte(px2>>16)] + bgraYGTab[byte(px2>>8)] + bgraYBTab[byte(px2)]) >> 8)
+						y3 := uint32((bgraYRTab[byte(px3>>16)] + bgraYGTab[byte(px3>>8)] + bgraYBTab[byte(px3)]) >> 8)
 						binary.LittleEndian.PutUint32(drow[x:], y0|y1<<8|y2<<16|y3<<24)
 					}
 					for ; x < rw; x++ {
 						px := binary.LittleEndian.Uint32(srow[sx[x]*4:])
-						drow[x] = byte((47*int32((px>>16)&0xFF)+157*int32((px>>8)&0xFF)+16*int32(px&0xFF)+128)>>8 + 16)
+						drow[x] = byte((bgraYRTab[byte(px>>16)] + bgraYGTab[byte(px>>8)] + bgraYBTab[byte(px)]) >> 8)
 					}
 				}
 			}

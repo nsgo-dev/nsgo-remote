@@ -187,3 +187,19 @@ func BenchmarkConverter_Interleaved_Stereo48k_Int32(b *testing.B) {
 		dst = c.convertInterleavedInt32(dst[:0], in, n)
 	}
 }
+
+func BenchmarkConverter_Interleaved_Surround51_48k_Float32(b *testing.B) {
+	const n = 480
+	in := make([]float32, n*6)
+	for i := range in {
+		in[i] = float32(i%100) * 0.005
+	}
+	c := converter{channels: 6, rate: 48000, format: sampleFloat32}
+	dst := make([]float32, 0, n*2)
+	b.SetBytes(int64(len(in) * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		dst = c.convertInterleavedFloat32(dst[:0], in, n)
+	}
+}

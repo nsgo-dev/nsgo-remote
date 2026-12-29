@@ -301,6 +301,29 @@ func BenchmarkConn_WriteRead_FileData16KB(b *testing.B) {
 	}
 }
 
+func BenchmarkConn_WriteRead_FileData16KB_Pooled(b *testing.B) {
+	c1, c2 := newBenchConns(b)
+	data := bytes.Repeat([]byte{0x55, 0xaa, 0x11, 0x22}, MaxFileData/4)
+	fd := &FileData{ID: 1, Data: data}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := c1.SendBulk(b.Context(), fd); err != nil {
+			b.Fatal(err)
+		}
+		m, err := c2.Receive()
+		if err != nil {
+			b.Fatal(err)
+		}
+		got := m.(*FileData)
+		if len(got.Data) != len(data) {
+			b.Fatal("short file data")
+		}
+		ReleaseFileData(got)
+	}
+}
+
 func TestFrameReaderPartialOverflowAndTruncatedPeek(t *testing.T) {
 	// Simultaneously interleave 6 chunked message types (> inline 4 slots) to
 	// exercise partialOverflow as well as inline partial slots.
@@ -389,4 +412,85 @@ func TestFrameReaderPartialOverflowAndTruncatedPeek(t *testing.T) {
 			t.Fatalf("zero frame: typ=%d len=%d err=%v, want typ=%d", typ, len(payload), err, wantType)
 		}
 	}
+}
+
+func TestPooledFileDataAndOnWritten(t *testing.T) {
+	a, b := newTestConnPair(t)
+
+	// Verify OnWritten fires and ReleaseFileData recycles cleanly across normal,
+	// empty, and full MaxFileData chunks.
+	cases := [][]byte{
+		{},
+		[]byte("hello world"),
+		bytes.Repeat([]byte{0x3c, 0xa5, 0x5a, 0xc3}, MaxFileData/4),
+	}
+	for i, want := range cases {
+		done := make(chan struct{}, 1)
+		fd := &FileData{
+			ID:        uint32(i + 1),
+			Data:      want,
+			OnWritten: func() { done <- struct{}{} },
+		}
+		if err := a.SendBulk(t.Context(), fd); err != nil {
+			t.Fatalf("case %d SendBulk: %v", i, err)
+		}
+		m, err := b.Receive()
+		if err != nil {
+			t.Fatalf("case %d Receive: %v", i, err)
+		}
+		<-done
+		got, ok := m.(*FileData)
+		if !ok || got.ID != uint32(i+1) || !bytes.Equal(got.Data, want) {
+			t.Fatalf("case %d mismatch: got %+v", i, got)
+		}
+		ReleaseFileData(got)
+	}
+
+	// Verify forward-compat trailing bytes and short FileData errors in
+	// readPooledFileData.
+	payload := append(marshal(&FileData{ID: 9, Data: []byte("abc")}), 0xde, 0xad)
+	stream := appendFrame(nil, byte(TypeFileData), payload)
+	fr := newFrameReader(bytes.NewReader(stream))
+	_, _, msg, err := fr.nextMessage()
+	if err != nil {
+		t.Fatalf("trailing FileData: %v", err)
+	}
+	got := msg.(*FileData)
+	if got.ID != 9 || string(got.Data) != "abc" {
+		t.Fatalf("trailing FileData got %+v", got)
+	}
+	ReleaseFileData(got)
+
+	// Short/truncated length inside FileData payload must fail.
+	bad := appendFrame(nil, byte(TypeFileData), []byte{0, 0, 0, 1, 50, 'a', 'b'})
+	if _, _, _, err := newFrameReader(bytes.NewReader(bad)).nextMessage(); err == nil {
+		t.Fatal("expected error for short FileData payload")
+	}
+}
+
+func newTestConnPair(t *testing.T) (*Conn, *Conn) {
+	t.Helper()
+	r1, w1 := io.Pipe()
+	r2, w2 := io.Pipe()
+	a := pipePair{r: r1, w: w2}
+	c := pipePair{r: r2, w: w1}
+	hb := Heartbeats{Interval: time.Hour, Timeout: time.Hour}
+	done := make(chan *Conn, 1)
+	go func() {
+		conn, _, err := Open(c, Hello{Codecs: []string{"h264"}}, hb)
+		if err != nil {
+			panic(err)
+		}
+		done <- conn
+	}()
+	c1, _, err := Open(a, Hello{Codecs: []string{"h264"}}, hb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2 := <-done
+	t.Cleanup(func() {
+		c1.Close("test")
+		c2.Close("test")
+	})
+	return c1, c2
 }

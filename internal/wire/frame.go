@@ -186,22 +186,101 @@ func (r *frameReader) delPartial(t Type, idx int) {
 
 // next returns the next whole message's type and payload.
 func (r *frameReader) next() (Type, []byte, error) {
+	t, payload, _, err := r.nextCore(false)
+	return t, payload, err
+}
+
+// nextMessage returns either a pre-decoded pooled message (for single-chunk
+// FileData) or the next whole message's type and payload.
+func (r *frameReader) nextMessage() (Type, []byte, Message, error) {
+	return r.nextCore(true)
+}
+
+func (r *frameReader) readPooledFileData(n int) (*FileData, error) {
+	prefixLen := min(n, 4+binary.MaxVarintLen64)
+	var pfx []byte
+	if p, err := r.r.Peek(prefixLen); err == nil {
+		pfx = p
+	} else {
+		if err := readFull(r.r, r.scratch[:prefixLen]); err != nil {
+			return nil, noEOF(err)
+		}
+		pfx = r.scratch[:prefixLen]
+	}
+	id := binary.BigEndian.Uint32(pfx[:4])
+	dlen, k := binary.Uvarint(pfx[4:prefixLen])
+	hdrLen := 4 + k
+	if k <= 0 || dlen > uint64(n-hdrLen) {
+		return nil, fmt.Errorf("wire: a short message of type %d", TypeFileData)
+	}
+	fd := fileDataPool.Get().(*FileData)
+	fd.ID = id
+	fd.Data = fd.Data[:int(dlen)]
+	if &pfx[0] != &r.scratch[0] {
+		_, _ = r.r.Discard(hdrLen)
+		if err := readFull(r.r, fd.Data); err != nil {
+			ReleaseFileData(fd)
+			return nil, noEOF(err)
+		}
+		if trailing := n - hdrLen - int(dlen); trailing > 0 {
+			if _, err := io.CopyN(io.Discard, r.r, int64(trailing)); err != nil {
+				ReleaseFileData(fd)
+				return nil, noEOF(err)
+			}
+		}
+		return fd, nil
+	}
+	already := min(prefixLen-hdrLen, int(dlen))
+	if already > 0 {
+		copy(fd.Data[:already], r.scratch[hdrLen:hdrLen+already])
+	}
+	if already < int(dlen) {
+		if err := readFull(r.r, fd.Data[already:]); err != nil {
+			ReleaseFileData(fd)
+			return nil, noEOF(err)
+		}
+	}
+	if trailing := n - max(prefixLen, hdrLen+int(dlen)); trailing > 0 {
+		if _, err := io.CopyN(io.Discard, r.r, int64(trailing)); err != nil {
+			ReleaseFileData(fd)
+			return nil, noEOF(err)
+		}
+	}
+	return fd, nil
+}
+
+func (r *frameReader) nextCore(poolFileData bool) (Type, []byte, Message, error) {
 	for {
-		var hdr []byte
-		if r.r.Buffered() >= headerSize {
-			hdr, _ = r.r.Peek(headerSize)
+		var t Type
+		var more bool
+		var n uint32
+		if avail := r.r.Buffered(); avail >= headerSize {
+			hdr, _ := r.r.Peek(headerSize)
+			t = Type(hdr[0] &^ moreFlag)
+			more = hdr[0]&moreFlag != 0
+			n = binary.BigEndian.Uint32(hdr[1:])
+			if !more && n <= maxFrame && r.partialN == 0 && len(r.partialOverflow) == 0 && !aliasesPayload(t) {
+				if n == 0 {
+					_, _ = r.r.Discard(headerSize)
+					return t, r.scratch[:0], nil, nil
+				}
+				if avail >= headerSize+int(n) {
+					buf, _ := r.r.Peek(headerSize + int(n))
+					_, _ = r.r.Discard(headerSize + int(n))
+					return t, buf[headerSize:], nil, nil
+				}
+			}
 			_, _ = r.r.Discard(headerSize)
 		} else {
 			if err := readFull(r.r, r.header[:]); err != nil {
-				return 0, nil, err
+				return 0, nil, nil, err
 			}
-			hdr = r.header[:]
+			t = Type(r.header[0] &^ moreFlag)
+			more = r.header[0]&moreFlag != 0
+			n = binary.BigEndian.Uint32(r.header[1:])
 		}
-		t := Type(hdr[0] &^ moreFlag)
-		more := hdr[0]&moreFlag != 0
-		n := binary.BigEndian.Uint32(hdr[1:])
 		if n > maxFrame {
-			return 0, nil, fmt.Errorf("%w: a frame of %d bytes", errTooLarge, n)
+			return 0, nil, nil, fmt.Errorf("%w: a frame of %d bytes", errTooLarge, n)
 		}
 		var prev []byte
 		idx := -1
@@ -211,13 +290,20 @@ func (r *frameReader) next() (Type, []byte, error) {
 		if prev == nil {
 			if !more {
 				if n == 0 {
-					return t, r.scratch[:0], nil
+					return t, r.scratch[:0], nil, nil
+				}
+				if poolFileData && t == TypeFileData && n >= 5 && n <= chunkSize {
+					fd, err := r.readPooledFileData(int(n))
+					if err != nil {
+						return 0, nil, nil, err
+					}
+					return t, nil, fd, nil
 				}
 				if !aliasesPayload(t) {
 					if r.r.Buffered() >= int(n) {
 						payload, _ := r.r.Peek(int(n))
 						_, _ = r.r.Discard(int(n))
-						return t, payload, nil
+						return t, payload, nil, nil
 					}
 					var payload []byte
 					if int(n) <= len(r.scratch) {
@@ -226,15 +312,15 @@ func (r *frameReader) next() (Type, []byte, error) {
 						payload = make([]byte, n)
 					}
 					if err := readFull(r.r, payload); err != nil {
-						return 0, nil, noEOF(err)
+						return 0, nil, nil, noEOF(err)
 					}
-					return t, payload, nil
+					return t, payload, nil, nil
 				}
 				payload := make([]byte, n)
 				if err := readFull(r.r, payload); err != nil {
-					return 0, nil, noEOF(err)
+					return 0, nil, nil, noEOF(err)
 				}
-				return t, payload, nil
+				return t, payload, nil, nil
 			}
 			var capHint int
 			switch t {
@@ -254,7 +340,7 @@ func (r *frameReader) next() (Type, []byte, error) {
 			}
 			payload := make([]byte, n, capHint)
 			if err := readFull(r.r, payload); err != nil {
-				return 0, nil, noEOF(err)
+				return 0, nil, nil, noEOF(err)
 			}
 			r.setPartial(t, payload, -1)
 			continue
@@ -262,7 +348,7 @@ func (r *frameReader) next() (Type, []byte, error) {
 		off := len(prev)
 		need := off + int(n)
 		if need > maxMessage {
-			return 0, nil, fmt.Errorf("%w: a message over %d bytes", errTooLarge, maxMessage)
+			return 0, nil, nil, fmt.Errorf("%w: a message over %d bytes", errTooLarge, maxMessage)
 		}
 		if cap(prev) < need {
 			newCap := min(max(need, cap(prev)*2), maxMessage)
@@ -273,14 +359,14 @@ func (r *frameReader) next() (Type, []byte, error) {
 			prev = prev[:need]
 		}
 		if err := readFull(r.r, prev[off:]); err != nil {
-			return 0, nil, noEOF(err)
+			return 0, nil, nil, noEOF(err)
 		}
 		if more {
 			r.setPartial(t, prev, idx)
 			continue
 		}
 		r.delPartial(t, idx)
-		return t, prev, nil
+		return t, prev, nil, nil
 	}
 }
 
