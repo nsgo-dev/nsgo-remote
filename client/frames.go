@@ -354,13 +354,19 @@ var (
 	streamMatrix = newYUVMatrix(false, false)
 
 	// 16-bit fixed-point lookup tables derived from streamMatrix for fast
-	// CPU NV12-to-RGBA fallback conversion.
+	// CPU NV12-to-RGBA fallback conversion. streamYOffTab pre-bakes
+	// streamClampOff<<16 so (yy+chroma)>>16 indexes pre-shifted RGB clamp
+	// tables directly without per-channel offset additions or shifts.
 	streamYTab     [256]int32
+	streamYOffTab  [256]int32
 	streamRVTab    [256]int32
 	streamGUTab    [256]int32
 	streamGVTab    [256]int32
 	streamBUTab    [256]int32
 	streamClampTab [1024]uint8
+	streamClampR   [1024]uint32
+	streamClampG   [1024]uint32
+	streamClampB   [1024]uint32
 )
 
 const streamClampOff = 384
@@ -370,6 +376,7 @@ func init() {
 	for i := range 256 {
 		f := float64(i)
 		streamYTab[i] = int32(math.Round(float64(m[0][0])*f*65536)) + 32768
+		streamYOffTab[i] = streamYTab[i] + (streamClampOff << 16)
 		streamRVTab[i] = int32(math.Round((float64(m[0][2])*f + float64(m[0][3])*255) * 65536))
 		streamGUTab[i] = int32(math.Round((float64(m[1][1])*f + float64(m[1][3])*255) * 65536))
 		streamGVTab[i] = int32(math.Round(float64(m[1][2]) * f * 65536))
@@ -377,13 +384,18 @@ func init() {
 	}
 	for i := range streamClampTab {
 		v := i - streamClampOff
+		var c uint8
 		if v < 0 {
-			streamClampTab[i] = 0
+			c = 0
 		} else if v > 255 {
-			streamClampTab[i] = 255
+			c = 255
 		} else {
-			streamClampTab[i] = uint8(v)
+			c = uint8(v)
 		}
+		streamClampTab[i] = c
+		streamClampR[i] = uint32(c)
+		streamClampG[i] = uint32(c) << 8
+		streamClampB[i] = (uint32(c) << 16) | 0xFF000000
 	}
 }
 
@@ -433,26 +445,26 @@ func nv12ToRGBAInto(img *image.RGBA, f *codec.Frame) {
 			bu := streamBUTab[u]
 			o := x * 4
 
-			yy0 := streamYTab[yrow0[x]]
-			p00 := uint32(streamClampTab[uint(((yy0+rv)>>16)+streamClampOff)&1023]) |
-				uint32(streamClampTab[uint(((yy0+guv)>>16)+streamClampOff)&1023])<<8 |
-				uint32(streamClampTab[uint(((yy0+bu)>>16)+streamClampOff)&1023])<<16 | 0xFF000000
+			yy0 := streamYOffTab[yrow0[x]]
+			p00 := streamClampR[uint((yy0+rv)>>16)&1023] |
+				streamClampG[uint((yy0+guv)>>16)&1023] |
+				streamClampB[uint((yy0+bu)>>16)&1023]
 
-			yy1 := streamYTab[yrow0[x+1]]
-			p10 := uint32(streamClampTab[uint(((yy1+rv)>>16)+streamClampOff)&1023]) |
-				uint32(streamClampTab[uint(((yy1+guv)>>16)+streamClampOff)&1023])<<8 |
-				uint32(streamClampTab[uint(((yy1+bu)>>16)+streamClampOff)&1023])<<16 | 0xFF000000
+			yy1 := streamYOffTab[yrow0[x+1]]
+			p10 := streamClampR[uint((yy1+rv)>>16)&1023] |
+				streamClampG[uint((yy1+guv)>>16)&1023] |
+				streamClampB[uint((yy1+bu)>>16)&1023]
 			binary.LittleEndian.PutUint64(drow0[o:], uint64(p00)|uint64(p10)<<32)
 
-			yy2 := streamYTab[yrow1[x]]
-			p01 := uint32(streamClampTab[uint(((yy2+rv)>>16)+streamClampOff)&1023]) |
-				uint32(streamClampTab[uint(((yy2+guv)>>16)+streamClampOff)&1023])<<8 |
-				uint32(streamClampTab[uint(((yy2+bu)>>16)+streamClampOff)&1023])<<16 | 0xFF000000
+			yy2 := streamYOffTab[yrow1[x]]
+			p01 := streamClampR[uint((yy2+rv)>>16)&1023] |
+				streamClampG[uint((yy2+guv)>>16)&1023] |
+				streamClampB[uint((yy2+bu)>>16)&1023]
 
-			yy3 := streamYTab[yrow1[x+1]]
-			p11 := uint32(streamClampTab[uint(((yy3+rv)>>16)+streamClampOff)&1023]) |
-				uint32(streamClampTab[uint(((yy3+guv)>>16)+streamClampOff)&1023])<<8 |
-				uint32(streamClampTab[uint(((yy3+bu)>>16)+streamClampOff)&1023])<<16 | 0xFF000000
+			yy3 := streamYOffTab[yrow1[x+1]]
+			p11 := streamClampR[uint((yy3+rv)>>16)&1023] |
+				streamClampG[uint((yy3+guv)>>16)&1023] |
+				streamClampB[uint((yy3+bu)>>16)&1023]
 			binary.LittleEndian.PutUint64(drow1[o:], uint64(p01)|uint64(p11)<<32)
 		}
 		if evenW < w {
@@ -462,17 +474,17 @@ func nv12ToRGBAInto(img *image.RGBA, f *codec.Frame) {
 			bu := streamBUTab[u]
 			o := evenW * 4
 
-			yy := streamYTab[yrow0[evenW]]
+			yy := streamYOffTab[yrow0[evenW]]
 			binary.LittleEndian.PutUint32(drow0[o:],
-				uint32(streamClampTab[uint(((yy+rv)>>16)+streamClampOff)&1023])|
-					uint32(streamClampTab[uint(((yy+guv)>>16)+streamClampOff)&1023])<<8|
-					uint32(streamClampTab[uint(((yy+bu)>>16)+streamClampOff)&1023])<<16|0xFF000000)
+				streamClampR[uint((yy+rv)>>16)&1023]|
+					streamClampG[uint((yy+guv)>>16)&1023]|
+					streamClampB[uint((yy+bu)>>16)&1023])
 
-			yy = streamYTab[yrow1[evenW]]
+			yy = streamYOffTab[yrow1[evenW]]
 			binary.LittleEndian.PutUint32(drow1[o:],
-				uint32(streamClampTab[uint(((yy+rv)>>16)+streamClampOff)&1023])|
-					uint32(streamClampTab[uint(((yy+guv)>>16)+streamClampOff)&1023])<<8|
-					uint32(streamClampTab[uint(((yy+bu)>>16)+streamClampOff)&1023])<<16|0xFF000000)
+				streamClampR[uint((yy+rv)>>16)&1023]|
+					streamClampG[uint((yy+guv)>>16)&1023]|
+					streamClampB[uint((yy+bu)>>16)&1023])
 		}
 	}
 	if evenH < h {
@@ -483,11 +495,11 @@ func nv12ToRGBAInto(img *image.RGBA, f *codec.Frame) {
 		for x := 0; x < w; x++ {
 			uv := x &^ 1
 			u, v := uvrow[uv], uvrow[uv+1]
-			yy := streamYTab[yrow[x]]
+			yy := streamYOffTab[yrow[x]]
 			binary.LittleEndian.PutUint32(drow[x*4:],
-				uint32(streamClampTab[uint(((yy+streamRVTab[v])>>16)+streamClampOff)&1023])|
-					uint32(streamClampTab[uint(((yy+streamGUTab[u]+streamGVTab[v])>>16)+streamClampOff)&1023])<<8|
-					uint32(streamClampTab[uint(((yy+streamBUTab[u])>>16)+streamClampOff)&1023])<<16|0xFF000000)
+				streamClampR[uint((yy+streamRVTab[v])>>16)&1023]|
+					streamClampG[uint((yy+streamGUTab[u]+streamGVTab[v])>>16)&1023]|
+					streamClampB[uint((yy+streamBUTab[u])>>16)&1023])
 		}
 	}
 }

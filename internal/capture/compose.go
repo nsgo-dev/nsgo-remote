@@ -14,12 +14,19 @@ var (
 	}
 
 	// BT.709 video-range lookup tables matching toRGB bit-for-bit.
+	// yuvYOffTab pre-bakes yuvClampOff<<8 so (c + chroma)>>8 indexes the
+	// pre-shifted BGRA clamp tables directly without per-channel offset
+	// additions or shifts.
 	yuvYTab     [256]int32
+	yuvYOffTab  [256]int32
 	yuvBUTab    [256]int32
 	yuvGUTab    [256]int32
 	yuvGVTab    [256]int32
 	yuvRVTab    [256]int32
 	yuvClampTab [1024]byte
+	yuvClampB   [1024]uint32
+	yuvClampG   [1024]uint32
+	yuvClampR   [1024]uint32
 )
 
 const yuvClampOff = 384
@@ -27,6 +34,7 @@ const yuvClampOff = 384
 func init() {
 	for i := range 256 {
 		yuvYTab[i] = int32(298*(i-16) + 128)
+		yuvYOffTab[i] = yuvYTab[i] + (yuvClampOff << 8)
 		d := int32(i - 128)
 		yuvBUTab[i] = 541 * d
 		yuvGUTab[i] = -55 * d
@@ -35,13 +43,18 @@ func init() {
 	}
 	for i := range yuvClampTab {
 		v := i - yuvClampOff
+		var c byte
 		if v < 0 {
-			yuvClampTab[i] = 0
+			c = 0
 		} else if v > 255 {
-			yuvClampTab[i] = 255
+			c = 255
 		} else {
-			yuvClampTab[i] = byte(v)
+			c = byte(v)
 		}
+		yuvClampTab[i] = c
+		yuvClampB[i] = uint32(c)
+		yuvClampG[i] = uint32(c) << 8
+		yuvClampR[i] = (uint32(c) << 16) | 0xFF000000
 	}
 }
 
@@ -131,10 +144,8 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 					v2 := binary.LittleEndian.Uint32(srow[sx[x+2]*4:])
 					v3 := binary.LittleEndian.Uint32(srow[sx[x+3]*4:])
 					o := x * 4
-					binary.LittleEndian.PutUint32(drow[o:], v0)
-					binary.LittleEndian.PutUint32(drow[o+4:], v1)
-					binary.LittleEndian.PutUint32(drow[o+8:], v2)
-					binary.LittleEndian.PutUint32(drow[o+12:], v3)
+					binary.LittleEndian.PutUint64(drow[o:], uint64(v0)|uint64(v1)<<32)
+					binary.LittleEndian.PutUint64(drow[o+8:], uint64(v2)|uint64(v3)<<32)
 				}
 				for ; x < rw; x++ {
 					binary.LittleEndian.PutUint32(drow[x*4:], binary.LittleEndian.Uint32(srow[sx[x]*4:]))
@@ -284,26 +295,26 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 					rv := yuvRVTab[v]
 					o := x * 4
 
-					c00 := yuvYTab[yrow0[x]]
-					p00 := uint32(yuvClampTab[uint(((c00+bu)>>8)+yuvClampOff)&1023]) |
-						uint32(yuvClampTab[uint(((c00+guv)>>8)+yuvClampOff)&1023])<<8 |
-						uint32(yuvClampTab[uint(((c00+rv)>>8)+yuvClampOff)&1023])<<16 | 0xFF000000
+					c00 := yuvYOffTab[yrow0[x]]
+					p00 := yuvClampB[uint((c00+bu)>>8)&1023] |
+						yuvClampG[uint((c00+guv)>>8)&1023] |
+						yuvClampR[uint((c00+rv)>>8)&1023]
 
-					c10 := yuvYTab[yrow0[x+1]]
-					p10 := uint32(yuvClampTab[uint(((c10+bu)>>8)+yuvClampOff)&1023]) |
-						uint32(yuvClampTab[uint(((c10+guv)>>8)+yuvClampOff)&1023])<<8 |
-						uint32(yuvClampTab[uint(((c10+rv)>>8)+yuvClampOff)&1023])<<16 | 0xFF000000
+					c10 := yuvYOffTab[yrow0[x+1]]
+					p10 := yuvClampB[uint((c10+bu)>>8)&1023] |
+						yuvClampG[uint((c10+guv)>>8)&1023] |
+						yuvClampR[uint((c10+rv)>>8)&1023]
 					binary.LittleEndian.PutUint64(drow0[o:], uint64(p00)|uint64(p10)<<32)
 
-					c01 := yuvYTab[yrow1[x]]
-					p01 := uint32(yuvClampTab[uint(((c01+bu)>>8)+yuvClampOff)&1023]) |
-						uint32(yuvClampTab[uint(((c01+guv)>>8)+yuvClampOff)&1023])<<8 |
-						uint32(yuvClampTab[uint(((c01+rv)>>8)+yuvClampOff)&1023])<<16 | 0xFF000000
+					c01 := yuvYOffTab[yrow1[x]]
+					p01 := yuvClampB[uint((c01+bu)>>8)&1023] |
+						yuvClampG[uint((c01+guv)>>8)&1023] |
+						yuvClampR[uint((c01+rv)>>8)&1023]
 
-					c11 := yuvYTab[yrow1[x+1]]
-					p11 := uint32(yuvClampTab[uint(((c11+bu)>>8)+yuvClampOff)&1023]) |
-						uint32(yuvClampTab[uint(((c11+guv)>>8)+yuvClampOff)&1023])<<8 |
-						uint32(yuvClampTab[uint(((c11+rv)>>8)+yuvClampOff)&1023])<<16 | 0xFF000000
+					c11 := yuvYOffTab[yrow1[x+1]]
+					p11 := yuvClampB[uint((c11+bu)>>8)&1023] |
+						yuvClampG[uint((c11+guv)>>8)&1023] |
+						yuvClampR[uint((c11+rv)>>8)&1023]
 					binary.LittleEndian.PutUint64(drow1[o:], uint64(p01)|uint64(p11)<<32)
 				}
 				if evenW < rw {
@@ -313,17 +324,17 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 					rv := yuvRVTab[v]
 					o := evenW * 4
 
-					c0 := yuvYTab[yrow0[evenW]]
+					c0 := yuvYOffTab[yrow0[evenW]]
 					binary.LittleEndian.PutUint32(drow0[o:],
-						uint32(yuvClampTab[uint(((c0+bu)>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c0+guv)>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c0+rv)>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+						yuvClampB[uint((c0+bu)>>8)&1023]|
+							yuvClampG[uint((c0+guv)>>8)&1023]|
+							yuvClampR[uint((c0+rv)>>8)&1023])
 
-					c1 := yuvYTab[yrow1[evenW]]
+					c1 := yuvYOffTab[yrow1[evenW]]
 					binary.LittleEndian.PutUint32(drow1[o:],
-						uint32(yuvClampTab[uint(((c1+bu)>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c1+guv)>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c1+rv)>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+						yuvClampB[uint((c1+bu)>>8)&1023]|
+							yuvClampG[uint((c1+guv)>>8)&1023]|
+							yuvClampR[uint((c1+rv)>>8)&1023])
 				}
 			}
 			if evenH < rh {
@@ -334,11 +345,11 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 				for x := range rw {
 					uv := x &^ 1
 					u, v := uvrow[uv], uvrow[uv+1]
-					c := yuvYTab[yrow[x]]
+					c := yuvYOffTab[yrow[x]]
 					binary.LittleEndian.PutUint32(drow[x*4:],
-						uint32(yuvClampTab[uint(((c+yuvBUTab[u])>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c+yuvGUTab[u]+yuvGVTab[v])>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c+yuvRVTab[v])>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+						yuvClampB[uint((c+yuvBUTab[u])>>8)&1023]|
+							yuvClampG[uint((c+yuvGUTab[u]+yuvGVTab[v])>>8)&1023]|
+							yuvClampR[uint((c+yuvRVTab[v])>>8)&1023])
 				}
 			}
 			return
@@ -365,38 +376,55 @@ func drawFrame(dst *codec.Frame, src codec.Frame, r image.Rectangle) {
 					bu := yuvBUTab[u]
 					guv := yuvGUTab[u] + yuvGVTab[v]
 					rv := yuvRVTab[v]
-					o := x * 4
 
-					c0 := yuvYTab[yrow[x]]
-					binary.LittleEndian.PutUint32(drow[o:],
-						uint32(yuvClampTab[uint(((c0+bu)>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c0+guv)>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c0+rv)>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+					c0 := yuvYOffTab[yrow[x]]
+					p0 := yuvClampB[uint((c0+bu)>>8)&1023] |
+						yuvClampG[uint((c0+guv)>>8)&1023] |
+						yuvClampR[uint((c0+rv)>>8)&1023]
 
-					c1 := yuvYTab[yrow[x+1]]
-					binary.LittleEndian.PutUint32(drow[o+4:],
-						uint32(yuvClampTab[uint(((c1+bu)>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c1+guv)>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c1+rv)>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+					c1 := yuvYOffTab[yrow[x+1]]
+					p1 := yuvClampB[uint((c1+bu)>>8)&1023] |
+						yuvClampG[uint((c1+guv)>>8)&1023] |
+						yuvClampR[uint((c1+rv)>>8)&1023]
+					binary.LittleEndian.PutUint64(drow[x*4:], uint64(p0)|uint64(p1)<<32)
 				}
 				if evenW < rw {
 					u, v := uvrow[evenW], uvrow[evenW+1]
-					c := yuvYTab[yrow[evenW]]
+					c := yuvYOffTab[yrow[evenW]]
 					binary.LittleEndian.PutUint32(drow[evenW*4:],
-						uint32(yuvClampTab[uint(((c+yuvBUTab[u])>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c+yuvGUTab[u]+yuvGVTab[v])>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c+yuvRVTab[v])>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+						yuvClampB[uint((c+yuvBUTab[u])>>8)&1023]|
+							yuvClampG[uint((c+yuvGUTab[u]+yuvGVTab[v])>>8)&1023]|
+							yuvClampR[uint((c+yuvRVTab[v])>>8)&1023])
 				}
 			} else {
 				_ = sx[rw-1]
-				for x, fx := range sx {
+				x := 0
+				for ; x+2 <= rw; x += 2 {
+					fx0, fx1 := sx[x], sx[x+1]
+					uv0 := fx0 &^ 1
+					u0, v0 := uvrow[uv0], uvrow[uv0+1]
+					c0 := yuvYOffTab[yrow[fx0]]
+					p0 := yuvClampB[uint((c0+yuvBUTab[u0])>>8)&1023] |
+						yuvClampG[uint((c0+yuvGUTab[u0]+yuvGVTab[v0])>>8)&1023] |
+						yuvClampR[uint((c0+yuvRVTab[v0])>>8)&1023]
+
+					uv1 := fx1 &^ 1
+					u1, v1 := uvrow[uv1], uvrow[uv1+1]
+					c1 := yuvYOffTab[yrow[fx1]]
+					p1 := yuvClampB[uint((c1+yuvBUTab[u1])>>8)&1023] |
+						yuvClampG[uint((c1+yuvGUTab[u1]+yuvGVTab[v1])>>8)&1023] |
+						yuvClampR[uint((c1+yuvRVTab[v1])>>8)&1023]
+					binary.LittleEndian.PutUint64(drow[x*4:], uint64(p0)|uint64(p1)<<32)
+				}
+				if x < rw {
+					fx := sx[x]
 					uv := fx &^ 1
 					u, v := uvrow[uv], uvrow[uv+1]
-					c := yuvYTab[yrow[fx]]
+					c := yuvYOffTab[yrow[fx]]
 					binary.LittleEndian.PutUint32(drow[x*4:],
-						uint32(yuvClampTab[uint(((c+yuvBUTab[u])>>8)+yuvClampOff)&1023])|
-							uint32(yuvClampTab[uint(((c+yuvGUTab[u]+yuvGVTab[v])>>8)+yuvClampOff)&1023])<<8|
-							uint32(yuvClampTab[uint(((c+yuvRVTab[v])>>8)+yuvClampOff)&1023])<<16|0xFF000000)
+						yuvClampB[uint((c+yuvBUTab[u])>>8)&1023]|
+							yuvClampG[uint((c+yuvGUTab[u]+yuvGVTab[v])>>8)&1023]|
+							yuvClampR[uint((c+yuvRVTab[v])>>8)&1023])
 				}
 			}
 			prevFrom = from

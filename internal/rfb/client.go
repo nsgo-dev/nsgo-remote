@@ -60,8 +60,9 @@ const (
 
 // Client is a connected RFB 3.8 client.
 type Client struct {
-	conn    net.Conn
-	writeMu sync.Mutex
+	conn     net.Conn
+	writeMu  sync.Mutex
+	writeBuf [256]byte
 
 	mu          sync.Mutex
 	fbW, fbH    int
@@ -203,7 +204,10 @@ func validateVersionBanner(s string) error {
 }
 
 func (c *Client) sendSetPixelFormat() error {
-	var msg [20]byte
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	msg := c.writeBuf[:20]
+	clear(msg)
 	msg[0] = clientSetPixelFormat
 	// 32bpp, depth 24, little-endian, true-color, BGRA (R<<16 | G<<8 | B<<0).
 	msg[4] = 32 // bits-per-pixel
@@ -216,11 +220,12 @@ func (c *Client) sendSetPixelFormat() error {
 	msg[14] = 16 // red-shift
 	msg[15] = 8  // green-shift
 	msg[16] = 0  // blue-shift
-	return c.writeAll(msg[:])
+	_, err := c.conn.Write(msg)
+	return err
 }
 
 func (c *Client) sendSetEncodings() error {
-	encs := []int32{
+	encs := [...]int32{
 		EncodingZRLE,
 		EncodingZlib,
 		EncodingCopyRect,
@@ -228,30 +233,32 @@ func (c *Client) sendSetEncodings() error {
 		EncodingDesktopSize,
 		EncodingCursor,
 	}
-	msg := make([]byte, 4+4*len(encs))
-	msg[0] = clientSetEncodings
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	msg := c.writeBuf[:4+4*len(encs)]
+	msg[0], msg[1] = clientSetEncodings, 0
 	binary.BigEndian.PutUint16(msg[2:4], uint16(len(encs)))
 	for i, e := range encs {
 		binary.BigEndian.PutUint32(msg[4+i*4:], uint32(e))
 	}
-	return c.writeAll(msg)
+	_, err := c.conn.Write(msg)
+	return err
 }
 
 func (c *Client) requestUpdate(incremental bool, w, h int) error {
-	var msg [10]byte
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	msg := c.writeBuf[:10]
 	msg[0] = clientFramebufferReq
 	if incremental {
 		msg[1] = 1
+	} else {
+		msg[1] = 0
 	}
+	msg[2], msg[3], msg[4], msg[5] = 0, 0, 0, 0
 	binary.BigEndian.PutUint16(msg[6:8], uint16(w))
 	binary.BigEndian.PutUint16(msg[8:10], uint16(h))
-	return c.writeAll(msg[:])
-}
-
-func (c *Client) writeAll(b []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err := c.conn.Write(b)
+	_, err := c.conn.Write(msg)
 	return err
 }
 
@@ -262,6 +269,12 @@ func (c *Client) readLoop(br *bufio.Reader, fb *framebuffer) {
 	}()
 
 	var lastReq time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		msgType, err := br.ReadByte()
 		if err != nil {
@@ -299,11 +312,14 @@ func (c *Client) readLoop(br *bufio.Reader, fb *framebuffer) {
 			}
 			if fb.width > 0 && fb.height > 0 {
 				if wait := minUpdateInterval - time.Since(lastReq); !anyResized && wait > 0 {
-					timer := time.NewTimer(wait)
+					if timer == nil {
+						timer = time.NewTimer(wait)
+					} else {
+						timer.Reset(wait)
+					}
 					select {
 					case <-timer.C:
 					case <-c.stopCh:
-						timer.Stop()
 						return
 					}
 				}
@@ -563,24 +579,47 @@ func (c *Client) Key(usage uint16, down bool) {
 
 // Text sends RFB KeyEvent press+release pairs for each Unicode rune in text.
 func (c *Client) Text(text string) {
+	if text == "" {
+		return
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	buf := c.writeBuf[:0]
 	for _, r := range text {
 		sym, ok := runeToKeysym(r)
 		if !ok {
 			continue
 		}
-		_ = c.sendKey(sym, true)
-		_ = c.sendKey(sym, false)
+		if len(buf)+16 > len(c.writeBuf) {
+			if _, err := c.conn.Write(buf); err != nil {
+				return
+			}
+			buf = c.writeBuf[:0]
+		}
+		buf = append(buf,
+			clientKeyEvent, 1, 0, 0, byte(sym>>24), byte(sym>>16), byte(sym>>8), byte(sym),
+			clientKeyEvent, 0, 0, 0, byte(sym>>24), byte(sym>>16), byte(sym>>8), byte(sym),
+		)
+	}
+	if len(buf) > 0 {
+		_, _ = c.conn.Write(buf)
 	}
 }
 
 func (c *Client) sendKey(keysym uint32, down bool) error {
-	var msg [8]byte
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	msg := c.writeBuf[:8]
 	msg[0] = clientKeyEvent
 	if down {
 		msg[1] = 1
+	} else {
+		msg[1] = 0
 	}
+	msg[2], msg[3] = 0, 0
 	binary.BigEndian.PutUint32(msg[4:8], keysym)
-	return c.writeAll(msg[:])
+	_, err := c.conn.Write(msg)
+	return err
 }
 
 // Pointer sends an RFB PointerEvent for picture coordinates (x, y) and pressed
@@ -633,30 +672,58 @@ func (c *Client) Wheel(dx, dy int) {
 	x, y, base := c.ptrX, c.ptrY, c.ptrButtons
 	c.inputMu.Unlock()
 
-	sendSteps := func(steps int, posBit, negBit byte) {
+	if stepsX == 0 && stepsY == 0 {
+		return
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	buf := c.writeBuf[:0]
+	appendSteps := func(steps int, posBit, negBit byte) bool {
 		bit := posBit
 		if steps < 0 {
 			bit = negBit
 			steps = -steps
 		}
+		ux, uy := uint16(x), uint16(y)
+		xh, xl, yh, yl := byte(ux>>8), byte(ux), byte(uy>>8), byte(uy)
+		pressed := base | bit
 		for range steps {
-			_ = c.sendPointer(base|bit, x, y)
-			_ = c.sendPointer(base, x, y)
+			if len(buf)+12 > len(c.writeBuf) {
+				if _, err := c.conn.Write(buf); err != nil {
+					return false
+				}
+				buf = c.writeBuf[:0]
+			}
+			buf = append(buf,
+				clientPointerEvent, pressed, xh, xl, yh, yl,
+				clientPointerEvent, base, xh, xl, yh, yl,
+			)
 		}
+		return true
 	}
 	// Positive dy scrolls up (button 4 = bit 3), negative down (button 5 = bit 4).
-	sendSteps(stepsY, 1<<3, 1<<4)
+	if !appendSteps(stepsY, 1<<3, 1<<4) {
+		return
+	}
 	// Positive dx scrolls right (button 7 = bit 6), negative left (button 6 = bit 5).
-	sendSteps(stepsX, 1<<6, 1<<5)
+	if !appendSteps(stepsX, 1<<6, 1<<5) {
+		return
+	}
+	if len(buf) > 0 {
+		_, _ = c.conn.Write(buf)
+	}
 }
 
 func (c *Client) sendPointer(mask byte, x, y int) error {
-	var msg [6]byte
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	msg := c.writeBuf[:6]
 	msg[0] = clientPointerEvent
 	msg[1] = mask
 	binary.BigEndian.PutUint16(msg[2:4], uint16(x))
 	binary.BigEndian.PutUint16(msg[4:6], uint16(y))
-	return c.writeAll(msg[:])
+	_, err := c.conn.Write(msg)
+	return err
 }
 
 // Close closes the RFB connection and waits for the reader goroutine to exit.

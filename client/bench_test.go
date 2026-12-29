@@ -385,6 +385,14 @@ func TestStreamClampTabExact(t *testing.T) {
 				if rGot != rWant || gGot != gWant || bGot != bWant {
 					t.Fatalf("yuv=(%d,%d,%d): got (%d,%d,%d) want (%d,%d,%d)", y, u, v, rGot, gGot, bGot, rWant, gWant, bWant)
 				}
+				yo := streamYOffTab[y]
+				packed := streamClampR[uint((yo+rv)>>16)&1023] |
+					streamClampG[uint((yo+guv)>>16)&1023] |
+					streamClampB[uint((yo+bu)>>16)&1023]
+				wantPacked := uint32(rWant) | uint32(gWant)<<8 | uint32(bWant)<<16 | 0xFF000000
+				if packed != wantPacked {
+					t.Fatalf("yuv=(%d,%d,%d): packed %#08x want %#08x", y, u, v, packed, wantPacked)
+				}
 			}
 		}
 	}

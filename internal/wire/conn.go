@@ -438,8 +438,10 @@ func (c *Conn) write() {
 		bulkActive bool
 
 		// Active AccessUnit streamed directly from picAU.Data without copying.
+		// picHdr reserves headerSize bytes at the front so the first chunk
+		// writes frame header + AccessUnit header in a single call.
 		picAU     *AccessUnit
-		picHdr    [17 + binary.MaxVarintLen64]byte
+		picHdr    [headerSize + 17 + binary.MaxVarintLen64]byte
 		picHdrLen int
 		picOff    int
 
@@ -489,18 +491,15 @@ func (c *Conn) write() {
 		rem := total - picOff
 		n := min(rem, chunkSize)
 		more := rem > chunkSize
-		fh[0] = byte(TypeAccessUnit)
+		tag := byte(TypeAccessUnit)
 		if more {
-			fh[0] |= moreFlag
+			tag |= moreFlag
 		}
-		binary.BigEndian.PutUint32(fh[1:], uint32(n))
-		if _, err := c.w.Write(fh[:]); err != nil {
-			c.fail(err)
-			return 0, false, false
-		}
-		if picOff < picHdrLen {
-			hTake := min(n, picHdrLen-picOff)
-			if _, err := c.w.Write(picHdr[picOff : picOff+hTake]); err != nil {
+		if picOff == 0 {
+			picHdr[0] = tag
+			binary.BigEndian.PutUint32(picHdr[1:headerSize], uint32(n))
+			hTake := min(n, picHdrLen)
+			if _, err := c.w.Write(picHdr[:headerSize+hTake]); err != nil {
 				c.fail(err)
 				return 0, false, false
 			}
@@ -510,11 +509,31 @@ func (c *Conn) write() {
 					return 0, false, false
 				}
 			}
-		} else if n > 0 {
-			dOff := picOff - picHdrLen
-			if _, err := c.w.Write(picAU.Data[dOff : dOff+n]); err != nil {
+		} else {
+			fh[0] = tag
+			binary.BigEndian.PutUint32(fh[1:], uint32(n))
+			if _, err := c.w.Write(fh[:]); err != nil {
 				c.fail(err)
 				return 0, false, false
+			}
+			if picOff < picHdrLen {
+				hTake := min(n, picHdrLen-picOff)
+				if _, err := c.w.Write(picHdr[headerSize+picOff : headerSize+picOff+hTake]); err != nil {
+					c.fail(err)
+					return 0, false, false
+				}
+				if dTake := n - hTake; dTake > 0 {
+					if _, err := c.w.Write(picAU.Data[:dTake]); err != nil {
+						c.fail(err)
+						return 0, false, false
+					}
+				}
+			} else if n > 0 {
+				dOff := picOff - picHdrLen
+				if _, err := c.w.Write(picAU.Data[dOff : dOff+n]); err != nil {
+					c.fail(err)
+					return 0, false, false
+				}
 			}
 		}
 		if !flush() {
@@ -534,13 +553,13 @@ func (c *Conn) write() {
 		switch {
 		case m != nil && m.Type() == TypeAccessUnit:
 			au := m.(*AccessUnit)
-			h := picHdr[:0]
+			h := picHdr[:headerSize]
 			h = binary.BigEndian.AppendUint32(h, au.Width)
 			h = binary.BigEndian.AppendUint32(h, au.Height)
 			h = binary.BigEndian.AppendUint64(h, uint64(au.Time))
 			h = appendBool(h, au.Key)
 			h = binary.AppendUvarint(h, uint64(len(au.Data)))
-			picHdrLen = len(h)
+			picHdrLen = len(h) - headerSize
 			picAU = au
 			picOff = 0
 			queued = c.q.poppedAt

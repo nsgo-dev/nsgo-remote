@@ -720,3 +720,117 @@ func TestHIDToKeysymMappings(t *testing.T) {
 		}
 	}
 }
+
+func TestZlibStreamPoolReuseAndCorruptRecovery(t *testing.T) {
+	const w, h = 16, 16
+	makeZlibRect := func(seed byte) []byte {
+		raw := make([]byte, w*h*4)
+		for i := range raw {
+			raw[i] = seed + byte(i)
+		}
+		var comp bytes.Buffer
+		zw := zlib.NewWriter(&comp)
+		_, _ = zw.Write(raw)
+		_ = zw.Close()
+		var pkt bytes.Buffer
+		_ = binary.Write(&pkt, binary.BigEndian, uint32(comp.Len()))
+		pkt.Write(comp.Bytes())
+		return pkt.Bytes()
+	}
+
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+
+	// 1. Valid decode + close recycles reader into pool.
+	p1 := makeZlibRect(10)
+	if err := fb.decodeZlib(bytes.NewReader(p1), 0, 0, w, h); err != nil {
+		t.Fatalf("first decodeZlib: %v", err)
+	}
+	fb.zlibDec.close()
+
+	// 2. Second decode reuses pooled reader via Reset.
+	p2 := makeZlibRect(42)
+	if err := fb.decodeZlib(bytes.NewReader(p2), 0, 0, w, h); err != nil {
+		t.Fatalf("second decodeZlib (pooled): %v", err)
+	}
+	for i := range w * h * 4 {
+		if want := byte(42 + i); fb.pix[i] != want {
+			t.Fatalf("pooled pixel byte %d = %d, want %d", i, fb.pix[i], want)
+		}
+	}
+	fb.zlibDec.close()
+
+	// 3. Corrupt zlib header must fail cleanly without poisoning the pool.
+	var bad bytes.Buffer
+	_ = binary.Write(&bad, binary.BigEndian, uint32(6))
+	bad.Write([]byte{0x00, 0x00, 0xFF, 0xFF, 0xAA, 0xBB})
+	if err := fb.decodeZlib(&bad, 0, 0, w, h); err == nil {
+		t.Fatal("expected error for corrupt zlib header")
+	}
+
+	// 4. Subsequent valid stream succeeds cleanly.
+	p3 := makeZlibRect(99)
+	if err := fb.decodeZlib(bytes.NewReader(p3), 0, 0, w, h); err != nil {
+		t.Fatalf("decodeZlib after corrupt stream: %v", err)
+	}
+	for i := range w * h * 4 {
+		if want := byte(99 + i); fb.pix[i] != want {
+			t.Fatalf("post-corrupt pixel byte %d = %d, want %d", i, fb.pix[i], want)
+		}
+	}
+}
+
+func BenchmarkDecodeZRLE_PersistentStream_640x480(b *testing.B) {
+	const w, h = 640, 480
+	var raw bytes.Buffer
+	for ty := 0; ty < h; ty += 64 {
+		th := min(64, h-ty)
+		for tx := 0; tx < w; tx += 64 {
+			tw := min(64, w-tx)
+			raw.WriteByte(16) // 16-color packed palette (4 bpp)
+			for i := range 16 {
+				raw.WriteByte(byte(i * 15))
+				raw.WriteByte(byte(255 - i*15))
+				raw.WriteByte(byte(i * 7))
+			}
+			rowBytes := (tw + 1) / 2
+			for row := range th {
+				for col := range rowBytes {
+					raw.WriteByte(byte(((row+col)&0xF)<<4 | ((row + col + 1) & 0xF)))
+				}
+			}
+		}
+	}
+	rawBytes := raw.Bytes()
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	chunks := make([][]byte, 32)
+	for i := range chunks {
+		start := comp.Len()
+		_, _ = zw.Write(rawBytes)
+		_ = zw.Flush()
+		chunk := comp.Bytes()[start:]
+		pkt := make([]byte, 4+len(chunk))
+		binary.BigEndian.PutUint32(pkt[:4], uint32(len(chunk)))
+		copy(pkt[4:], chunk)
+		chunks[i] = pkt
+	}
+
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+	var r bytes.Reader
+	b.SetBytes(int64(w * h * 4))
+	b.ReportAllocs()
+	b.ResetTimer()
+	idx := 0
+	for range b.N {
+		if idx == 0 {
+			fb.zrleDec.close()
+		}
+		r.Reset(chunks[idx])
+		if err := fb.decodeZRLE(&r, 0, 0, w, h); err != nil {
+			b.Fatal(err)
+		}
+		idx = (idx + 1) % len(chunks)
+	}
+}

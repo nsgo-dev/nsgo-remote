@@ -1,12 +1,14 @@
 package rfb
 
 import (
-	"compress/zlib"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
+	"github.com/klauspost/compress/zlib"
 	"github.com/nsgo-dev/nsgo-remote/server"
 )
 
@@ -20,92 +22,92 @@ const (
 	EncodingCursor      int32 = -239
 )
 
-// byteQueue feeds compressed chunks into a persistent zlib.Reader while
-// implementing io.ByteReader so compress/flate never reads ahead past the
-// current chunk boundary.
-type byteQueue struct {
-	buf []byte
-	off int
+// maxPooledZlibBuf caps compressed input buffer capacity retained in
+// zlibReaderPool so occasional large rectangles do not pin oversized slices.
+const maxPooledZlibBuf = 256 << 10
+
+// pooledZlibReader pairs a bytes.Buffer with a klauspost/compress zlib reader.
+// Passing *bytes.Buffer triggers klauspost/compress/flate's fast 64-bit
+// huffmanFast path without reading ahead past Z_SYNC_FLUSH chunk boundaries,
+// and keeping it separate from framebuffer ensures pooling never pins fb.pix.
+type pooledZlibReader struct {
+	buf bytes.Buffer
+	zr  io.ReadCloser
 }
 
-func (q *byteQueue) appendFrom(r io.Reader, n int) error {
-	if q.off == len(q.buf) {
-		q.buf = q.buf[:0]
-		q.off = 0
-	}
-	if cap(q.buf)-len(q.buf) < n {
-		rem := len(q.buf) - q.off
-		if cap(q.buf) >= rem+n {
-			copy(q.buf, q.buf[q.off:])
-			q.buf = q.buf[:rem]
-			q.off = 0
-		} else {
-			newCap := max(rem+n, cap(q.buf)*2)
-			fresh := make([]byte, rem, newCap)
-			copy(fresh, q.buf[q.off:])
-			q.buf = fresh
-			q.off = 0
-		}
-	}
-	start := len(q.buf)
-	q.buf = q.buf[:start+n]
-	_, err := io.ReadFull(r, q.buf[start:])
-	return err
+var zlibReaderPool = sync.Pool{
+	New: func() any { return new(pooledZlibReader) },
 }
 
-func (q *byteQueue) Read(p []byte) (int, error) {
-	if q.off >= len(q.buf) {
-		return 0, io.EOF
+func readIntoBuffer(buf *bytes.Buffer, r io.Reader, n int) error {
+	if n <= 0 {
+		return nil
 	}
-	n := copy(p, q.buf[q.off:])
-	q.off += n
-	if q.off == len(q.buf) {
-		q.buf = q.buf[:0]
-		q.off = 0
+	buf.Grow(n)
+	dst := buf.AvailableBuffer()[:n]
+	if _, err := io.ReadFull(r, dst); err != nil {
+		return err
 	}
-	return n, nil
-}
-
-func (q *byteQueue) ReadByte() (byte, error) {
-	if q.off >= len(q.buf) {
-		return 0, io.EOF
-	}
-	b := q.buf[q.off]
-	q.off++
-	if q.off == len(q.buf) {
-		q.buf = q.buf[:0]
-		q.off = 0
-	}
-	return b, nil
+	_, _ = buf.Write(dst)
+	return nil
 }
 
 // zlibStream holds a persistent RFB zlib decoder across multiple rectangles.
 type zlibStream struct {
-	q  byteQueue
-	zr io.ReadCloser
+	r *pooledZlibReader
 }
 
 func (z *zlibStream) feed(r io.Reader, n int) (io.Reader, error) {
-	if err := z.q.appendFrom(r, n); err != nil {
-		return nil, err
-	}
-	if z.zr == nil {
-		zr, err := zlib.NewReader(&z.q)
+	pr := z.r
+	if pr == nil {
+		pr = zlibReaderPool.Get().(*pooledZlibReader)
+		pr.buf.Reset()
+		if err := readIntoBuffer(&pr.buf, r, n); err != nil {
+			z.recycle(pr)
+			return nil, err
+		}
+		var err error
+		if pr.zr == nil {
+			pr.zr, err = zlib.NewReader(&pr.buf)
+		} else {
+			err = pr.zr.(zlib.Resetter).Reset(&pr.buf, nil)
+		}
 		if err != nil {
+			// Discard reader state on header/reset failure.
+			pr.zr = nil
+			z.recycle(pr)
 			return nil, fmt.Errorf("rfb: init zlib stream: %w", err)
 		}
-		z.zr = zr
+		z.r = pr
+		return pr.zr, nil
 	}
-	return z.zr, nil
+	if pr.buf.Len() == 0 {
+		pr.buf.Reset()
+	}
+	if err := readIntoBuffer(&pr.buf, r, n); err != nil {
+		return nil, err
+	}
+	return pr.zr, nil
+}
+
+func (z *zlibStream) recycle(pr *pooledZlibReader) {
+	if pr.buf.Cap() > maxPooledZlibBuf {
+		pr.buf = bytes.Buffer{}
+	} else {
+		pr.buf.Reset()
+	}
+	zlibReaderPool.Put(pr)
 }
 
 func (z *zlibStream) close() {
-	if z.zr != nil {
-		_ = z.zr.Close()
-		z.zr = nil
+	if z.r != nil {
+		pr := z.r
+		z.r = nil
+		if pr.zr != nil {
+			_ = pr.zr.Close()
+		}
+		z.recycle(pr)
 	}
-	z.q.buf = z.q.buf[:0]
-	z.q.off = 0
 }
 
 // zrleReader buffers decompressed ZRLE bytes from a zlib.Reader so per-byte
@@ -113,7 +115,7 @@ func (z *zlibStream) close() {
 // without reading ahead past the current rectangle's sync-flushed chunk.
 type zrleReader struct {
 	r   io.Reader
-	buf [8192]byte
+	buf [16384]byte
 	pos int
 	end int
 	err error
@@ -766,13 +768,22 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 			case sub == 128: // Plain RLE
 				pos := 0
 				for pos < pixels {
-					c, err := zb.readCPixel32()
-					if err != nil {
-						return err
-					}
-					run, err := zb.readRunLen()
-					if err != nil {
-						return err
+					var c uint32
+					var run int
+					if zb.pos+4 <= zb.end && zb.buf[zb.pos+3] != 255 {
+						b := zb.buf[zb.pos : zb.pos+4]
+						zb.pos += 4
+						c = uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | 0xFF000000
+						run = 1 + int(b[3])
+					} else {
+						c, err = zb.readCPixel32()
+						if err != nil {
+							return err
+						}
+						run, err = zb.readRunLen()
+						if err != nil {
+							return err
+						}
 					}
 					if pos+run > pixels {
 						return errors.New("rfb: ZRLE plain RLE overflow")
@@ -792,9 +803,15 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 				}
 				pos := 0
 				for pos < pixels {
-					idxByte, err := zb.readByte()
-					if err != nil {
-						return err
+					var idxByte byte
+					if zb.pos < zb.end {
+						idxByte = zb.buf[zb.pos]
+						zb.pos++
+					} else {
+						idxByte, err = zb.readByte()
+						if err != nil {
+							return err
+						}
 					}
 					idx := int(idxByte & 0x7F)
 					if idx >= palSize {
@@ -802,9 +819,14 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					}
 					run := 1
 					if idxByte&0x80 != 0 {
-						run, err = zb.readRunLen()
-						if err != nil {
-							return err
+						if zb.pos < zb.end && zb.buf[zb.pos] != 255 {
+							run = 1 + int(zb.buf[zb.pos])
+							zb.pos++
+						} else {
+							run, err = zb.readRunLen()
+							if err != nil {
+								return err
+							}
 						}
 					}
 					if pos+run > pixels {
@@ -840,6 +862,10 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 	return nil
 }
 
+var cursorMaskPool = sync.Pool{
+	New: func() any { return new([512]byte) },
+}
+
 // decodeCursor decodes an RFB Cursor (-239) pseudo-encoding rectangle into a
 // straight-RGBA server.CursorShape.
 func decodeCursor(r io.Reader, hotX, hotY, w, h int) (*server.CursorShape, error) {
@@ -851,22 +877,64 @@ func decodeCursor(r io.Reader, hotX, hotY, w, h int) (*server.CursorShape, error
 		return nil, err
 	}
 	maskStride := (w + 7) / 8
-	mask := make([]byte, maskStride*h)
+	maskBytes := maskStride * h
+	var mask []byte
+	if maskBytes <= 512 {
+		mp := cursorMaskPool.Get().(*[512]byte)
+		mask = mp[:maskBytes]
+		defer cursorMaskPool.Put(mp)
+	} else {
+		mask = make([]byte, maskBytes)
+	}
 	if _, err := io.ReadFull(r, mask); err != nil {
 		return nil, err
 	}
 	_ = pix[len(pix)-1]
 	_ = mask[len(mask)-1]
+	fullBytes := w >> 3
 	for y := range h {
 		mRow := mask[y*maskStride : (y+1)*maskStride]
 		pRow := pix[y*w*4 : (y+1)*w*4]
-		for x := range w {
-			si := x * 4
-			if mRow[x>>3]&(0x80>>(x&7)) != 0 {
-				// pix is BGRA little-endian -> RGBA straight in place.
-				pRow[si], pRow[si+2], pRow[si+3] = pRow[si+2], pRow[si], 255
-			} else {
-				binary.LittleEndian.PutUint32(pRow[si:], 0)
+		for bi := range fullBytes {
+			mb := mRow[bi]
+			o := bi * 32
+			switch mb {
+			case 0x00:
+				binary.LittleEndian.PutUint64(pRow[o:], 0)
+				binary.LittleEndian.PutUint64(pRow[o+8:], 0)
+				binary.LittleEndian.PutUint64(pRow[o+16:], 0)
+				binary.LittleEndian.PutUint64(pRow[o+24:], 0)
+			case 0xFF:
+				v0 := binary.LittleEndian.Uint64(pRow[o:])
+				v1 := binary.LittleEndian.Uint64(pRow[o+8:])
+				v2 := binary.LittleEndian.Uint64(pRow[o+16:])
+				v3 := binary.LittleEndian.Uint64(pRow[o+24:])
+				binary.LittleEndian.PutUint64(pRow[o:], (v0&0x0000FF000000FF00)|((v0&0x000000FF000000FF)<<16)|((v0&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+				binary.LittleEndian.PutUint64(pRow[o+8:], (v1&0x0000FF000000FF00)|((v1&0x000000FF000000FF)<<16)|((v1&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+				binary.LittleEndian.PutUint64(pRow[o+16:], (v2&0x0000FF000000FF00)|((v2&0x000000FF000000FF)<<16)|((v2&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+				binary.LittleEndian.PutUint64(pRow[o+24:], (v3&0x0000FF000000FF00)|((v3&0x000000FF000000FF)<<16)|((v3&0x00FF000000FF0000)>>16)|0xFF000000FF000000)
+			default:
+				for bit := byte(0x80); bit != 0; bit >>= 1 {
+					if mb&bit != 0 {
+						v := binary.LittleEndian.Uint32(pRow[o:])
+						binary.LittleEndian.PutUint32(pRow[o:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16)|0xFF000000)
+					} else {
+						binary.LittleEndian.PutUint32(pRow[o:], 0)
+					}
+					o += 4
+				}
+			}
+		}
+		if x := fullBytes << 3; x < w {
+			mb := mRow[fullBytes]
+			for bit := byte(0x80); x < w; x, bit = x+1, bit>>1 {
+				o := x * 4
+				if mb&bit != 0 {
+					v := binary.LittleEndian.Uint32(pRow[o:])
+					binary.LittleEndian.PutUint32(pRow[o:], (v&0x0000FF00)|((v&0x000000FF)<<16)|((v&0x00FF0000)>>16)|0xFF000000)
+				} else {
+					binary.LittleEndian.PutUint32(pRow[o:], 0)
+				}
 			}
 		}
 	}

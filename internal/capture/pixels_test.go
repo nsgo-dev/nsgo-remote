@@ -83,6 +83,14 @@ func TestYUVClampTabExact(t *testing.T) {
 				if bGot != bWant || gGot != gWant || rGot != rWant {
 					t.Fatalf("y=%d u=%d v=%d: got (%d,%d,%d) want (%d,%d,%d)", y, u, v, bGot, gGot, rGot, bWant, gWant, rWant)
 				}
+				co := yuvYOffTab[y]
+				packed := yuvClampB[uint((co+yuvBUTab[u])>>8)&1023] |
+					yuvClampG[uint((co+yuvGUTab[u]+yuvGVTab[v])>>8)&1023] |
+					yuvClampR[uint((co+yuvRVTab[v])>>8)&1023]
+				wantPacked := uint32(bWant) | uint32(gWant)<<8 | uint32(rWant)<<16 | 0xFF000000
+				if packed != wantPacked {
+					t.Fatalf("y=%d u=%d v=%d: packed %#08x want %#08x", y, u, v, packed, wantPacked)
+				}
 			}
 		}
 	}

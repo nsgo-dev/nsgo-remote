@@ -25,6 +25,13 @@ func (p *pngBufPool) Put(b *png.EncoderBuffer) { p.pool.Put(b) }
 
 var clipboardPNGEncoder = png.Encoder{BufferPool: &pngBufPool{}}
 
+// maxPooledDIBPix caps temporary NRGBA pixel buffers retained in dibPixPool.
+const maxPooledDIBPix = 16 << 20
+
+var dibPixPool = sync.Pool{
+	New: func() any { return new([]byte) },
+}
+
 // errDIB reports a device-independent bitmap of a kind this package does
 // not read.
 var errDIB = errors.New("clipboard: an unsupported bitmap")
@@ -105,9 +112,23 @@ func dibToPNG(b []byte) ([]byte, error) {
 	if off+stride*h > len(b) {
 		return nil, errDIB
 	}
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	var alphaOr byte
 	rowBytes := w * 4
+	pixSize := rowBytes * h
+	pixPtr := dibPixPool.Get().(*[]byte)
+	pix := *pixPtr
+	if cap(pix) < pixSize {
+		pix = make([]byte, pixSize)
+	} else {
+		pix = pix[:pixSize]
+	}
+	defer func() {
+		if cap(pix) <= maxPooledDIBPix {
+			*pixPtr = pix[:0]
+			dibPixPool.Put(pixPtr)
+		}
+	}()
+	img := &image.NRGBA{Pix: pix, Stride: rowBytes, Rect: image.Rect(0, 0, w, h)}
+	var alphaOr byte
 	switch {
 	case bpp == 32 && rm == 0xff0000 && gm == 0xff00 && bm == 0xff && am == 0xff000000:
 		var alphaOr64 uint64
@@ -178,7 +199,14 @@ func dibToPNG(b []byte) ([]byte, error) {
 			dst := img.Pix[dy*img.Stride : dy*img.Stride+rowBytes]
 			_ = row[w*3-1]
 			_ = dst[rowBytes-1]
-			for x := range w {
+			x := 0
+			for ; x+2 <= w; x += 2 {
+				si, di := x*3, x*4
+				p0 := uint32(row[si+2]) | uint32(row[si+1])<<8 | uint32(row[si])<<16 | 0xFF000000
+				p1 := uint32(row[si+5]) | uint32(row[si+4])<<8 | uint32(row[si+3])<<16 | 0xFF000000
+				le.PutUint64(dst[di:], uint64(p0)|uint64(p1)<<32)
+			}
+			if x < w {
 				si, di := x*3, x*4
 				le.PutUint32(dst[di:], uint32(row[si+2])|uint32(row[si+1])<<8|uint32(row[si])<<16|0xFF000000)
 			}
@@ -222,6 +250,7 @@ func dibToPNG(b []byte) ([]byte, error) {
 		}
 	}
 	var out bytes.Buffer
+	out.Grow(max(4096, pixSize/4))
 	if err := clipboardPNGEncoder.Encode(&out, img); err != nil {
 		return nil, err
 	}
