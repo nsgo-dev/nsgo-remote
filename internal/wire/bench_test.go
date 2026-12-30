@@ -208,6 +208,27 @@ func BenchmarkConn_WriteRead_AccessUnit128KB(b *testing.B) {
 	}
 }
 
+func BenchmarkConn_WriteRead_AccessUnit128KB_Pooled(b *testing.B) {
+	c1, c2 := newBenchConns(b)
+	data := bytes.Repeat([]byte{0x12, 0x34, 0x56, 0x78}, 32<<10) // 128 KiB
+	au := &AccessUnit{Width: 1920, Height: 1080, Time: 1, Key: true, Data: data}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		c1.SendPicture(au)
+		m, err := c2.Receive()
+		if err != nil {
+			b.Fatal(err)
+		}
+		got := m.(*AccessUnit)
+		if len(got.Data) != len(data) {
+			b.Fatal("short data")
+		}
+		ReleaseAccessUnit(got)
+	}
+}
+
 func BenchmarkConn_WriteRead_ControlAndAudio(b *testing.B) {
 	c1, c2 := newBenchConns(b)
 	ptr := &Pointer{X: 500, Y: 400, Buttons: ButtonLeft}
@@ -226,6 +247,33 @@ func BenchmarkConn_WriteRead_ControlAndAudio(b *testing.B) {
 		for range 3 {
 			if _, err := c2.Receive(); err != nil {
 				b.Fatal(err)
+			}
+		}
+	}
+}
+
+func BenchmarkConn_WriteRead_ControlAndAudio_Pooled(b *testing.B) {
+	c1, c2 := newBenchConns(b)
+	ptr := &Pointer{X: 500, Y: 400, Buttons: ButtonLeft}
+	key := &Key{Usage: 0x04, Down: true}
+	aud := &Audio{Time: 100, Data: make([]byte, 160)}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := c1.Send(ptr); err != nil {
+			b.Fatal(err)
+		}
+		if err := c1.Send(key); err != nil {
+			b.Fatal(err)
+		}
+		c1.SendAudio(aud)
+		for range 3 {
+			m, err := c2.Receive()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if a, ok := m.(*Audio); ok {
+				ReleaseAudio(a)
 			}
 		}
 	}
@@ -465,6 +513,80 @@ func TestPooledFileDataAndOnWritten(t *testing.T) {
 	bad := appendFrame(nil, byte(TypeFileData), []byte{0, 0, 0, 1, 50, 'a', 'b'})
 	if _, _, _, err := newFrameReader(bytes.NewReader(bad)).nextMessage(); err == nil {
 		t.Fatal("expected error for short FileData payload")
+	}
+}
+
+func TestPooledAccessUnitAndAudio(t *testing.T) {
+	a, b := newTestConnPair(t)
+
+	// Single-chunk and multi-chunk AccessUnits across size tiers, plus Audio.
+	for i, size := range []int{0, 128, chunkSize - 32, chunkSize + 19, 128 << 10, 300 << 10} {
+		data := bytes.Repeat([]byte{byte(i + 1), 0x5a, 0xa5, 0x3c}, size/4+1)[:size]
+		want := &AccessUnit{Width: 1920, Height: 1080, Time: int64(i * 1000), Key: i&1 == 0, Data: data}
+		a.SendPicture(want)
+		m, err := b.Receive()
+		if err != nil {
+			t.Fatalf("size=%d Receive: %v", size, err)
+		}
+		got, ok := m.(*AccessUnit)
+		if !ok || got.Width != want.Width || got.Height != want.Height || got.Time != want.Time || got.Key != want.Key || !bytes.Equal(got.Data, want.Data) {
+			t.Fatalf("size=%d mismatch", size)
+		}
+		ReleaseAccessUnit(got)
+	}
+
+	// Audio packets (empty, normal Opus, >4KiB fallback).
+	for i, size := range []int{0, 160, 1024, 5000} {
+		data := bytes.Repeat([]byte{byte(i + 7), 0xee}, size/2+1)[:size]
+		a.SendAudio(&Audio{Time: int64(i * 10_000_000), Data: data})
+		m, err := b.Receive()
+		if err != nil {
+			t.Fatalf("audio size=%d Receive: %v", size, err)
+		}
+		got, ok := m.(*Audio)
+		if !ok || got.Time != int64(i*10_000_000) || !bytes.Equal(got.Data, data) {
+			t.Fatalf("audio size=%d mismatch", size)
+		}
+		ReleaseAudio(got)
+	}
+
+	// Multi-chunk AccessUnit interleaved with Pointer and forward-compat trailing bytes.
+	wantAU := &AccessUnit{Width: 640, Height: 480, Time: 999, Key: true, Data: bytes.Repeat([]byte{0x42}, 2*chunkSize+33)}
+	auPayload := append(marshal(wantAU), 0xde, 0xad, 0xbe, 0xef)
+	var stream []byte
+	stream = appendFrame(stream, byte(TypeAccessUnit)|moreFlag, auPayload[:chunkSize])
+	stream = appendFrame(stream, byte(TypePointer), marshal(&Pointer{X: 11, Y: 22, Buttons: ButtonLeft}))
+	stream = appendFrame(stream, byte(TypeAccessUnit)|moreFlag, auPayload[chunkSize:2*chunkSize])
+	stream = appendFrame(stream, byte(TypeAudio), append(marshal(&Audio{Time: 77, Data: []byte("opus")}), 0x99))
+	stream = appendFrame(stream, byte(TypeAccessUnit), auPayload[2*chunkSize:])
+
+	fr := newFrameReader(bytes.NewReader(stream))
+	typ, payload, pre, err := fr.nextMessage()
+	if err != nil || typ != TypePointer || pre != nil || len(payload) == 0 {
+		t.Fatalf("expected Pointer first, got typ=%d err=%v", typ, err)
+	}
+	typ, _, pre, err = fr.nextMessage()
+	if err != nil || typ != TypeAudio || pre == nil || string(pre.(*Audio).Data) != "opus" {
+		t.Fatalf("expected Audio second, got typ=%d pre=%#v err=%v", typ, pre, err)
+	}
+	ReleaseAudio(pre.(*Audio))
+	typ, _, pre, err = fr.nextMessage()
+	if err != nil || typ != TypeAccessUnit || pre == nil {
+		t.Fatalf("expected AccessUnit third, got typ=%d pre=%#v err=%v", typ, pre, err)
+	}
+	gotAU := pre.(*AccessUnit)
+	if gotAU.Width != 640 || gotAU.Height != 480 || gotAU.Time != 999 || !gotAU.Key || !bytes.Equal(gotAU.Data, wantAU.Data) {
+		t.Fatalf("interleaved AccessUnit mismatch")
+	}
+	ReleaseAccessUnit(gotAU)
+
+	// Truncated multi-chunk AccessUnit must fail with short error.
+	shortAU := marshal(&AccessUnit{Width: 100, Height: 100, Time: 1, Key: true, Data: make([]byte, chunkSize+100)})
+	var trunc []byte
+	trunc = appendFrame(trunc, byte(TypeAccessUnit)|moreFlag, shortAU[:chunkSize])
+	trunc = appendFrame(trunc, byte(TypeAccessUnit), shortAU[chunkSize:chunkSize+10])
+	if _, _, _, err := newFrameReader(bytes.NewReader(trunc)).nextMessage(); err == nil {
+		t.Fatal("expected error for truncated multi-chunk AccessUnit")
 	}
 }
 

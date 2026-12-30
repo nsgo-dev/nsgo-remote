@@ -477,45 +477,66 @@ func (r *resampler) process(in []float32, step float64, out []float32) []float32
 			out = append(out, buf[start*AudioChannels:(start+count)*AudioChannels]...)
 			pos += float64(count)
 		}
-	} else {
-		if avail := float64(n-2) - pos; avail > 0 && step > 0 {
-			out = slices.Grow(out, (int(avail/step)+4)*AudioChannels)
-		}
-		outLen := len(out)
-		outCap := cap(out)
-		dst := out[:outCap]
-		limit := n - 2
-		if limit > 0 {
-			_ = buf[n*2-1]
-		}
-		for {
-			for outLen+2 <= outCap {
-				i := int(pos)
-				if i >= limit {
-					goto done
+	} else if limit := n - 2; limit > 0 && step > 0 {
+		_ = buf[n*2-1]
+		limF := float64(limit)
+		if pos < limF {
+			count := int((limF - pos) / step)
+			for pos+float64(count)*step < limF {
+				count++
+			}
+			for count > 0 && int(pos+float64(count-1)*step) >= limit {
+				count--
+			}
+			if count > 0 {
+				baseOut := len(out)
+				out = slices.Grow(out, count*AudioChannels)[:baseOut+count*AudioChannels]
+				d := out[baseOut:]
+				_ = d[count*AudioChannels-1]
+				if pos >= 1 && pos < float64(1<<30) && step < float64(1<<30) {
+					const fpScale = float64(1 << 32)
+					const invFP = float32(1.0 / (1 << 32))
+					phase := uint64(math.Round(pos * fpScale))
+					stepFP := uint64(math.Round(step * fpScale))
+					for range count {
+						i := int(phase >> 32)
+						f := float32(uint32(phase)) * invFP
+						if i >= limit {
+							i = limit - 1
+							f = 1
+						}
+						f2 := f * f
+						f3 := f2 * f
+						w3 := 0.5 * (f3 - f2)
+						w0 := 0.5*(f2-f) - w3
+						w1 := 3*w3 - f2 + 1
+						w2 := 1 - w0 - w1 - w3
+						b := buf[i*2-2 : i*2+6]
+						d[0] = w0*b[0] + w1*b[2] + w2*b[4] + w3*b[6]
+						d[1] = w0*b[1] + w1*b[3] + w2*b[5] + w3*b[7]
+						d = d[2:]
+						phase += stepFP
+					}
+					pos += float64(count) * step
+				} else {
+					for range count {
+						i := int(pos)
+						f := float32(pos - float64(i))
+						f2 := f * f
+						f3 := f2 * f
+						w3 := 0.5 * (f3 - f2)
+						w0 := 0.5*(f2-f) - w3
+						w1 := 3*w3 - f2 + 1
+						w2 := 1 - w0 - w1 - w3
+						b := buf[i*2-2 : i*2+6]
+						d[0] = w0*b[0] + w1*b[2] + w2*b[4] + w3*b[6]
+						d[1] = w0*b[1] + w1*b[3] + w2*b[5] + w3*b[7]
+						d = d[2:]
+						pos += step
+					}
 				}
-				f := float32(pos - float64(i))
-				f2 := f * f
-				f3 := f2 * f
-				w0 := -0.5*f3 + f2 - 0.5*f
-				w1 := 1.5*f3 - 2.5*f2 + 1
-				w2 := -1.5*f3 + 2.0*f2 + 0.5*f
-				w3 := 0.5*f3 - 0.5*f2
-				base := i * 2
-				dst[outLen] = w0*buf[base-2] + w1*buf[base] + w2*buf[base+2] + w3*buf[base+4]
-				dst[outLen+1] = w0*buf[base-1] + w1*buf[base+1] + w2*buf[base+3] + w3*buf[base+5]
-				outLen += 2
-				pos += step
 			}
-			if int(pos) >= limit {
-				break
-			}
-			out = slices.Grow(dst[:outLen], 64)
-			outCap = cap(out)
-			dst = out[:outCap]
 		}
-	done:
-		out = dst[:outLen]
 	}
 	r.pos = pos
 	// Keep the frame before the next one out and those after it.

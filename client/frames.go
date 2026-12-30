@@ -440,41 +440,103 @@ func nv12ToRGBAInto(img *image.RGBA, f *codec.Frame) {
 		uvrow := f.UV[(y/2)*f.UVStride:]
 		drow0 := img.Pix[y*img.Stride : y*img.Stride+w*4]
 		drow1 := img.Pix[(y+1)*img.Stride : (y+1)*img.Stride+w*4]
-		_ = drow0[w*4-1]
-		_ = drow1[w*4-1]
-		if evenW > 0 {
-			_ = yrow0[evenW-1]
-			_ = yrow1[evenW-1]
-			_ = uvrow[evenW-1]
+		y0, y1 := yrow0[:evenW], yrow1[:evenW]
+		uv := uvrow[:evenW]
+		d0, d1 := drow0[:evenW*4], drow1[:evenW*4]
+		for len(y0) >= 4 && len(y1) >= 4 && len(uv) >= 4 && len(d0) >= 16 && len(d1) >= 16 {
+			_ = y0[3]
+			_ = y1[3]
+			_ = uv[3]
+			_ = d0[15]
+			_ = d1[15]
+
+			u0, v0 := uv[0], uv[1]
+			rv0 := streamRVTab[v0]
+			guv0 := streamGUTab[u0] + streamGVTab[v0]
+			bu0 := streamBUTab[u0]
+
+			yy0 := streamYOffTab[y0[0]]
+			p00 := streamClampR[uint((yy0+rv0)>>16)&1023] |
+				streamClampG[uint((yy0+guv0)>>16)&1023] |
+				streamClampB[uint((yy0+bu0)>>16)&1023]
+			yy1 := streamYOffTab[y0[1]]
+			p10 := streamClampR[uint((yy1+rv0)>>16)&1023] |
+				streamClampG[uint((yy1+guv0)>>16)&1023] |
+				streamClampB[uint((yy1+bu0)>>16)&1023]
+			binary.LittleEndian.PutUint64(d0[0:], uint64(p00)|uint64(p10)<<32)
+
+			yy2 := streamYOffTab[y1[0]]
+			p01 := streamClampR[uint((yy2+rv0)>>16)&1023] |
+				streamClampG[uint((yy2+guv0)>>16)&1023] |
+				streamClampB[uint((yy2+bu0)>>16)&1023]
+			yy3 := streamYOffTab[y1[1]]
+			p11 := streamClampR[uint((yy3+rv0)>>16)&1023] |
+				streamClampG[uint((yy3+guv0)>>16)&1023] |
+				streamClampB[uint((yy3+bu0)>>16)&1023]
+			binary.LittleEndian.PutUint64(d1[0:], uint64(p01)|uint64(p11)<<32)
+
+			u1, v1 := uv[2], uv[3]
+			rv1 := streamRVTab[v1]
+			guv1 := streamGUTab[u1] + streamGVTab[v1]
+			bu1 := streamBUTab[u1]
+
+			yy4 := streamYOffTab[y0[2]]
+			p20 := streamClampR[uint((yy4+rv1)>>16)&1023] |
+				streamClampG[uint((yy4+guv1)>>16)&1023] |
+				streamClampB[uint((yy4+bu1)>>16)&1023]
+			yy5 := streamYOffTab[y0[3]]
+			p30 := streamClampR[uint((yy5+rv1)>>16)&1023] |
+				streamClampG[uint((yy5+guv1)>>16)&1023] |
+				streamClampB[uint((yy5+bu1)>>16)&1023]
+			binary.LittleEndian.PutUint64(d0[8:], uint64(p20)|uint64(p30)<<32)
+
+			yy6 := streamYOffTab[y1[2]]
+			p21 := streamClampR[uint((yy6+rv1)>>16)&1023] |
+				streamClampG[uint((yy6+guv1)>>16)&1023] |
+				streamClampB[uint((yy6+bu1)>>16)&1023]
+			yy7 := streamYOffTab[y1[3]]
+			p31 := streamClampR[uint((yy7+rv1)>>16)&1023] |
+				streamClampG[uint((yy7+guv1)>>16)&1023] |
+				streamClampB[uint((yy7+bu1)>>16)&1023]
+			binary.LittleEndian.PutUint64(d1[8:], uint64(p21)|uint64(p31)<<32)
+
+			y0 = y0[4:]
+			y1 = y1[4:]
+			uv = uv[4:]
+			d0 = d0[16:]
+			d1 = d1[16:]
 		}
-		for x := 0; x < evenW; x += 2 {
-			u, v := uvrow[x], uvrow[x+1]
+		for len(y0) >= 2 && len(y1) >= 2 && len(uv) >= 2 && len(d0) >= 8 && len(d1) >= 8 {
+			u, v := uv[0], uv[1]
 			rv := streamRVTab[v]
 			guv := streamGUTab[u] + streamGVTab[v]
 			bu := streamBUTab[u]
-			o := x * 4
 
-			yy0 := streamYOffTab[yrow0[x]]
+			yy0 := streamYOffTab[y0[0]]
 			p00 := streamClampR[uint((yy0+rv)>>16)&1023] |
 				streamClampG[uint((yy0+guv)>>16)&1023] |
 				streamClampB[uint((yy0+bu)>>16)&1023]
-
-			yy1 := streamYOffTab[yrow0[x+1]]
+			yy1 := streamYOffTab[y0[1]]
 			p10 := streamClampR[uint((yy1+rv)>>16)&1023] |
 				streamClampG[uint((yy1+guv)>>16)&1023] |
 				streamClampB[uint((yy1+bu)>>16)&1023]
-			binary.LittleEndian.PutUint64(drow0[o:], uint64(p00)|uint64(p10)<<32)
+			binary.LittleEndian.PutUint64(d0, uint64(p00)|uint64(p10)<<32)
 
-			yy2 := streamYOffTab[yrow1[x]]
+			yy2 := streamYOffTab[y1[0]]
 			p01 := streamClampR[uint((yy2+rv)>>16)&1023] |
 				streamClampG[uint((yy2+guv)>>16)&1023] |
 				streamClampB[uint((yy2+bu)>>16)&1023]
-
-			yy3 := streamYOffTab[yrow1[x+1]]
+			yy3 := streamYOffTab[y1[1]]
 			p11 := streamClampR[uint((yy3+rv)>>16)&1023] |
 				streamClampG[uint((yy3+guv)>>16)&1023] |
 				streamClampB[uint((yy3+bu)>>16)&1023]
-			binary.LittleEndian.PutUint64(drow1[o:], uint64(p01)|uint64(p11)<<32)
+			binary.LittleEndian.PutUint64(d1, uint64(p01)|uint64(p11)<<32)
+
+			y0 = y0[2:]
+			y1 = y1[2:]
+			uv = uv[2:]
+			d0 = d0[8:]
+			d1 = d1[8:]
 		}
 		if evenW < w {
 			u, v := uvrow[evenW], uvrow[evenW+1]

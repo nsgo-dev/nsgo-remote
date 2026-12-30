@@ -158,11 +158,25 @@ func (v *converter) convertInterleavedFloat32(dst, s []float32, n int) []float32
 		case 6:
 			_ = s[n*6-1]
 			in := s
-			for i := range n {
+			o := out
+			for len(o) >= 4 && len(in) >= 12 {
+				_ = o[3]
+				_ = in[11]
+				c0 := in[2] * surroundHalf
+				o[0] = in[0] + c0 + in[4]*surroundHalf
+				o[1] = in[1] + c0 + in[5]*surroundHalf
+				c1 := in[8] * surroundHalf
+				o[2] = in[6] + c1 + in[10]*surroundHalf
+				o[3] = in[7] + c1 + in[11]*surroundHalf
+				in = in[12:]
+				o = o[4:]
+			}
+			for len(o) >= 2 && len(in) >= 6 {
 				c := in[2] * surroundHalf
-				out[i*2] = in[0] + c + in[4]*surroundHalf
-				out[i*2+1] = in[1] + c + in[5]*surroundHalf
+				o[0] = in[0] + c + in[4]*surroundHalf
+				o[1] = in[1] + c + in[5]*surroundHalf
 				in = in[6:]
+				o = o[2:]
 			}
 		default:
 			for i := range n {
@@ -205,10 +219,10 @@ func (v *converter) convertInterleavedFloat32(dst, s []float32, n int) []float32
 			for pos < fn && outLen+2 <= outCap {
 				k := int(pos)
 				f := float32(pos - float64(k))
-				o := k * 2
-				l0, r0 := s[o-2], s[o-1]
-				out[outLen] = l0 + (s[o]-l0)*f
-				out[outLen+1] = r0 + (s[o+1]-r0)*f
+				p := s[k*2-2 : k*2+2]
+				l0, r0 := p[0], p[1]
+				out[outLen] = l0 + (p[2]-l0)*f
+				out[outLen+1] = r0 + (p[3]-r0)*f
 				outLen += 2
 				pos += step
 			}
@@ -247,23 +261,43 @@ func (v *converter) convertInterleavedInt16(dst []float32, s []int16, n int) []f
 		_ = out[n*2-1]
 		switch ch {
 		case 2:
-			total := n * 2
-			_ = s[total-1]
-			i := 0
-			for ; i+4 <= total; i += 4 {
-				out[i] = float32(s[i]) * int16Scale
-				out[i+1] = float32(s[i+1]) * int16Scale
-				out[i+2] = float32(s[i+2]) * int16Scale
-				out[i+3] = float32(s[i+3]) * int16Scale
+			in := s[:n*2]
+			o := out[:n*2]
+			for len(in) >= 8 && len(o) >= 8 {
+				_ = in[7]
+				_ = o[7]
+				o[0] = float32(in[0]) * int16Scale
+				o[1] = float32(in[1]) * int16Scale
+				o[2] = float32(in[2]) * int16Scale
+				o[3] = float32(in[3]) * int16Scale
+				o[4] = float32(in[4]) * int16Scale
+				o[5] = float32(in[5]) * int16Scale
+				o[6] = float32(in[6]) * int16Scale
+				o[7] = float32(in[7]) * int16Scale
+				in = in[8:]
+				o = o[8:]
 			}
-			for ; i < total; i++ {
-				out[i] = float32(s[i]) * int16Scale
+			for len(in) > 0 {
+				o[0] = float32(in[0]) * int16Scale
+				in = in[1:]
+				o = o[1:]
 			}
 		case 1:
 			_ = s[n-1]
 			for i := range n {
 				x := float32(s[i]) * int16Scale
 				out[i*2], out[i*2+1] = x, x
+			}
+		case 6:
+			const surroundScale = int16Scale * surroundHalf
+			in := s[:n*6]
+			o := out[:n*2]
+			for len(o) >= 2 && len(in) >= 6 {
+				c := float32(in[2]) * surroundScale
+				o[0] = float32(in[0])*int16Scale + c + float32(in[4])*surroundScale
+				o[1] = float32(in[1])*int16Scale + c + float32(in[5])*surroundScale
+				in = in[6:]
+				o = o[2:]
 			}
 		default:
 			const surroundScale = int16Scale * surroundHalf
@@ -307,11 +341,10 @@ func (v *converter) convertInterleavedInt16(dst []float32, s []int16, n int) []f
 			for pos < fn && outLen+2 <= outCap {
 				k := int(pos)
 				f := float32(pos - float64(k))
-				o := k * 2
-				l0, r0 := float32(s[o-2])*int16Scale, float32(s[o-1])*int16Scale
-				l1, r1 := float32(s[o])*int16Scale, float32(s[o+1])*int16Scale
-				out[outLen] = l0 + (l1-l0)*f
-				out[outLen+1] = r0 + (r1-r0)*f
+				p := s[k*2-2 : k*2+2]
+				l0, r0 := float32(p[0]), float32(p[1])
+				out[outLen] = (l0 + (float32(p[2])-l0)*f) * int16Scale
+				out[outLen+1] = (r0 + (float32(p[3])-r0)*f) * int16Scale
 				outLen += 2
 				pos += step
 			}
@@ -351,23 +384,43 @@ func (v *converter) convertInterleavedInt32(dst []float32, s []int32, n int) []f
 		_ = out[n*2-1]
 		switch ch {
 		case 2:
-			total := n * 2
-			_ = s[total-1]
-			i := 0
-			for ; i+4 <= total; i += 4 {
-				out[i] = float32(s[i]) * int32Scale
-				out[i+1] = float32(s[i+1]) * int32Scale
-				out[i+2] = float32(s[i+2]) * int32Scale
-				out[i+3] = float32(s[i+3]) * int32Scale
+			in := s[:n*2]
+			o := out[:n*2]
+			for len(in) >= 8 && len(o) >= 8 {
+				_ = in[7]
+				_ = o[7]
+				o[0] = float32(in[0]) * int32Scale
+				o[1] = float32(in[1]) * int32Scale
+				o[2] = float32(in[2]) * int32Scale
+				o[3] = float32(in[3]) * int32Scale
+				o[4] = float32(in[4]) * int32Scale
+				o[5] = float32(in[5]) * int32Scale
+				o[6] = float32(in[6]) * int32Scale
+				o[7] = float32(in[7]) * int32Scale
+				in = in[8:]
+				o = o[8:]
 			}
-			for ; i < total; i++ {
-				out[i] = float32(s[i]) * int32Scale
+			for len(in) > 0 {
+				o[0] = float32(in[0]) * int32Scale
+				in = in[1:]
+				o = o[1:]
 			}
 		case 1:
 			_ = s[n-1]
 			for i := range n {
 				x := float32(s[i]) * int32Scale
 				out[i*2], out[i*2+1] = x, x
+			}
+		case 6:
+			const surroundScale = int32Scale * surroundHalf
+			in := s[:n*6]
+			o := out[:n*2]
+			for len(o) >= 2 && len(in) >= 6 {
+				c := float32(in[2]) * surroundScale
+				o[0] = float32(in[0])*int32Scale + c + float32(in[4])*surroundScale
+				o[1] = float32(in[1])*int32Scale + c + float32(in[5])*surroundScale
+				in = in[6:]
+				o = o[2:]
 			}
 		default:
 			const surroundScale = int32Scale * surroundHalf
@@ -411,11 +464,10 @@ func (v *converter) convertInterleavedInt32(dst []float32, s []int32, n int) []f
 			for pos < fn && outLen+2 <= outCap {
 				k := int(pos)
 				f := float32(pos - float64(k))
-				o := k * 2
-				l0, r0 := float32(s[o-2])*int32Scale, float32(s[o-1])*int32Scale
-				l1, r1 := float32(s[o])*int32Scale, float32(s[o+1])*int32Scale
-				out[outLen] = l0 + (l1-l0)*f
-				out[outLen+1] = r0 + (r1-r0)*f
+				p := s[k*2-2 : k*2+2]
+				l0, r0 := float32(p[0]), float32(p[1])
+				out[outLen] = (l0 + (float32(p[2])-l0)*f) * int32Scale
+				out[outLen+1] = (r0 + (float32(p[3])-r0)*f) * int32Scale
 				outLen += 2
 				pos += step
 			}
@@ -455,10 +507,21 @@ func (v *converter) convertPlanarFloat32(dst []float32, planes [][]float32, n in
 		switch ch {
 		case 2:
 			pl, pr := planes[0][:n], planes[1][:n]
-			_ = pl[n-1]
-			_ = pr[n-1]
-			for i := range n {
-				out[i*2], out[i*2+1] = pl[i], pr[i]
+			o := out[:n*2]
+			for len(pl) >= 4 && len(pr) >= 4 && len(o) >= 8 {
+				_ = pl[3]
+				_ = pr[3]
+				_ = o[7]
+				o[0], o[1] = pl[0], pr[0]
+				o[2], o[3] = pl[1], pr[1]
+				o[4], o[5] = pl[2], pr[2]
+				o[6], o[7] = pl[3], pr[3]
+				pl = pl[4:]
+				pr = pr[4:]
+				o = o[8:]
+			}
+			for i := range pl {
+				o[i*2], o[i*2+1] = pl[i], pr[i]
 			}
 		case 1:
 			p0 := planes[0][:n]

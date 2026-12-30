@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+	"sync"
 )
 
 // Type is a message's type. Its value is part of the protocol: never
@@ -335,6 +336,67 @@ func (m *AccessUnit) appendTo(b []byte) []byte {
 
 func (m *AccessUnit) decode(d *decoder) {
 	m.Width, m.Height, m.Time, m.Key, m.Data = d.uint32(), d.uint32(), d.int64(), d.bool(), d.bytes()
+}
+
+// Size tiers for pooled AccessUnit payloads returned by Conn.Receive.
+// Pools are populated lazily on ReleaseAccessUnit so callers that do not
+// recycle never pay over-allocation costs.
+const (
+	auTier0 = 64 << 10
+	auTier1 = 256 << 10
+	auTier2 = 1 << 20
+	auTier3 = 2 << 20
+)
+
+var (
+	auTierCaps = [4]int{auTier0, auTier1, auTier2, auTier3}
+	auPools    [4]sync.Pool
+)
+
+func auTierForSize(size int) int {
+	switch {
+	case size <= auTier0:
+		return 0
+	case size <= auTier1:
+		return 1
+	case size <= auTier2:
+		return 2
+	case size <= auTier3:
+		return 3
+	default:
+		return -1
+	}
+}
+
+func acquireAccessUnit(size int) *AccessUnit {
+	if idx := auTierForSize(size); idx >= 0 {
+		if v := auPools[idx].Get(); v != nil {
+			au := v.(*AccessUnit)
+			if cap(au.Data) >= size {
+				au.Data = au.Data[:size]
+				return au
+			}
+			au.Data = make([]byte, size, auTierCaps[idx])
+			return au
+		}
+	}
+	return &AccessUnit{Data: make([]byte, size)}
+}
+
+// ReleaseAccessUnit returns an AccessUnit returned by Conn.Receive to the
+// internal pool once its Data slice is no longer referenced.
+func ReleaseAccessUnit(au *AccessUnit) {
+	if au == nil {
+		return
+	}
+	c := cap(au.Data)
+	if c == 0 || c > auTier3 {
+		return
+	}
+	idx := auTierForSize(c)
+	au.Width, au.Height, au.Time, au.Key = 0, 0, 0, false
+	au.Data = au.Data[:0]
+	auPools[idx].Put(au)
 }
 
 func (*KeyframeRequest) appendTo(b []byte) []byte { return b }
