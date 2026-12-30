@@ -454,6 +454,7 @@ func (c *Conn) write() {
 		// bulkTurn that a picture just ended.
 		controlled, bulkTurn bool
 		fh                   [headerSize]byte
+		ctrlBuf              [headerSize + 24]byte
 	)
 	flush := func() bool {
 		if err := c.w.Flush(); err != nil {
@@ -580,6 +581,128 @@ func (c *Conn) write() {
 				bulkActive = true
 			}
 		case m != nil:
+			// Fast path for hot fixed-size control messages and single-chunk Audio:
+			// encode directly into stack ctrlBuf without touching msgBuf.
+			switch msg := m.(type) {
+			case *Audio:
+				hdrLen := 8 + uvarintLen(uint64(len(msg.Data)))
+				payloadLen := hdrLen + len(msg.Data)
+				if payloadLen <= chunkSize {
+					h := ctrlBuf[:headerSize]
+					h[0] = byte(TypeAudio)
+					binary.BigEndian.PutUint32(h[1:headerSize], uint32(payloadLen))
+					h = binary.BigEndian.AppendUint64(h, uint64(msg.Time))
+					h = binary.AppendUvarint(h, uint64(len(msg.Data)))
+					if _, err := c.w.Write(h); err != nil {
+						c.fail(err)
+						return
+					}
+					if len(msg.Data) > 0 {
+						if _, err := c.w.Write(msg.Data); err != nil {
+							c.fail(err)
+							return
+						}
+					}
+					controlled = true
+					continue
+				}
+			case *Pointer:
+				ctrlBuf[0] = byte(TypePointer)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 9)
+				binary.BigEndian.PutUint32(ctrlBuf[5:9], uint32(msg.X))
+				binary.BigEndian.PutUint32(ctrlBuf[9:13], uint32(msg.Y))
+				ctrlBuf[13] = byte(msg.Buttons)
+				if _, err := c.w.Write(ctrlBuf[:14]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *PointerDelta:
+				ctrlBuf[0] = byte(TypePointerDelta)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 9)
+				binary.BigEndian.PutUint32(ctrlBuf[5:9], uint32(msg.DX))
+				binary.BigEndian.PutUint32(ctrlBuf[9:13], uint32(msg.DY))
+				ctrlBuf[13] = byte(msg.Buttons)
+				if _, err := c.w.Write(ctrlBuf[:14]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *CursorPosition:
+				ctrlBuf[0] = byte(TypeCursorPosition)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 9)
+				binary.BigEndian.PutUint32(ctrlBuf[5:9], uint32(msg.X))
+				binary.BigEndian.PutUint32(ctrlBuf[9:13], uint32(msg.Y))
+				if msg.Visible {
+					ctrlBuf[13] = 1
+				} else {
+					ctrlBuf[13] = 0
+				}
+				if _, err := c.w.Write(ctrlBuf[:14]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *Key:
+				ctrlBuf[0] = byte(TypeKey)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 3)
+				binary.BigEndian.PutUint16(ctrlBuf[5:7], msg.Usage)
+				if msg.Down {
+					ctrlBuf[7] = 1
+				} else {
+					ctrlBuf[7] = 0
+				}
+				if _, err := c.w.Write(ctrlBuf[:8]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *Wheel:
+				ctrlBuf[0] = byte(TypeWheel)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 8)
+				binary.BigEndian.PutUint32(ctrlBuf[5:9], uint32(msg.DX))
+				binary.BigEndian.PutUint32(ctrlBuf[9:13], uint32(msg.DY))
+				if _, err := c.w.Write(ctrlBuf[:13]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *Heartbeat:
+				ctrlBuf[0] = byte(TypeHeartbeat)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 24)
+				binary.BigEndian.PutUint64(ctrlBuf[5:13], uint64(msg.Time))
+				binary.BigEndian.PutUint64(ctrlBuf[13:21], uint64(msg.Echo))
+				binary.BigEndian.PutUint64(ctrlBuf[21:29], uint64(msg.Held))
+				if _, err := c.w.Write(ctrlBuf[:29]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *KeyframeRequest:
+				ctrlBuf[0] = byte(TypeKeyframeRequest)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 0)
+				if _, err := c.w.Write(ctrlBuf[:5]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			case *SAS:
+				ctrlBuf[0] = byte(TypeSAS)
+				binary.BigEndian.PutUint32(ctrlBuf[1:5], 0)
+				if _, err := c.w.Write(ctrlBuf[:5]); err != nil {
+					c.fail(err)
+					return
+				}
+				controlled = true
+				continue
+			}
 			if cap(msgBuf) < headerSize {
 				msgBuf = make([]byte, headerSize, 256)
 			} else {

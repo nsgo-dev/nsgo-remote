@@ -834,3 +834,132 @@ func BenchmarkDecodeZRLE_PersistentStream_640x480(b *testing.B) {
 		idx = (idx + 1) % len(chunks)
 	}
 }
+
+func TestDecodeZRLE_NextSliceBufferBoundary(t *testing.T) {
+	// 256x192 = 12 64x64 tiles (> 32 KiB decompressed) mixing Raw, Packed
+	// Palette (16-color), Plain RLE (multi-row), and Palette RLE (multi-row)
+	// so zrleReader.nextSlice exercises both in-buffer and fallback-copy paths.
+	const w, h = 256, 192
+	fb := newFramebuffer(w, h)
+	defer fb.close()
+
+	want := make([]byte, w*h*4)
+	var raw bytes.Buffer
+	tileIdx := 0
+	for ty := 0; ty < h; ty += 64 {
+		for tx := 0; tx < w; tx += 64 {
+			switch tileIdx % 4 {
+			case 0: // Raw (12288 bytes)
+				raw.WriteByte(0)
+				for row := range 64 {
+					for col := range 64 {
+						b := byte((tx + col + tileIdx*11) & 0xFF)
+						g := byte((ty + row + tileIdx*7) & 0xFF)
+						r := byte((row*3 + col*5) & 0xFF)
+						raw.Write([]byte{b, g, r})
+						off := ((ty+row)*w + (tx + col)) * 4
+						want[off], want[off+1], want[off+2], want[off+3] = b, g, r, 0xFF
+					}
+				}
+			case 1: // 16-color packed palette
+				raw.WriteByte(16)
+				var pal [16][3]byte
+				for i := range 16 {
+					pal[i] = [3]byte{byte(i * 15), byte(255 - i*13), byte(i*9 + tileIdx)}
+					raw.Write(pal[i][:])
+				}
+				for row := range 64 {
+					for col := 0; col < 64; col += 2 {
+						i0 := (row + col) & 15
+						i1 := (row + col + 1) & 15
+						raw.WriteByte(byte(i0<<4 | i1))
+						o0 := ((ty+row)*w + (tx + col)) * 4
+						want[o0], want[o0+1], want[o0+2], want[o0+3] = pal[i0][0], pal[i0][1], pal[i0][2], 0xFF
+						o1 := o0 + 4
+						want[o1], want[o1+1], want[o1+2], want[o1+3] = pal[i1][0], pal[i1][1], pal[i1][2], 0xFF
+					}
+				}
+			case 2: // Plain RLE spanning multiple full rows with partial start & end
+				raw.WriteByte(128)
+				runs := []struct {
+					c [3]byte
+					n int
+				}{
+					{[3]byte{10, 20, 30}, 17},
+					{[3]byte{40, 50, 60}, 64*5 + 23},
+					{[3]byte{70, 80, 90}, 1},
+					{[3]byte{100, 110, 120}, 4096 - 17 - (64*5 + 23) - 1},
+				}
+				pos := 0
+				for _, rn := range runs {
+					raw.Write(rn.c[:])
+					rem := rn.n - 1
+					for rem >= 255 {
+						raw.WriteByte(255)
+						rem -= 255
+					}
+					raw.WriteByte(byte(rem))
+					for range rn.n {
+						off := ((ty+pos/64)*w + (tx + pos%64)) * 4
+						want[off], want[off+1], want[off+2], want[off+3] = rn.c[0], rn.c[1], rn.c[2], 0xFF
+						pos++
+					}
+				}
+			case 3: // Palette RLE spanning multiple full rows
+				raw.WriteByte(128 + 3)
+				pal := [3][3]byte{{11, 22, 33}, {44, 55, 66}, {77, 88, 99}}
+				for i := range pal {
+					raw.Write(pal[i][:])
+				}
+				runs := []struct {
+					idx byte
+					n   int
+				}{
+					{0, 1},
+					{1, 64*4 + 19},
+					{2, 4096 - 1 - (64*4 + 19)},
+				}
+				pos := 0
+				for _, rn := range runs {
+					if rn.n == 1 {
+						raw.WriteByte(rn.idx)
+					} else {
+						raw.WriteByte(0x80 | rn.idx)
+						rem := rn.n - 1
+						for rem >= 255 {
+							raw.WriteByte(255)
+							rem -= 255
+						}
+						raw.WriteByte(byte(rem))
+					}
+					c := pal[rn.idx]
+					for range rn.n {
+						off := ((ty+pos/64)*w + (tx + pos%64)) * 4
+						want[off], want[off+1], want[off+2], want[off+3] = c[0], c[1], c[2], 0xFF
+						pos++
+					}
+				}
+			}
+			tileIdx++
+		}
+	}
+
+	var comp bytes.Buffer
+	zw := zlib.NewWriter(&comp)
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var pkt bytes.Buffer
+	_ = binary.Write(&pkt, binary.BigEndian, uint32(comp.Len()))
+	pkt.Write(comp.Bytes())
+
+	if err := fb.decodeZRLE(&pkt, 0, 0, w, h); err != nil {
+		t.Fatalf("decodeZRLE: %v", err)
+	}
+	if !bytes.Equal(fb.pix, want) {
+		t.Fatal("ZRLE multi-tile boundary decode mismatch")
+	}
+}

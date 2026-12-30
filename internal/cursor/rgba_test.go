@@ -63,3 +63,96 @@ func TestUnpremultiplyExactAll(t *testing.T) {
 		}
 	}
 }
+
+func TestStraightRGBAAndPaintedParity(t *testing.T) {
+	// Exercise 16-byte, 8-byte, and 4-byte paths across BGRA/RGBA and mixed
+	// transparent/opaque/semi-transparent alpha spans.
+	for _, bgra := range []bool{true, false} {
+		for _, w := range []int{1, 3, 5, 8, 17, 32} {
+			h := 4
+			stride := w*4 + 4
+			data := make([]byte, stride*h)
+			for y := range h {
+				for x := range w {
+					o := y*stride + x*4
+					var a byte
+					switch (x + y*3) % 7 {
+					case 0, 1:
+						a = 0
+					case 2, 3, 4:
+						a = 255
+					default:
+						a = byte(40 + (x*19)%200)
+					}
+					data[o] = byte(int(a) * ((x*13 + 7) % 256) / 255)
+					data[o+1] = byte(int(a) * ((x*29 + 11) % 256) / 255)
+					data[o+2] = byte(int(a) * ((y*47 + 3) % 256) / 255)
+					data[o+3] = a
+				}
+			}
+			got, shows := StraightRGBA(data, w, h, stride, bgra, true)
+			want := make([]byte, w*h*4)
+			wantShows := false
+			for y := range h {
+				for x := range w {
+					so := y*stride + x*4
+					do := (y*w + x) * 4
+					a := data[so+3]
+					if a == 0 {
+						continue
+					}
+					wantShows = true
+					c0, c1, c2 := data[so], data[so+1], data[so+2]
+					if bgra {
+						c0, c2 = c2, c0
+					}
+					if a == 255 {
+						want[do], want[do+1], want[do+2], want[do+3] = c0, c1, c2, 255
+					} else {
+						want[do] = unpremultiply(c0, a)
+						want[do+1] = unpremultiply(c1, a)
+						want[do+2] = unpremultiply(c2, a)
+						want[do+3] = a
+					}
+				}
+			}
+			if shows != wantShows || !bytes.Equal(got, want) {
+				t.Fatalf("StraightRGBA(bgra=%v, w=%d) mismatch: shows=%v want %v", bgra, w, shows, wantShows)
+			}
+
+			// Verify painted.cursorAt for both BGRA and RGBA across 16-byte spans.
+			with := bytes.Clone(data)
+			without := bytes.Clone(data)
+			for y := range h {
+				for x := range w {
+					if (x+y)%5 == 0 {
+						o := y*stride + x*4
+						with[o] ^= 0x55
+					}
+				}
+			}
+			p := painted{with: with, without: without, width: w, height: h, stride: stride, bgra: bgra}
+			cGot, cShows := p.cursorAt(0, 0, w, h)
+			cWant := make([]byte, w*h*4)
+			cWantShows := false
+			for y := range h {
+				for x := range w {
+					so := y*stride + x*4
+					do := (y*w + x) * 4
+					if with[so] == without[so] && with[so+1] == without[so+1] && with[so+2] == without[so+2] {
+						continue
+					}
+					cWantShows = true
+					if bgra {
+						cWant[do], cWant[do+1], cWant[do+2], cWant[do+3] = with[so+2], with[so+1], with[so], 255
+					} else {
+						cWant[do], cWant[do+1], cWant[do+2], cWant[do+3] = with[so], with[so+1], with[so+2], 255
+					}
+				}
+			}
+			if cShows != cWantShows || !bytes.Equal(cGot, cWant) {
+				t.Fatalf("painted.cursorAt(bgra=%v, w=%d) mismatch", bgra, w)
+			}
+		}
+	}
+}
