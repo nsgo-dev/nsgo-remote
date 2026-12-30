@@ -590,6 +590,125 @@ func TestPooledAccessUnitAndAudio(t *testing.T) {
 	}
 }
 
+func TestConnFastPathControlAndBufferedPooledParity(t *testing.T) {
+	a, b := newTestConnPair(t)
+
+	// Exercise all stack-encoded control fast paths and Audio over live Conn.
+	sent := []Message{
+		&Pointer{X: -12, Y: 345, Buttons: ButtonLeft | ButtonRight},
+		&PointerDelta{DX: -7, DY: 9, Buttons: ButtonMiddle},
+		&CursorPosition{X: 640, Y: 480, Visible: true},
+		&CursorPosition{X: 1, Y: 2, Visible: false},
+		&Key{Usage: 0x04, Down: true},
+		&Key{Usage: 0x28, Down: false},
+		&Wheel{DX: -120, DY: 240},
+		&KeyframeRequest{},
+		&SAS{},
+		&Audio{Time: 123456789, Data: bytes.Repeat([]byte{0x5a, 0xa5}, 80)},
+		&Audio{Time: 123456790, Data: nil},
+	}
+	for _, m := range sent {
+		if au, ok := m.(*Audio); ok {
+			a.SendAudio(au)
+		} else if err := a.Send(m); err != nil {
+			t.Fatalf("Send(%T): %v", m, err)
+		}
+		got, err := b.Receive()
+		if err != nil {
+			t.Fatalf("Receive(%T): %v", m, err)
+		}
+		if !bytes.Equal(marshal(got), marshal(m)) {
+			t.Fatalf("round-trip %T mismatch: got %#v want %#v", m, got, m)
+		}
+		if au, ok := got.(*Audio); ok {
+			ReleaseAudio(au)
+		}
+	}
+
+	// Exercise single-Peek buffered fast path in frameReader.nextMessage for
+	// Audio, FileData, and single-chunk & multi-chunk AccessUnit, including
+	// forward-compat trailing bytes and short-message errors.
+	var stream []byte
+	wantAudio := &Audio{Time: 42, Data: []byte("opus-frame")}
+	wantFD := &FileData{ID: 7, Data: bytes.Repeat([]byte{0x33}, 500)}
+	wantSingleAU := &AccessUnit{Width: 320, Height: 240, Time: 99, Key: true, Data: bytes.Repeat([]byte{0x77}, 300)}
+	wantMultiAU := &AccessUnit{Width: 1920, Height: 1080, Time: 100, Key: false, Data: bytes.Repeat([]byte{0x99}, 2*chunkSize+11)}
+	// Prepend a non-aliasing message so bufio.Reader fills its 64 KiB buffer
+	// before reading Audio/FileData/AccessUnit, forcing the single-Peek path.
+	stream = appendFrames(stream, TypeKey, marshal(&Key{Usage: 0x05, Down: true}))
+	stream = appendFrame(stream, byte(TypeAudio), append(marshal(wantAudio), 0xee))
+	stream = appendFrame(stream, byte(TypeFileData), append(marshal(wantFD), 0xdd))
+	stream = appendFrame(stream, byte(TypeAccessUnit), append(marshal(wantSingleAU), 0xcc))
+	stream = appendFrames(stream, TypeAccessUnit, marshal(wantMultiAU))
+
+	fr := newFrameReader(bytes.NewReader(stream))
+	typ, payload, pre, err := fr.nextMessage()
+	if err != nil || typ != TypeKey || pre != nil || len(payload) != 3 {
+		t.Fatalf("key: typ=%d len=%d err=%v", typ, len(payload), err)
+	}
+	typ, _, pre, err = fr.nextMessage()
+	if err != nil || typ != TypeAudio || pre == nil {
+		t.Fatalf("buffered audio: typ=%d err=%v", typ, err)
+	}
+	gotAudio := pre.(*Audio)
+	if gotAudio.Time != wantAudio.Time || !bytes.Equal(gotAudio.Data, wantAudio.Data) {
+		t.Fatalf("buffered audio mismatch: %+v", gotAudio)
+	}
+	ReleaseAudio(gotAudio)
+
+	typ, _, pre, err = fr.nextMessage()
+	if err != nil || typ != TypeFileData || pre == nil {
+		t.Fatalf("buffered FileData: typ=%d err=%v", typ, err)
+	}
+	gotFD := pre.(*FileData)
+	if gotFD.ID != wantFD.ID || !bytes.Equal(gotFD.Data, wantFD.Data) {
+		t.Fatalf("buffered FileData mismatch: %+v", gotFD)
+	}
+	ReleaseFileData(gotFD)
+
+	typ, _, pre, err = fr.nextMessage()
+	if err != nil || typ != TypeAccessUnit || pre == nil {
+		t.Fatalf("buffered single AU: typ=%d err=%v", typ, err)
+	}
+	gotSingleAU := pre.(*AccessUnit)
+	if gotSingleAU.Width != wantSingleAU.Width || gotSingleAU.Time != wantSingleAU.Time || !gotSingleAU.Key || !bytes.Equal(gotSingleAU.Data, wantSingleAU.Data) {
+		t.Fatalf("buffered single AU mismatch")
+	}
+	ReleaseAccessUnit(gotSingleAU)
+
+	typ, _, pre, err = fr.nextMessage()
+	if err != nil || typ != TypeAccessUnit || pre == nil {
+		t.Fatalf("buffered multi AU: typ=%d err=%v", typ, err)
+	}
+	gotMultiAU := pre.(*AccessUnit)
+	if gotMultiAU.Width != wantMultiAU.Width || gotMultiAU.Time != wantMultiAU.Time || gotMultiAU.Key || !bytes.Equal(gotMultiAU.Data, wantMultiAU.Data) {
+		t.Fatalf("buffered multi AU mismatch")
+	}
+	ReleaseAccessUnit(gotMultiAU)
+
+	// Malformed buffered Audio / FileData / AccessUnit payloads must fail.
+	for _, bad := range []struct {
+		name string
+		typ  Type
+		body []byte
+	}{
+		{"short_audio", TypeAudio, []byte{0, 0, 0, 0, 0, 0, 0, 1, 50, 'a'}},
+		{"short_filedata", TypeFileData, []byte{0, 0, 0, 1, 50, 'a'}},
+		{"short_au", TypeAccessUnit, append(make([]byte, 17), 50, 'a')},
+	} {
+		var bs []byte
+		bs = appendFrames(bs, TypeKey, marshal(&Key{Usage: 1, Down: true}))
+		bs = appendFrame(bs, byte(bad.typ), bad.body)
+		r := newFrameReader(bytes.NewReader(bs))
+		if _, _, _, err := r.nextMessage(); err != nil {
+			t.Fatalf("%s prime: %v", bad.name, err)
+		}
+		if _, _, _, err := r.nextMessage(); err == nil {
+			t.Fatalf("%s: expected error", bad.name)
+		}
+	}
+}
+
 func newTestConnPair(t *testing.T) (*Conn, *Conn) {
 	t.Helper()
 	r1, w1 := io.Pipe()

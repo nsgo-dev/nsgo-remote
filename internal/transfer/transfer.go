@@ -86,8 +86,10 @@ type Manager struct {
 	win  bool
 
 	// inMu serializes work on incoming transfers, which the writer and
-	// Cancel both do.
-	inMu sync.Mutex
+	// Cancel both do. lastIn caches the active incoming transfer under inMu
+	// to avoid taking mu and hashing m.in on every FileData chunk.
+	inMu   sync.Mutex
+	lastIn *incoming
 	// inbox carries received transfer messages to the writer, which stops
 	// once stop is closed and it has written what waits.
 	inbox    chan wire.Message
@@ -512,29 +514,36 @@ func (m *Manager) receive(msg wire.Message) {
 	case *wire.FileStart:
 		m.start(msg)
 	case *wire.FileEntry:
-		if in := m.incoming(msg.ID); in != nil && !in.failed {
+		if in := m.incomingLocked(msg.ID); in != nil && !in.failed {
 			if err := m.entry(in, msg); err != nil {
 				m.fail(in, err, true)
 			}
 		}
 	case *wire.FileData:
-		if in := m.incoming(msg.ID); in != nil && !in.failed {
+		if in := m.incomingLocked(msg.ID); in != nil && !in.failed {
 			if err := m.data(in, msg.Data); err != nil {
 				m.fail(in, err, true)
 			}
 		}
 		wire.ReleaseFileData(msg)
 	case *wire.FileEnd:
-		if in := m.incoming(msg.ID); in != nil {
+		if in := m.incomingLocked(msg.ID); in != nil {
 			m.end(in, msg.Error)
 		}
 	}
 }
 
-func (m *Manager) incoming(id uint32) *incoming {
+func (m *Manager) incomingLocked(id uint32) *incoming {
+	if m.lastIn != nil && m.lastIn.id == id {
+		return m.lastIn
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.in[id]
+	in := m.in[id]
+	m.mu.Unlock()
+	if in != nil {
+		m.lastIn = in
+	}
+	return in
 }
 
 func (m *Manager) start(msg *wire.FileStart) {
@@ -546,6 +555,7 @@ func (m *Manager) start(msg *wire.FileStart) {
 	}
 	m.in[msg.ID] = in
 	m.mu.Unlock()
+	m.lastIn = in
 	var err error
 	switch msg.Kind {
 	case wire.FileDrop:
@@ -736,6 +746,9 @@ func (m *Manager) fail(in *incoming, err error, tell bool) {
 		return
 	}
 	in.failed = true
+	if m.lastIn == in {
+		m.lastIn = nil
+	}
 	m.mu.Lock()
 	if m.in[in.id] == in {
 		delete(m.in, in.id)
@@ -784,6 +797,9 @@ func removeAll(path string) {
 }
 
 func (m *Manager) end(in *incoming, reason string) {
+	if m.lastIn == in {
+		m.lastIn = nil
+	}
 	m.mu.Lock()
 	delete(m.in, in.id)
 	m.mu.Unlock()

@@ -251,6 +251,7 @@ type composite struct {
 	workers sync.WaitGroup
 	wake    chan struct{}
 	checked time.Time
+	timer   *time.Timer
 
 	canvas *canvas
 }
@@ -339,15 +340,19 @@ func (c *composite) next(ctx context.Context, sel *display.Selector) (server.Fra
 		if drew {
 			return c.canvas.frame(newest), nil
 		}
-		timer := time.NewTimer(relayoutEvery)
+		if c.timer == nil {
+			c.timer = time.NewTimer(relayoutEvery)
+		} else {
+			c.timer.Reset(relayoutEvery)
+		}
 		select {
 		case <-c.wake:
-		case <-timer.C:
+		case <-c.timer.C:
 		case <-ctx.Done():
-			timer.Stop()
+			c.timer.Stop()
 			return nil, ctx.Err()
 		}
-		timer.Stop()
+		c.timer.Stop()
 	}
 }
 
@@ -366,6 +371,10 @@ func (c *composite) draw(p display.Placed, f server.Frame) {
 func (c *composite) close() {
 	c.cancel()
 	c.workers.Wait()
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
 	for _, s := range c.slots {
 		stopCapturer(s.capturer)
 		if s.latest != nil {
@@ -388,17 +397,23 @@ type canvas struct {
 	spare, spareUV []byte
 }
 
+func fillByte(b []byte, v byte) {
+	if len(b) == 0 {
+		return
+	}
+	b[0] = v
+	for n := 1; n < len(b); n *= 2 {
+		copy(b[n:], b[:n])
+	}
+}
+
 func newCanvas(format codec.PixelFormat, w, h int) *canvas {
 	c := &canvas{Frame: codec.Frame{Format: format, Width: w, Height: h}}
 	if format == codec.NV12 {
 		c.Stride, c.UVStride = w, w
 		c.Data, c.UV = make([]byte, w*h), make([]byte, w*h/2)
-		for i := range c.Data {
-			c.Data[i] = 16 // black in video range
-		}
-		for i := range c.UV {
-			c.UV[i] = 128
-		}
+		fillByte(c.Data, 16) // black in video range
+		fillByte(c.UV, 128)
 	} else {
 		c.Stride = w * 4
 		c.Data = make([]byte, w*h*4)

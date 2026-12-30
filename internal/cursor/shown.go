@@ -219,6 +219,7 @@ type merged struct {
 	workers sync.WaitGroup
 	wake    chan struct{}
 	checked time.Time
+	timer   *time.Timer
 
 	// active is the slot the cursor was last visible on, sent the shape
 	// last reported and last the state, once any is.
@@ -291,15 +292,19 @@ func (m *merged) next(ctx context.Context, sel *display.Selector) (server.Cursor
 		if st, ok, err := m.merge(); err != nil || ok {
 			return st, err
 		}
-		timer := time.NewTimer(relayoutEvery)
+		if m.timer == nil {
+			m.timer = time.NewTimer(relayoutEvery)
+		} else {
+			m.timer.Reset(relayoutEvery)
+		}
 		select {
 		case <-m.wake:
-		case <-timer.C:
+		case <-m.timer.C:
 		case <-ctx.Done():
-			timer.Stop()
+			m.timer.Stop()
 			return server.CursorState{}, ctx.Err()
 		}
-		timer.Stop()
+		m.timer.Stop()
 	}
 }
 
@@ -367,6 +372,10 @@ func placeOf(p display.Placed, x, y int) (int, int) {
 func (m *merged) close() {
 	m.cancel()
 	m.workers.Wait()
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
 	for _, s := range m.slots {
 		stopCursor(s.cursor)
 	}
