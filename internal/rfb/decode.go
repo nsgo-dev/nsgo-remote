@@ -265,6 +265,7 @@ type framebuffer struct {
 	scratch []byte
 	tile    [64 * 64 * 4]byte
 	rawTile [64 * 64 * 3]byte
+	pair4   [256]uint64
 }
 
 func newFramebuffer(w, h int) *framebuffer {
@@ -478,24 +479,33 @@ func (fb *framebuffer) decodeZlib(r io.Reader, x, y, w, h int) error {
 }
 
 func fillPixels32(dst []byte, c uint32) {
-	n := len(dst)
-	if n == 0 {
-		return
-	}
-	_ = dst[n-1]
 	c64 := uint64(c) | uint64(c)<<32
-	i := 0
-	for ; i+32 <= n; i += 32 {
-		binary.LittleEndian.PutUint64(dst[i:], c64)
-		binary.LittleEndian.PutUint64(dst[i+8:], c64)
-		binary.LittleEndian.PutUint64(dst[i+16:], c64)
-		binary.LittleEndian.PutUint64(dst[i+24:], c64)
+	for len(dst) >= 64 {
+		_ = dst[63]
+		binary.LittleEndian.PutUint64(dst[0:], c64)
+		binary.LittleEndian.PutUint64(dst[8:], c64)
+		binary.LittleEndian.PutUint64(dst[16:], c64)
+		binary.LittleEndian.PutUint64(dst[24:], c64)
+		binary.LittleEndian.PutUint64(dst[32:], c64)
+		binary.LittleEndian.PutUint64(dst[40:], c64)
+		binary.LittleEndian.PutUint64(dst[48:], c64)
+		binary.LittleEndian.PutUint64(dst[56:], c64)
+		dst = dst[64:]
 	}
-	for ; i+8 <= n; i += 8 {
-		binary.LittleEndian.PutUint64(dst[i:], c64)
+	for len(dst) >= 32 {
+		_ = dst[31]
+		binary.LittleEndian.PutUint64(dst[0:], c64)
+		binary.LittleEndian.PutUint64(dst[8:], c64)
+		binary.LittleEndian.PutUint64(dst[16:], c64)
+		binary.LittleEndian.PutUint64(dst[24:], c64)
+		dst = dst[32:]
 	}
-	if i+4 <= n {
-		binary.LittleEndian.PutUint32(dst[i:], c)
+	for len(dst) >= 8 {
+		binary.LittleEndian.PutUint64(dst, c64)
+		dst = dst[8:]
+	}
+	if len(dst) >= 4 {
+		binary.LittleEndian.PutUint32(dst, c)
 	}
 }
 
@@ -503,132 +513,199 @@ func expandCPixels(dst, src []byte, pixels int) {
 	if pixels <= 0 {
 		return
 	}
-	_ = src[pixels*3-1]
-	_ = dst[pixels*4-1]
-	i := 0
-	// Read 4 bytes per pixel safely while at least 1 pixel remains past the
-	// last pixel in the group, writing 2 pixels per 64-bit store.
-	for ; i+4 < pixels; i += 4 {
-		si := i * 3
-		di := i * 4
-		p0 := binary.LittleEndian.Uint32(src[si:]) | 0xFF000000
-		p1 := binary.LittleEndian.Uint32(src[si+3:]) | 0xFF000000
-		p2 := binary.LittleEndian.Uint32(src[si+6:]) | 0xFF000000
-		p3 := binary.LittleEndian.Uint32(src[si+9:]) | 0xFF000000
-		binary.LittleEndian.PutUint64(dst[di:], uint64(p0)|uint64(p1)<<32)
-		binary.LittleEndian.PutUint64(dst[di+8:], uint64(p2)|uint64(p3)<<32)
+	s := src[:pixels*3]
+	d := dst[:pixels*4]
+	// Pack 2 24-bit CPixels per 64-bit load while at least 2 bytes remain past
+	// the last pair in each group, writing 8 pixels per iteration.
+	for len(s) >= 26 && len(d) >= 32 {
+		_ = s[25]
+		_ = d[31]
+		w0 := binary.LittleEndian.Uint64(s[0:])
+		w1 := binary.LittleEndian.Uint64(s[6:])
+		w2 := binary.LittleEndian.Uint64(s[12:])
+		w3 := binary.LittleEndian.Uint64(s[18:])
+		binary.LittleEndian.PutUint64(d[0:], (w0&0x00FFFFFF)|((w0<<8)&0x00FFFFFF00000000)|0xFF000000FF000000)
+		binary.LittleEndian.PutUint64(d[8:], (w1&0x00FFFFFF)|((w1<<8)&0x00FFFFFF00000000)|0xFF000000FF000000)
+		binary.LittleEndian.PutUint64(d[16:], (w2&0x00FFFFFF)|((w2<<8)&0x00FFFFFF00000000)|0xFF000000FF000000)
+		binary.LittleEndian.PutUint64(d[24:], (w3&0x00FFFFFF)|((w3<<8)&0x00FFFFFF00000000)|0xFF000000FF000000)
+		s = s[24:]
+		d = d[32:]
 	}
-	for ; i < pixels; i++ {
-		si := i * 3
-		di := i * 4
-		binary.LittleEndian.PutUint32(dst[di:], uint32(src[si])|uint32(src[si+1])<<8|uint32(src[si+2])<<16|0xFF000000)
+	for len(s) >= 8 && len(d) >= 8 {
+		w := binary.LittleEndian.Uint64(s)
+		binary.LittleEndian.PutUint64(d, (w&0x00FFFFFF)|((w<<8)&0x00FFFFFF00000000)|0xFF000000FF000000)
+		s = s[6:]
+		d = d[8:]
+	}
+	for len(s) >= 3 && len(d) >= 4 {
+		binary.LittleEndian.PutUint32(d, uint32(s[0])|uint32(s[1])<<8|uint32(s[2])<<16|0xFF000000)
+		s = s[3:]
+		d = d[4:]
 	}
 }
 
-func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[128]uint32, pair1 *[4]uint64, pair2 *[16]uint64) error {
+func decodePackedRow(dRow, pRow []byte, tw, palSize, bitsPerPix int, palette *[128]uint32, pair1 *[4]uint64, pair2 *[16]uint64, pair4 *[256]uint64) error {
 	if tw == 0 {
 		return nil
 	}
-	_ = dRow[tw*4-1]
-	_ = pRow[(tw*bitsPerPix+7)/8-1]
+	d := dRow[:tw*4]
+	p := pRow[:(tw*bitsPerPix+7)/8]
 	switch bitsPerPix {
 	case 4:
 		if palSize == 16 {
-			col := 0
-			for ; col+8 <= tw; col += 8 {
-				pb := col >> 1
-				b0, b1, b2, b3 := pRow[pb], pRow[pb+1], pRow[pb+2], pRow[pb+3]
-				o := col * 4
-				binary.LittleEndian.PutUint64(dRow[o:], uint64(palette[b0>>4])|uint64(palette[b0&0x0F])<<32)
-				binary.LittleEndian.PutUint64(dRow[o+8:], uint64(palette[b1>>4])|uint64(palette[b1&0x0F])<<32)
-				binary.LittleEndian.PutUint64(dRow[o+16:], uint64(palette[b2>>4])|uint64(palette[b2&0x0F])<<32)
-				binary.LittleEndian.PutUint64(dRow[o+24:], uint64(palette[b3>>4])|uint64(palette[b3&0x0F])<<32)
+			if pair4 != nil {
+				for len(d) >= 32 && len(p) >= 4 {
+					_ = d[31]
+					_ = p[3]
+					binary.LittleEndian.PutUint64(d[0:], pair4[p[0]])
+					binary.LittleEndian.PutUint64(d[8:], pair4[p[1]])
+					binary.LittleEndian.PutUint64(d[16:], pair4[p[2]])
+					binary.LittleEndian.PutUint64(d[24:], pair4[p[3]])
+					d = d[32:]
+					p = p[4:]
+				}
+				for len(d) >= 8 && len(p) >= 1 {
+					binary.LittleEndian.PutUint64(d, pair4[p[0]])
+					d = d[8:]
+					p = p[1:]
+				}
+				if len(d) >= 4 && len(p) >= 1 {
+					binary.LittleEndian.PutUint32(d, palette[p[0]>>4])
+				}
+				return nil
 			}
-			for ; col+2 <= tw; col += 2 {
-				b := pRow[col>>1]
-				binary.LittleEndian.PutUint64(dRow[col*4:], uint64(palette[b>>4])|uint64(palette[b&0x0F])<<32)
+			for len(d) >= 32 && len(p) >= 4 {
+				_ = d[31]
+				_ = p[3]
+				b0, b1, b2, b3 := p[0], p[1], p[2], p[3]
+				binary.LittleEndian.PutUint64(d[0:], uint64(palette[b0>>4])|uint64(palette[b0&0x0F])<<32)
+				binary.LittleEndian.PutUint64(d[8:], uint64(palette[b1>>4])|uint64(palette[b1&0x0F])<<32)
+				binary.LittleEndian.PutUint64(d[16:], uint64(palette[b2>>4])|uint64(palette[b2&0x0F])<<32)
+				binary.LittleEndian.PutUint64(d[24:], uint64(palette[b3>>4])|uint64(palette[b3&0x0F])<<32)
+				d = d[32:]
+				p = p[4:]
 			}
-			if col < tw {
-				binary.LittleEndian.PutUint32(dRow[col*4:], palette[pRow[col>>1]>>4])
+			for len(d) >= 8 && len(p) >= 1 {
+				b := p[0]
+				binary.LittleEndian.PutUint64(d, uint64(palette[b>>4])|uint64(palette[b&0x0F])<<32)
+				d = d[8:]
+				p = p[1:]
+			}
+			if len(d) >= 4 && len(p) >= 1 {
+				binary.LittleEndian.PutUint32(d, palette[p[0]>>4])
 			}
 			return nil
 		}
 		for col := 0; col < tw; col += 2 {
-			b := pRow[col>>1]
+			b := p[col>>1]
 			hi := int(b >> 4)
 			if hi >= palSize {
 				return errors.New("rfb: ZRLE palette index out of range")
 			}
-			binary.LittleEndian.PutUint32(dRow[col*4:], palette[hi])
+			binary.LittleEndian.PutUint32(d[col*4:], palette[hi])
 			if col+1 < tw {
 				lo := int(b & 0x0F)
 				if lo >= palSize {
 					return errors.New("rfb: ZRLE palette index out of range")
 				}
-				binary.LittleEndian.PutUint32(dRow[(col+1)*4:], palette[lo])
+				binary.LittleEndian.PutUint32(d[(col+1)*4:], palette[lo])
 			}
 		}
 		return nil
 
 	case 2:
 		if palSize == 4 {
-			col := 0
-			for ; col+4 <= tw; col += 4 {
-				b := pRow[col>>2]
-				o := col * 4
-				binary.LittleEndian.PutUint64(dRow[o:], pair2[b>>4])
-				binary.LittleEndian.PutUint64(dRow[o+8:], pair2[b&0x0F])
+			for len(d) >= 64 && len(p) >= 4 {
+				_ = d[63]
+				_ = p[3]
+				b0, b1, b2, b3 := p[0], p[1], p[2], p[3]
+				binary.LittleEndian.PutUint64(d[0:], pair2[b0>>4])
+				binary.LittleEndian.PutUint64(d[8:], pair2[b0&0x0F])
+				binary.LittleEndian.PutUint64(d[16:], pair2[b1>>4])
+				binary.LittleEndian.PutUint64(d[24:], pair2[b1&0x0F])
+				binary.LittleEndian.PutUint64(d[32:], pair2[b2>>4])
+				binary.LittleEndian.PutUint64(d[40:], pair2[b2&0x0F])
+				binary.LittleEndian.PutUint64(d[48:], pair2[b3>>4])
+				binary.LittleEndian.PutUint64(d[56:], pair2[b3&0x0F])
+				d = d[64:]
+				p = p[4:]
 			}
-			if col < tw {
-				b := pRow[col>>2]
-				for shift := 6; col < tw; col, shift = col+1, shift-2 {
-					binary.LittleEndian.PutUint32(dRow[col*4:], palette[(b>>shift)&3])
+			for len(d) >= 16 && len(p) >= 1 {
+				_ = d[15]
+				b := p[0]
+				binary.LittleEndian.PutUint64(d[0:], pair2[b>>4])
+				binary.LittleEndian.PutUint64(d[8:], pair2[b&0x0F])
+				d = d[16:]
+				p = p[1:]
+			}
+			if len(d) >= 4 && len(p) >= 1 {
+				b := p[0]
+				for shift := 6; len(d) >= 4; shift -= 2 {
+					binary.LittleEndian.PutUint32(d, palette[(b>>shift)&3])
+					d = d[4:]
 				}
 			}
 			return nil
 		}
 		col := 0
 		for ; col+4 <= tw; col += 4 {
-			b := pRow[col>>2]
+			b := p[col>>2]
 			i0, i1, i2, i3 := int(b>>6), int((b>>4)&3), int((b>>2)&3), int(b&3)
 			if i0 >= palSize || i1 >= palSize || i2 >= palSize || i3 >= palSize {
 				return errors.New("rfb: ZRLE palette index out of range")
 			}
 			o := col * 4
-			binary.LittleEndian.PutUint64(dRow[o:], uint64(palette[i0])|uint64(palette[i1])<<32)
-			binary.LittleEndian.PutUint64(dRow[o+8:], uint64(palette[i2])|uint64(palette[i3])<<32)
+			binary.LittleEndian.PutUint64(d[o:], uint64(palette[i0])|uint64(palette[i1])<<32)
+			binary.LittleEndian.PutUint64(d[o+8:], uint64(palette[i2])|uint64(palette[i3])<<32)
 		}
 		if col < tw {
-			b := pRow[col>>2]
+			b := p[col>>2]
 			for shift := 6; col < tw; col, shift = col+1, shift-2 {
 				idx := int((b >> shift) & 3)
 				if idx >= palSize {
 					return errors.New("rfb: ZRLE palette index out of range")
 				}
-				binary.LittleEndian.PutUint32(dRow[col*4:], palette[idx])
+				binary.LittleEndian.PutUint32(d[col*4:], palette[idx])
 			}
 		}
 		return nil
 
 	default: // bitsPerPix == 1 (palSize == 2)
 		c0, c1 := palette[0], palette[1]
-		col := 0
-		for ; col+8 <= tw; col += 8 {
-			b := pRow[col>>3]
-			o := col * 4
-			binary.LittleEndian.PutUint64(dRow[o:], pair1[b>>6])
-			binary.LittleEndian.PutUint64(dRow[o+8:], pair1[(b>>4)&3])
-			binary.LittleEndian.PutUint64(dRow[o+16:], pair1[(b>>2)&3])
-			binary.LittleEndian.PutUint64(dRow[o+24:], pair1[b&3])
+		for len(d) >= 64 && len(p) >= 2 {
+			_ = d[63]
+			_ = p[1]
+			b0, b1 := p[0], p[1]
+			binary.LittleEndian.PutUint64(d[0:], pair1[b0>>6])
+			binary.LittleEndian.PutUint64(d[8:], pair1[(b0>>4)&3])
+			binary.LittleEndian.PutUint64(d[16:], pair1[(b0>>2)&3])
+			binary.LittleEndian.PutUint64(d[24:], pair1[b0&3])
+			binary.LittleEndian.PutUint64(d[32:], pair1[b1>>6])
+			binary.LittleEndian.PutUint64(d[40:], pair1[(b1>>4)&3])
+			binary.LittleEndian.PutUint64(d[48:], pair1[(b1>>2)&3])
+			binary.LittleEndian.PutUint64(d[56:], pair1[b1&3])
+			d = d[64:]
+			p = p[2:]
 		}
-		if col < tw {
-			b := pRow[col>>3]
-			for shift := 7; col < tw; col, shift = col+1, shift-1 {
+		for len(d) >= 32 && len(p) >= 1 {
+			_ = d[31]
+			b := p[0]
+			binary.LittleEndian.PutUint64(d[0:], pair1[b>>6])
+			binary.LittleEndian.PutUint64(d[8:], pair1[(b>>4)&3])
+			binary.LittleEndian.PutUint64(d[16:], pair1[(b>>2)&3])
+			binary.LittleEndian.PutUint64(d[24:], pair1[b&3])
+			d = d[32:]
+			p = p[1:]
+		}
+		if len(d) >= 4 && len(p) >= 1 {
+			b := p[0]
+			for shift := 7; len(d) >= 4; shift-- {
 				if (b>>shift)&1 != 0 {
-					binary.LittleEndian.PutUint32(dRow[col*4:], c1)
+					binary.LittleEndian.PutUint32(d, c1)
 				} else {
-					binary.LittleEndian.PutUint32(dRow[col*4:], c0)
+					binary.LittleEndian.PutUint32(d, c0)
 				}
+				d = d[4:]
 			}
 		}
 		return nil
@@ -744,6 +821,17 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					}
 				}
 				rowBytes := (tw*bitsPerPix + 7) / 8
+				var p4 *[256]uint64
+				if palSize == 16 && th*rowBytes >= 128 {
+					p4 = &fb.pair4
+					for a := range 16 {
+						pa := uint64(palette[a])
+						row := p4[a*16 : a*16+16]
+						for b := range 16 {
+							row[b] = pa | uint64(palette[b])<<32
+						}
+					}
+				}
 				packed := rawTile[:th*rowBytes]
 				if err := zb.readFull(packed); err != nil {
 					return err
@@ -753,7 +841,7 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 					base := (y+ty)*stride + (x+tx)*4
 					for row := range th {
 						off := base + row*stride
-						if err := decodePackedRow(fb.pix[off:off+tw4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette, &pair1, &pair2); err != nil {
+						if err := decodePackedRow(fb.pix[off:off+tw4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette, &pair1, &pair2, p4); err != nil {
 							return err
 						}
 					}
@@ -761,24 +849,123 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 				}
 				dst := tile[:pixels*4]
 				for row := range th {
-					if err := decodePackedRow(dst[row*tw*4:(row+1)*tw*4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette, &pair1, &pair2); err != nil {
+					if err := decodePackedRow(dst[row*tw*4:(row+1)*tw*4], packed[row*rowBytes:(row+1)*rowBytes], tw, palSize, bitsPerPix, &palette, &pair1, &pair2, p4); err != nil {
 						return err
 					}
 				}
 
 			case sub == 128: // Plain RLE
-				_ = tile[pixels*4-1]
 				pos := 0
 				buf := zb.buf[:zb.end]
 				zp := zb.pos
+				if inBounds {
+					tw4 := tw * 4
+					rowOff := (y+ty)*stride + (x+tx)*4
+					rowPix := fb.pix[rowOff : rowOff+tw4]
+					row, col := 0, 0
+					for pos < pixels {
+						var c uint32
+						var run int
+						if zp+4 <= len(buf) {
+							w32 := binary.LittleEndian.Uint32(buf[zp:])
+							if b3 := w32 >> 24; b3 != 255 {
+								zp += 4
+								c = w32 | 0xFF000000
+								run = 1 + int(b3)
+							} else {
+								zb.pos = zp
+								c, err = zb.readCPixel32()
+								if err != nil {
+									return err
+								}
+								run, err = zb.readRunLen()
+								if err != nil {
+									return err
+								}
+								buf = zb.buf[:zb.end]
+								zp = zb.pos
+							}
+						} else {
+							zb.pos = zp
+							c, err = zb.readCPixel32()
+							if err != nil {
+								return err
+							}
+							run, err = zb.readRunLen()
+							if err != nil {
+								return err
+							}
+							buf = zb.buf[:zb.end]
+							zp = zb.pos
+						}
+						if pos+run > pixels {
+							zb.pos = zp
+							return errors.New("rfb: ZRLE plain RLE overflow")
+						}
+						pos += run
+						if col+run <= tw {
+							if run == 1 {
+								binary.LittleEndian.PutUint32(rowPix[col*4:], c)
+							} else {
+								fillPixels32(rowPix[col*4:(col+run)*4], c)
+							}
+							col += run
+							if col == tw {
+								col = 0
+								row++
+								if row < th {
+									rowOff += stride
+									rowPix = fb.pix[rowOff : rowOff+tw4]
+								}
+							}
+						} else {
+							rem := run
+							for rem > 0 {
+								take := min(rem, tw-col)
+								if take == 1 {
+									binary.LittleEndian.PutUint32(rowPix[col*4:], c)
+								} else {
+									fillPixels32(rowPix[col*4:(col+take)*4], c)
+								}
+								col += take
+								rem -= take
+								if col == tw {
+									col = 0
+									row++
+									if row < th {
+										rowOff += stride
+										rowPix = fb.pix[rowOff : rowOff+tw4]
+									}
+								}
+							}
+						}
+					}
+					zb.pos = zp
+					continue
+				}
+				_ = tile[pixels*4-1]
 				for pos < pixels {
 					var c uint32
 					var run int
-					if zp+4 <= len(buf) && buf[zp+3] != 255 {
-						b := buf[zp : zp+4]
-						zp += 4
-						c = uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | 0xFF000000
-						run = 1 + int(b[3])
+					if zp+4 <= len(buf) {
+						w32 := binary.LittleEndian.Uint32(buf[zp:])
+						if b3 := w32 >> 24; b3 != 255 {
+							zp += 4
+							c = w32 | 0xFF000000
+							run = 1 + int(b3)
+						} else {
+							zb.pos = zp
+							c, err = zb.readCPixel32()
+							if err != nil {
+								return err
+							}
+							run, err = zb.readRunLen()
+							if err != nil {
+								return err
+							}
+							buf = zb.buf[:zb.end]
+							zp = zb.pos
+						}
 					} else {
 						zb.pos = zp
 						c, err = zb.readCPixel32()
@@ -810,10 +997,95 @@ func (fb *framebuffer) decodeZRLE(r io.Reader, x, y, w, h int) error {
 				if err := readPalette(palSize); err != nil {
 					return err
 				}
-				_ = tile[pixels*4-1]
 				pos := 0
 				buf := zb.buf[:zb.end]
 				zp := zb.pos
+				if inBounds {
+					tw4 := tw * 4
+					rowOff := (y+ty)*stride + (x+tx)*4
+					rowPix := fb.pix[rowOff : rowOff+tw4]
+					row, col := 0, 0
+					for pos < pixels {
+						var idxByte byte
+						if zp < len(buf) {
+							idxByte = buf[zp]
+							zp++
+						} else {
+							zb.pos = zp
+							idxByte, err = zb.readByte()
+							if err != nil {
+								return err
+							}
+							buf = zb.buf[:zb.end]
+							zp = zb.pos
+						}
+						idx := int(idxByte & 0x7F)
+						if idx >= palSize {
+							zb.pos = zp
+							return errors.New("rfb: ZRLE palette RLE index out of range")
+						}
+						run := 1
+						if idxByte&0x80 != 0 {
+							if zp < len(buf) && buf[zp] != 255 {
+								run = 1 + int(buf[zp])
+								zp++
+							} else {
+								zb.pos = zp
+								run, err = zb.readRunLen()
+								if err != nil {
+									return err
+								}
+								buf = zb.buf[:zb.end]
+								zp = zb.pos
+							}
+						}
+						if pos+run > pixels {
+							zb.pos = zp
+							return errors.New("rfb: ZRLE palette RLE overflow")
+						}
+						pos += run
+						c := palette[idx]
+						if col+run <= tw {
+							if run == 1 {
+								binary.LittleEndian.PutUint32(rowPix[col*4:], c)
+							} else {
+								fillPixels32(rowPix[col*4:(col+run)*4], c)
+							}
+							col += run
+							if col == tw {
+								col = 0
+								row++
+								if row < th {
+									rowOff += stride
+									rowPix = fb.pix[rowOff : rowOff+tw4]
+								}
+							}
+						} else {
+							rem := run
+							for rem > 0 {
+								take := min(rem, tw-col)
+								if take == 1 {
+									binary.LittleEndian.PutUint32(rowPix[col*4:], c)
+								} else {
+									fillPixels32(rowPix[col*4:(col+take)*4], c)
+								}
+								col += take
+								rem -= take
+								if col == tw {
+									col = 0
+									row++
+									if row < th {
+										rowOff += stride
+										rowPix = fb.pix[rowOff : rowOff+tw4]
+									}
+								}
+							}
+						}
+					}
+					zb.pos = zp
+					continue
+				}
+				_ = tile[pixels*4-1]
 				for pos < pixels {
 					var idxByte byte
 					if zp < len(buf) {

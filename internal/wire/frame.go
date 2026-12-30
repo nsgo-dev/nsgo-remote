@@ -131,6 +131,11 @@ type frameReader struct {
 	partial         [4]partialEntry
 	partialN        int
 	partialOverflow map[Type][]byte
+
+	// Active multi-chunk AccessUnit decoded directly into a pooled buffer.
+	pendingAU      *AccessUnit
+	pendingAUDone  int
+	pendingAUTotal int
 }
 
 func newFrameReader(r io.Reader) *frameReader {
@@ -191,9 +196,200 @@ func (r *frameReader) next() (Type, []byte, error) {
 }
 
 // nextMessage returns either a pre-decoded pooled message (for single-chunk
-// FileData) or the next whole message's type and payload.
+// FileData and Audio, and AccessUnit within the pooled size cap) or the next
+// whole message's type and payload.
 func (r *frameReader) nextMessage() (Type, []byte, Message, error) {
 	return r.nextCore(true)
+}
+
+func (r *frameReader) readPooledAudio(n int) (*Audio, error) {
+	prefixLen := min(n, 8+binary.MaxVarintLen64)
+	var pfx []byte
+	if p, err := r.r.Peek(prefixLen); err == nil {
+		pfx = p
+	} else {
+		if err := readFull(r.r, r.scratch[:prefixLen]); err != nil {
+			return nil, noEOF(err)
+		}
+		pfx = r.scratch[:prefixLen]
+	}
+	ts := int64(binary.BigEndian.Uint64(pfx[:8]))
+	dlen, k := binary.Uvarint(pfx[8:prefixLen])
+	hdrLen := 8 + k
+	if k <= 0 || dlen > uint64(n-hdrLen) {
+		return nil, fmt.Errorf("wire: a short message of type %d", TypeAudio)
+	}
+	a := acquireAudio(int(dlen))
+	a.Time = ts
+	if &pfx[0] != &r.scratch[0] {
+		_, _ = r.r.Discard(hdrLen)
+		if err := readFull(r.r, a.Data); err != nil {
+			ReleaseAudio(a)
+			return nil, noEOF(err)
+		}
+		if trailing := n - hdrLen - int(dlen); trailing > 0 {
+			if _, err := io.CopyN(io.Discard, r.r, int64(trailing)); err != nil {
+				ReleaseAudio(a)
+				return nil, noEOF(err)
+			}
+		}
+		return a, nil
+	}
+	already := min(prefixLen-hdrLen, int(dlen))
+	if already > 0 {
+		copy(a.Data[:already], r.scratch[hdrLen:hdrLen+already])
+	}
+	if already < int(dlen) {
+		if err := readFull(r.r, a.Data[already:]); err != nil {
+			ReleaseAudio(a)
+			return nil, noEOF(err)
+		}
+	}
+	if trailing := n - max(prefixLen, hdrLen+int(dlen)); trailing > 0 {
+		if _, err := io.CopyN(io.Discard, r.r, int64(trailing)); err != nil {
+			ReleaseAudio(a)
+			return nil, noEOF(err)
+		}
+	}
+	return a, nil
+}
+
+func (r *frameReader) readPooledAccessUnitSingle(n int) (*AccessUnit, error) {
+	prefixLen := min(n, 17+binary.MaxVarintLen64)
+	var pfx []byte
+	if p, err := r.r.Peek(prefixLen); err == nil {
+		pfx = p
+	} else {
+		if err := readFull(r.r, r.scratch[:prefixLen]); err != nil {
+			return nil, noEOF(err)
+		}
+		pfx = r.scratch[:prefixLen]
+	}
+	width := binary.BigEndian.Uint32(pfx[0:4])
+	height := binary.BigEndian.Uint32(pfx[4:8])
+	ts := int64(binary.BigEndian.Uint64(pfx[8:16]))
+	key := pfx[16] != 0
+	dlen, k := binary.Uvarint(pfx[17:prefixLen])
+	hdrLen := 17 + k
+	if k <= 0 || dlen > uint64(n-hdrLen) {
+		return nil, fmt.Errorf("wire: a short message of type %d", TypeAccessUnit)
+	}
+	au := acquireAccessUnit(int(dlen))
+	au.Width, au.Height, au.Time, au.Key = width, height, ts, key
+	if &pfx[0] != &r.scratch[0] {
+		_, _ = r.r.Discard(hdrLen)
+		if err := readFull(r.r, au.Data); err != nil {
+			ReleaseAccessUnit(au)
+			return nil, noEOF(err)
+		}
+		if trailing := n - hdrLen - int(dlen); trailing > 0 {
+			if _, err := io.CopyN(io.Discard, r.r, int64(trailing)); err != nil {
+				ReleaseAccessUnit(au)
+				return nil, noEOF(err)
+			}
+		}
+		return au, nil
+	}
+	already := min(prefixLen-hdrLen, int(dlen))
+	if already > 0 {
+		copy(au.Data[:already], r.scratch[hdrLen:hdrLen+already])
+	}
+	if already < int(dlen) {
+		if err := readFull(r.r, au.Data[already:]); err != nil {
+			ReleaseAccessUnit(au)
+			return nil, noEOF(err)
+		}
+	}
+	if trailing := n - max(prefixLen, hdrLen+int(dlen)); trailing > 0 {
+		if _, err := io.CopyN(io.Discard, r.r, int64(trailing)); err != nil {
+			ReleaseAccessUnit(au)
+			return nil, noEOF(err)
+		}
+	}
+	return au, nil
+}
+
+func (r *frameReader) startPooledAccessUnit(n int) (started bool, err error) {
+	prefixLen := min(n, 17+binary.MaxVarintLen64)
+	pfx, err := r.r.Peek(prefixLen)
+	if err != nil {
+		// Fall back to standard partial path without consuming any bytes.
+		return false, nil
+	}
+	dlen, k := binary.Uvarint(pfx[17:prefixLen])
+	hdrLen := 17 + k
+	if k <= 0 || dlen > auTier3 || uint64(hdrLen)+dlen > maxMessage {
+		return false, nil
+	}
+	au := acquireAccessUnit(int(dlen))
+	au.Width = binary.BigEndian.Uint32(pfx[0:4])
+	au.Height = binary.BigEndian.Uint32(pfx[4:8])
+	au.Time = int64(binary.BigEndian.Uint64(pfx[8:16]))
+	au.Key = pfx[16] != 0
+	_, _ = r.r.Discard(hdrLen)
+	remInChunk := n - hdrLen
+	take := min(remInChunk, int(dlen))
+	if take > 0 {
+		if err := readFull(r.r, au.Data[:take]); err != nil {
+			ReleaseAccessUnit(au)
+			return true, noEOF(err)
+		}
+	}
+	if trail := remInChunk - take; trail > 0 {
+		if _, err := io.CopyN(io.Discard, r.r, int64(trail)); err != nil {
+			ReleaseAccessUnit(au)
+			return true, noEOF(err)
+		}
+	}
+	r.pendingAU = au
+	r.pendingAUDone = take
+	r.pendingAUTotal = n
+	return true, nil
+}
+
+func (r *frameReader) continuePooledAccessUnit(n int, more bool) (*AccessUnit, error) {
+	au := r.pendingAU
+	if r.pendingAUTotal+n > maxMessage {
+		r.pendingAU = nil
+		r.pendingAUDone = 0
+		r.pendingAUTotal = 0
+		ReleaseAccessUnit(au)
+		return nil, fmt.Errorf("%w: a message over %d bytes", errTooLarge, maxMessage)
+	}
+	r.pendingAUTotal += n
+	remData := len(au.Data) - r.pendingAUDone
+	take := min(n, remData)
+	if take > 0 {
+		if err := readFull(r.r, au.Data[r.pendingAUDone:r.pendingAUDone+take]); err != nil {
+			r.pendingAU = nil
+			r.pendingAUDone = 0
+			r.pendingAUTotal = 0
+			ReleaseAccessUnit(au)
+			return nil, noEOF(err)
+		}
+		r.pendingAUDone += take
+	}
+	if trail := n - take; trail > 0 {
+		if _, err := io.CopyN(io.Discard, r.r, int64(trail)); err != nil {
+			r.pendingAU = nil
+			r.pendingAUDone = 0
+			r.pendingAUTotal = 0
+			ReleaseAccessUnit(au)
+			return nil, noEOF(err)
+		}
+	}
+	if more {
+		return nil, nil
+	}
+	done := r.pendingAUDone
+	r.pendingAU = nil
+	r.pendingAUDone = 0
+	r.pendingAUTotal = 0
+	if done < len(au.Data) {
+		ReleaseAccessUnit(au)
+		return nil, fmt.Errorf("wire: a short message of type %d", TypeAccessUnit)
+	}
+	return au, nil
 }
 
 func (r *frameReader) readPooledFileData(n int) (*FileData, error) {
@@ -249,7 +445,28 @@ func (r *frameReader) readPooledFileData(n int) (*FileData, error) {
 	return fd, nil
 }
 
-func (r *frameReader) nextCore(poolFileData bool) (Type, []byte, Message, error) {
+func (r *frameReader) readPooledSingle(t Type, n int) (Message, bool, error) {
+	switch t {
+	case TypeFileData:
+		if n >= 5 && n <= chunkSize {
+			fd, err := r.readPooledFileData(n)
+			return fd, true, err
+		}
+	case TypeAudio:
+		if n >= 9 && n <= maxPooledAudio+16 {
+			a, err := r.readPooledAudio(n)
+			return a, true, err
+		}
+	case TypeAccessUnit:
+		if n >= 18 {
+			au, err := r.readPooledAccessUnitSingle(n)
+			return au, true, err
+		}
+	}
+	return nil, false, nil
+}
+
+func (r *frameReader) nextCore(poolMsgs bool) (Type, []byte, Message, error) {
 	for {
 		var t Type
 		var more bool
@@ -282,6 +499,16 @@ func (r *frameReader) nextCore(poolFileData bool) (Type, []byte, Message, error)
 		if n > maxFrame {
 			return 0, nil, nil, fmt.Errorf("%w: a frame of %d bytes", errTooLarge, n)
 		}
+		if poolMsgs && r.pendingAU != nil && t == TypeAccessUnit {
+			au, err := r.continuePooledAccessUnit(int(n), more)
+			if err != nil {
+				return 0, nil, nil, err
+			}
+			if au != nil {
+				return t, nil, au, nil
+			}
+			continue
+		}
 		var prev []byte
 		idx := -1
 		if r.partialN > 0 || len(r.partialOverflow) > 0 {
@@ -292,12 +519,13 @@ func (r *frameReader) nextCore(poolFileData bool) (Type, []byte, Message, error)
 				if n == 0 {
 					return t, r.scratch[:0], nil, nil
 				}
-				if poolFileData && t == TypeFileData && n >= 5 && n <= chunkSize {
-					fd, err := r.readPooledFileData(int(n))
-					if err != nil {
-						return 0, nil, nil, err
+				if poolMsgs {
+					if msg, ok, err := r.readPooledSingle(t, int(n)); ok {
+						if err != nil {
+							return 0, nil, nil, err
+						}
+						return t, nil, msg, nil
 					}
-					return t, nil, fd, nil
 				}
 				if !aliasesPayload(t) {
 					if r.r.Buffered() >= int(n) {
@@ -321,6 +549,15 @@ func (r *frameReader) nextCore(poolFileData bool) (Type, []byte, Message, error)
 					return 0, nil, nil, noEOF(err)
 				}
 				return t, payload, nil, nil
+			}
+			if poolMsgs && t == TypeAccessUnit && n >= 18 {
+				started, err := r.startPooledAccessUnit(int(n))
+				if err != nil {
+					return 0, nil, nil, err
+				}
+				if started {
+					continue
+				}
 			}
 			var capHint int
 			switch t {

@@ -500,6 +500,7 @@ func (s *Session) receive() {
 					dec = nil
 				}
 				if dec, err = s.cfg.Decoders.New(s.codec, int(m.Width), int(m.Height)); err != nil {
+					wire.ReleaseAccessUnit(m)
 					failure = err
 					s.conn.Close(err.Error())
 					return
@@ -511,12 +512,14 @@ func (s *Session) receive() {
 				}
 			}
 			if needKey && !m.Key {
+				wire.ReleaseAccessUnit(m)
 				s.stats.drop()
 				askKey()
 				continue
 			}
 			picture, shown, err := s.decode(dec, m.Data)
 			if err != nil {
+				wire.ReleaseAccessUnit(m)
 				s.stats.drop()
 				if flusher, ok := dec.(interface{ Flush() }); ok {
 					flusher.Flush()
@@ -524,15 +527,17 @@ func (s *Session) receive() {
 				askKey()
 				continue
 			}
+			frameTime := m.Time
+			wire.ReleaseAccessUnit(m)
 			needKey, asked = false, false
 			if shown {
-				s.frames.pictureAt.Store(m.Time)
+				s.frames.pictureAt.Store(frameTime)
 				// Measured once the picture is ready to draw, as TestLatency
 				// measures it.
 				clock, ok := s.conn.PeerClock()
-				s.stats.picture(time.Duration(clock-m.Time), ok)
+				s.stats.picture(time.Duration(clock-frameTime), ok)
 				if ok && s.audio != nil {
-					s.audio.picture(time.Duration(clock - m.Time))
+					s.audio.picture(time.Duration(clock - frameTime))
 				}
 				if p != nil && picture != nil {
 					p.Picture(picture)
@@ -556,6 +561,7 @@ func (s *Session) receive() {
 			if s.audio != nil {
 				s.audio.packet(s.conn, m)
 			}
+			wire.ReleaseAudio(m)
 		case *wire.DisplayList:
 			s.displayList(m)
 		case *wire.Limits:
