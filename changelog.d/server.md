@@ -6,6 +6,7 @@
 - Turn a Windows or Linux display upright for a phone held upright, and back when the session ends. (by @oneo-me)
 - Fit any window size exactly with a virtual display on macOS and Hyprland. (#74 by @oneo-me)
 - Keep the display's own mode instead of following the client's window with `host.Host.KeepDisplay`. (by @houko)
+- Cross-compile the `server` package for Android without cgo, where it has no Opus encoder of its own. (#107 by @oneo-me)
 - Show one of several displays, or all of them, and switch during a session. (#68 by @oneo-me)
 - Let one client control while others watch, or make a server or connection read-only. (#81, #99, #101 by @oneo-me)
 - Unlock a locked Mac from the client, and reach the Windows secure desktop from a privileged host. (#55 by @oneo-me)

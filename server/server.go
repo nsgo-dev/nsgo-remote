@@ -235,7 +235,7 @@ type Config struct {
 	// send to clients that play it.
 	Audio AudioSource
 	// AudioEncoder, when set, opens the sound's encoder in place of
-	// NewOpusEncoder.
+	// NewOpusEncoder. Sessions go on without sound when it fails.
 	AudioEncoder func() (AudioEncoder, error)
 	// PrivacyScreen, when set, covers the server's own displays while the
 	// controlling client asks for it. Without one, clients hear that it is
